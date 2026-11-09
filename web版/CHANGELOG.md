@@ -4,6 +4,47 @@
 
 ## 未发布（2026-11-09）
 
+**A 级 W3–W6 审查收口（feat / docs，不提交）**
+
+- **🔴 门禁自伤（最严重）**：`scripts/verify_redlines.sh` 新增的 Q14 反向锚点写成 `q14_calls=$(grep -c ... || echo 0)`——`grep -c` 命中 0 时既打印 `0` 又退出 1，`|| echo 0` 再追加一行，变量成两行 `"0\n0"`，随后 `[ "$x" -lt 2 ]` 报 `integer expected` 并判 **false**，恰好在这个检查唯一要抓的违规场景（计数为 0）静默放行。改为 `|| true` + `${var:-0}` 兜底，并把 `ok` 收进 `else` 分支（原写法无论对错都 +1 通过数）。**变异验证**：把 `routers/site_backup.py` 的 6 处 `sections=` 全摘掉 → bash 门禁红（`sections=0`）、pytest 同名断言同红；恢复后 19/19。
+- **🟡 文档与现实不一致**：`docs/架构设计文档.md` 文首版本号仍 `v1.19`（正文已插 v1.20 修订行、规范已登记 v1.20），改 **v1.20** 且修订行按新→旧排序；`docs/全站数据备份与恢复设计方案.md` §10.3.1 **D7 状态行**仍写「W5 文档校准 / W6 验收进行中」，与同文文首、附记十四、§10.8.5 自相矛盾，改 **A 级 W1–W6 全部完成**；§10.8.4「红线计数口径」补 A 级 W4 校准（Q14 锚点后 `ok()` 断言 18 → 19，故 WSL `19/19`、Windows 含条件性 G8 为 `20/20`）。
+- **🟡 死代码**：`settings.siteBackup.includeRclone`（中英各一条）在 W3 把开关文案换成 `groups.rclone` 后全仓库零引用，按《代码审查规范》§3.2 删除；`includeRcloneHint` 仍被模板引用，保留。
+- **🟡 Middle Man**：`services/site_backup.py` 里 `_materialize = materialize` / `_selected = is_selected` / `_data_bundle_selected = data_bundle_selected` 三行纯转发别名删除，模块直接用 `app.utils.sections` 的公开名字（调用点与 docstring 同步）；测试同步改导入。
+- **🟡 测试恒真**：`test_generator_sections_are_consumed_once` 在断言前自己先调 `materialize()`，检不出它声称钉死的「判定函数吞生成器」风险。改为让**真实入口** `collect_state` 吃一个生成器，再断言六段内容全被采纳 + 载荷仍 11 键，并补一条反向断言（未物化的生成器在第二次判定时已空）。**变异验证**：把 `collect_state` 的 `materialize(sections)` 改成裸 `sections` → 该测试立刻红（`[] == ['default']`）；恢复后绿。
+- **🟡 同一决定两处门**：`_snapshot_files` 只看载荷 `rclone.included` 决定抄哪些文件，`apply_state` 却按段勾选决定写哪些——密码持有者重封一个「`sections` 不含 rclone、但 `included=true`」的包会在回滚点多抄两份永不写入的文件。改为两处共用 `is_selected(selected, "rclone")` 判定。
+- **🟡 回滚点与审计不同口径**：`state.json` 的 `sections` 全量包写 `null`、半包写 `sorted()`，与审计 detail 的 SITE_SECTIONS 规范序不一致（B 级 W-B3 要按段名加条目数，键必须稳定）。改为**一律写规范序完整清单**，并新增回归 `test_rollback_state_json_records_sections_in_canonical_order`（全量 = 六段、半包 = `["rclone","admin"]` 与传入原序无关）。
+- **📝 行为收窄补校准**：`_collect_rclone` 的 `if include and encrypted`（rclone 段未勾时不再因源机 conf 加密 / 口令缺失拒绝导出，owner 已裁决「9 按建议走」）在设计方案 §3.3-6 原文处补「〔A 级 W2 校准（行为收窄，owner 已裁决）〕」注记，说明判据与边界及钉死它的回归名。
+- **📝 保留不改（记录理由）**：① `SiteImportRequest.sections` 契约占位 —— owner 已裁决 Q7「按建议走」，字段描述已写明「A 级不读」，B 级 W-B1 启用；② `collect_state` 的 6 处平行 `is_selected` 分支 —— 各支做的是不同工作（DB 归一 / 文件 stat / 文件读 / 行裁剪 / 文件面采集 / 行拷贝），改成派发表会引入间接层，判断为「可接受」而非「需重构」。
+- **验证（全在 WSL，rsync 后）**：`pytest` **1429 passed**（+1 新回归）、`ruff check app tests` 全绿、`verify_redlines.sh` **19/19**、`vue-tsc --noEmit` exit 0、`vitest` **639/640**、契约同步 3 passed、site 四文件 134 passed。真机 `http://localhost:5173/` 复验：登录 → 设置页「Site backup / restore」三组开关与联动说明正常渲染（删键后无 missing-key 警告）、console 无新增 error。
+
+**A 级 W6：最终验收（docs，不提交）**
+
+- **WSL 全量门禁复核**（完整 rsync 后）：`pytest` **1428 passed**、`ruff check app tests` 全绿、`verify_redlines.sh` **19/19**（G8 无 python 跳过）、`vue-tsc --noEmit` exit 0、`vitest` **639/640**、契约重生 `openapi.json` / `schema.d.ts` 前后字节一致（`test_api_contract_sync` / `test_api_field_parity` 含在全量 pytest 中）。唯一失败 `page-render-smoke` P7「相对时间」为既有日期敏感缺陷（W1 前即存在），按纪律另立、不阻塞 A 级收口。
+- **真机 smoke**（`http://localhost:5173/`，登录口令 owner 提供）：**17/17 PASS**——登录、3 组开关 + 只读分组说明渲染、三组全取消空包禁用、只导 admin 半包（`partial=true` / `sections=[admin]` / 外层七键）、预检 partial 警告 + 段清单、半包发 `mode=partial` + `acknowledge` 逐字等于外层 `created_at`、半包导入后会话仍有效（Q24）、全量包（`partial=false` / 6 段）、全量预检无警告、replace 导入报告含回滚点、16s 后报告仍在屏（P7 缺陷修复）、全量导入后可用原口令重登、无非预期 JS error。验收后活库实测完好：2 仓库 `status` 200 / 26 项配置 / 作业端点 200。
+- **登记**：《全站数据备份与恢复设计方案》文首状态 + 附记十四 + §10.8.2 完成状态注 + §10.8.5 逐波验证结论；《文档管理规范》v1.102 → **v1.103**（修订记录 + §6 登记表状态列）。**A 级 W1–W6 全部完成**；B 级 W-B1–W-B3 待单独排期。改动全部留工作区待 owner 审查提交。
+
+**A 级 W5：文档与裁决留痕（docs，不提交）**
+
+- **《全站数据备份与恢复设计方案》**：文首状态 + 附记十三（A 级 W1–W4 已实施）；§2.2 v2 七键外层头、§2.3 十一键不变（Q22）、§2.4 `PACK_VERSION=2` / `_SUPPORTED_VERSIONS={2}`、§3.2/§4.2 请求模型补 `sections` 与双 `mode`、§3.4/§6.2 骨架注明 AAD 五键与段判定单一实现点、§5.3/§5.4 审计 detail 补 Q14、§5.5 四头→七头、§6.4-1 **十一键不变式保持不动**、§10.3.1 D7 状态改「A 级 W1–W4 已实施」、§10.8.5 状态与逐波验证结论同步。**只加「〔A 级 W1–W4 校准〕」注记，不改 §0–§9 设计结论、不改写 D7/D8 原文**。
+- **《架构设计文档》v1.19 → v1.20**：§5.1 E69–E71 端点面按现行实现校准（`sections` / 双 mode / v2 包 / Q14 审计 detail / Q24 会话口径），新增修订记录一行。
+- **《文档管理规范》v1.101 → v1.102**：修订记录 + §6 登记表设计方案行状态列同步（A 级 W1–W4 已实施 / W5 完成 / W6 进行中 / B 级待排期）。
+- **《部署指南》**：文首追加 2026-11-09 校准段；§7 全站备份 / 恢复段改写为 v2 三组开关 + partial + v1 拒绝 + Q24 会话口径 + `state.json` 段清单说明。
+- **验证**：文档编号锚点一致性（`verify_redlines.sh` 双文档锚点 19/19）+ 全文 grep 自指排除；无代码改动，故不重跑 pytest / vitest（W4 已全绿）。
+
+**A 级 W4：测试断言改写与三处红线同步（Q14，feat，不提交）**
+
+- **三处红线同步**：`docs/代码审查规范.md` v1.21 → **v1.22**（§3.1 S6 的 `site.export` / `site.import` detail 描述补 `partial` + `sections` 段名清单，声明只含段名 / 布尔、不记条目 ID / key 名 / 凭据值；**不增删危险动作、计数仍 30 项**）、`AGENTS.md` 红线 5 编号索引同步、`scripts/verify_redlines.sh` 新增 Q14 反向锚点（校验 `audit_detail` 形参 + export/import 两处调用点都传 `partial`/`sections`），`backend/tests/test_redline_assertions.py` 加同名 pytest 断言（bash + pytest 双保险，红线门禁 18 → **19 项**）。
+- **5 个测试文件断言改写**：① `test_site_backup.py` 审计 detail 断言扩到 Q14（完整包仍 6 键、Q14 调用只增 2 键、S3 最小口径排除具体 key / 口令 / 条目 ID）；② `test_site_backup_api.py` export/import 审计断言补 `partial`/`sections`，鉴权测试的 v1 形态包改 v2；③ `test_site_repo.py` 新增 3 条按段清 / 插回归（只勾 admin / 只勾 rclone / 四件套，覆盖 Q11 / Q15 / Q24）；④ `siteBackup.spec.ts` 清「整机替换 / 模式恒为 replace」残留注释；⑤ `site-backup-card.spec.ts` `version: 1` fixture 改 v2 + 头注释校准。**「无第 12 个顶层键」「`set(parsed)==_PAYLOAD_KEYS`」两条保持不动**（Q22 不拆段）。
+- **验证**：WSL 全量 `pytest` **1428 passed**（含新增 Q14 红线断言 + 3 条按段回归）；`ruff check app tests` 全绿；`verify_redlines.sh` **19/19**；`vue-tsc` exit 0；`vitest` **639/640**（唯一失败仍是 `page-render-smoke` P7「相对时间」既有日期敏感缺陷，与本批无关，另立）。
+
+**A 级 W3：前端三组开关与 partial 链路（feat，不提交）**
+
+- `SectionSiteBackup.vue`：导出区改为 **3 组开关**（Q18 / Q10″）——① 数据四件套（repos / tasks / config / passfiles 整组联动）② rclone 配置（沿用 D1 开关，Q19 整组不拆）③ 管理员账号；默认全选 = 完整包（Q8），全不勾前端禁用导出 + 文案提示（后端 `_validate_sections` 422 兜底）。导出请求带 `sections`。
+- 预检 / `ConfirmGate` 增加**段清单 + partial 警告**（Q7 / Q26）：段清单只回显段名、不列具体配置 key 名（Q22 / S3；按密钥源分组的只读说明落在 `sectionGroupHint`），B 级 W-B1 再扩成两级明细；`acknowledge` 维持逐字等于包外层 `created_at` 不动。
+- `doImport` 的 `mode` 由**包外层 `partial` 标签**派生（Q16）：全量→replace / 半包→partial，按钮、门标题、确认文案、门内描述随标签切换（半包不再说「整体替换」）；`logged_out` 按服务端实际返回值决定是否提示重登（Q24）。
+- 中英 locale 新键各 15 条；`types.ts` / `siteBackup.ts` 注释按 W3 校准；前端单测 `siteBackup.spec.ts` + `site-backup-card.spec.ts` 新增 9 条（3 组联动、空包、段清单、partial 警告、mode 派生、Q3 全量路径不动）。
+- **验证**：`vue-tsc` exit 0；WSL `vitest` **639/640**（唯一失败 `page-render-smoke` P7「相对时间」为既有日期敏感缺陷，与本批无关，另立）；契约重生前后一致；`test_api_contract_sync` + `test_api_field_parity` 3 passed；WSL 全量 `pytest` **1424 passed**；`verify_redlines.sh` 18/18；真机探针 **18/18 PASS**（三组开关 → 只导 admin 半包 → 预检警告 → partial 导入 → 会话仍有效 → 数据完好）+ 全量包路径仍走 replace（Q3 不动）。
+
 **全站备份分段选择共识留痕（零代码改动）**
 
 - 新增 `docs/adr/0001-全站备份分段选择.md`（首条 ADR，Status **accepted**）：`docs/adr/` 按 `docs/agents/domain.md` 惰性创建规则首次建立。决策 = 在 `replace` 之外新增并存的「部分恢复（partial）」、导出侧按段勾选、`PACK_VERSION` 升 2 并明确拒绝 v1 全站包；含 5 个被否选项与 6 条非显然后果。
@@ -17,6 +58,18 @@
 - `docs/adr/0001-全站备份分段选择.md` 文首加 `superseded by ADR 0002` 标注后 `git mv` 入 `docs/archive/`（**正文不动**，符合《文档管理规范》§3「被新文档取代」）；其余 A 级 26 条裁决继续有效。
 - 《文档管理规范》v1.99 → **v1.100**（§6 登记表 0001 改归档行 + 新增 0002 行、§1 决策记录层口径、修订记录）；设计方案文首附记十一 + §10.3.1 D7 表 B 级行 + §10.3.2 **D8** 登记行（不改写 D7 原文）；`docs/讨论记录-B级关系拆段-2026-11-09.md` 头部配套行、`docs/agents/domain.md` 布局口径同步；`GLOSSARY.md` 按惰性创建规则落「条目（Entry）」首词条。
 - **状态**：B 级共识已达成、实现待排期、代码尚未落地；`_occupied`/`acknowledge` 代码一行不动（Q13 乙），仅 UI 文案按 Q14 第三版补写；D8 属「文档超前 / 实现偏离」，按 `AGENTS.md` 工作流 §4.3 步骤 3 开工前须 owner 单独裁决生效。完整 Q1–Q16 + B-S1–B-S3 共识清单按工作区约定暂存本机临时目录、未入库。
+
+**A 级 W1 / W2 审查收口（14 项）**
+
+- **W1（契约与包格式）**：新增 v2 段标签 `partial` / `sections` 并纳入 AAD（Q21）；`PACK_VERSION` 1 → 2、只接受 `{2}`（Q5）；`mode` 扩 `replace` / `partial` + `assert_mode_matches`（Q16）；导出/导入契约加 `sections`，REGEN `openapi.json` / `schema.d.ts` / `types.ts`。
+- **W2（后端服务与 DB）**：`collect_state` / `replace_all` / `apply_state` 按段参数驱动（甲）；`passfiles` 与 `repos` 口径对齐（Q17 / Q23，含归档仓库、缺失 fail-closed）；`jobs` / `sessions` 清空与活跃作业 409 按 Q24 只由四件套决定；`state.json` 与审计 detail 加 `partial` / `sections`（Q14 / Q25）。
+- **本次审查收口**：① 段判定收成唯一实现点 `app/utils/sections.py`（服务层 + 仓储层共用，消除 `on()` / `_selected` 双份实现，且入口一次性物化、不再吞生成器）；② 导入侧补段清单**自洽**校验（`parse_site_pack` 2c 步：标签↔清单一致、非空包、四件套联动），导出侧 schema 同步拒绝空包；③ `logged_out` 改按四件套实际清空计算（只导 admin / rclone 不再谎报登出）；④ 导出审计改记包外层规范化 `sections`（与导入侧同口径）；⑤ 修 W1 引入的 2 条失败回归（外层七键断言、重封包补齐 AAD 五键）；⑥ 新增回归 15 条（AAD 绑 `partial` / `sections`、非法与自相矛盾段清单 ×7、`assert_mode_matches` 双向、v1 拒绝、HTTP 级 partial 往返、空包与四件套 422、`SiteSection` 与 `SITE_SECTIONS` 同步）。
+- **验证**：WSL 全量 `pytest` **1423 passed**；`ruff check app tests` 全绿；`verify_redlines.sh` **18/18**（G8 无 python 解释器跳过）；契约重生前后一致；`vue-tsc` exit 0；`vitest` **630/631**（唯一失败 `page-render-smoke` 的「相对时间」用例为既有日期敏感缺陷，与本批无关，另立）。
+
+**D7 / D8 实施阶段计划入文档（零代码改动）**
+
+- owner 裁决「D7、D8 生效」，并确认先把排期整理成文档。《全站数据备份与恢复设计方案》新增 **§10.8「D7 / D8 实施阶段计划」** + 文首附记十二：A 级 W1–W6（契约与包格式 → 后端服务与 DB → 前端与 i18n → 测试与红线 → 文档校准 → 验收）→ B 级 W-B1–W-B3（契约与 `inspect` → 落地语义 → 审计 / 回滚 / UI 文案），含顺序前置、每波验证门禁、「甲（W2 参数驱动）」待拍板项。按《文档管理规范》v1.100 → **v1.101** 登记。
+- **状态**：§10.8 待 owner 审阅，审阅通过前不写任何实现代码；代码基线仍 A 级零落地（`mode` 单值、`PACK_VERSION=1`、`sections` 零命中）。
 
 ## 架构设计文档修订史
 
