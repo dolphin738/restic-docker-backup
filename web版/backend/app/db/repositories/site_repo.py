@@ -15,15 +15,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from app.db.database import Database, Tx
 from app.db.repositories import task_repo
 from app.db.repositories.task_repo import TaskRepo
+from app.utils.sections import is_selected, materialize
 from app.utils.time import utc_iso
 
 __all__ = ["SiteRepo"]
+
+
 
 # 清表顺序：jobs 必须最先删（外键无级联）；forms 由「是否随包搬 conf」单独决定。
 _DELETE_ORDER = (
@@ -140,15 +143,31 @@ class SiteRepo:
 
     # ---------------------------------------------------------------- 导入
 
-    async def replace_all(self, tx: Tx, state: Mapping[str, Any]) -> dict[str, int]:
-        """清空目标机全站数据并重建（单事务；提交/回滚由调用方的 `transaction()` 负责）。
+    async def replace_all(
+        self, tx: Tx, state: Mapping[str, Any], *, sections: Iterable[str] | None = None
+    ) -> dict[str, int]:
+        """按段清空目标机全站数据并重建（单事务；提交/回滚由调用方的 `transaction()` 负责）。
+
+        W2（甲，参数驱动）：``sections`` 是包外层头（AAD 已认证）的段清单；``None`` =
+        全段 = 既有 replace 行为一个字节不动（Q3）。清表与插入都按段门控：
+
+        - **四件套**（repos/tasks/config/passfiles，Q10 联动）勾选 → 清 ``_DELETE_ORDER``
+          五表（jobs → backup_tasks → repos → config → sessions，FK 安全）并重建；未勾 →
+          五表原样保留、相关插入也不做。``jobs``/``sessions`` 的清空随四件套走（Q24），
+          不因 admin / rclone 组勾选而触发。
+        - **rclone 组**（Q19 整组不拆）勾选且 ``rclone.included`` → 清并重建 forms；未勾 →
+          不动 forms（D1 ``included=false`` 语义）。
+        - **admin** 勾选 → 覆写整行；未勾 → ``admin_account`` 整行不动（Q15）。
+
+        W-B2 只需在本结构之上把「按段清/插」收成「INSERT 选中条目、不删其余」，不推翻本结构。
 
         Args:
             tx: 事务句柄（本方法不提交）。
             state: 已校验的载荷。`config[].value` 必须是**存储形态**（明文/密文已由
-                调用方在事务外用 `ConfigRepo.encode_for_storage` 算好）；
-                `rclone.included=false` 时保留目标机既有的 `rclone_credential_forms`。
+                调用方在事务外用 `ConfigRepo.encode_for_storage` 算好）；未勾段已由
+                `collect_state` 空壳化（`[]` / `None` / `included:false`），双保险。
                 `rclone.forms[].updated_at` 随包往返（§2.3）；缺值才回落 `now`。
+            sections: 包外层头的段清单；None = 全段。
 
         Returns:
             各段写入行数：`repos` / `tasks` / `config` / `forms`。
@@ -156,15 +175,24 @@ class SiteRepo:
         Raises:
             ValueError: 任务行缺少 `id`（全站包必须保留任务 id，方案 §1.6-3）。
         """
-        for sql in _DELETE_ORDER:
-            await tx.execute(sql)
+        # 段判定只有一个实现点（``app/utils/sections.py``）：仓储层不再自带一份 ``on()``——
+        # B 级把 sections 扩成两级时只改那一处，仓储层自动跟随（§10.8.1 甲）。
+        selected = materialize(sections)
+        data = is_selected(selected, "repos")  # 四件套联动（Q10）：取代表段即可
+        rclone_on = is_selected(selected, "rclone")
+        admin_on = is_selected(selected, "admin")
         rclone = state.get("rclone") or {}
-        if rclone.get("included"):
+
+        # 清表：数据五表按四件套门控（Q24 连带 jobs/sessions）；forms 按 rclone 组门控。
+        if data:
+            for sql in _DELETE_ORDER:
+                await tx.execute(sql)
+        if rclone_on and rclone.get("included"):
             await tx.execute("DELETE FROM rclone_credential_forms")
         now = utc_iso()
 
         admin = state.get("admin")
-        if admin:
+        if admin_on and admin:
             await tx.execute(
                 _ADMIN_UPDATE_SQL,
                 (
@@ -175,33 +203,36 @@ class SiteRepo:
             )
 
         repos = 0
-        for row in state.get("repos") or ():
-            await tx.execute(_REPO_INSERT_SQL, _repo_values(row, now))
-            repos += 1
+        if data:
+            for row in state.get("repos") or ():
+                await tx.execute(_REPO_INSERT_SQL, _repo_values(row, now))
+                repos += 1
 
         tasks = 0
-        for row in state.get("tasks") or ():
-            values = _task_values(row)
-            columns = list(values)
-            placeholders = ", ".join("?" * len(columns))
-            await tx.execute(
-                f"INSERT INTO backup_tasks ({', '.join(columns)}) VALUES ({placeholders})",
-                tuple(task_repo._serialize(values[key]) for key in columns),
-            )
-            tasks += 1
+        if data:
+            for row in state.get("tasks") or ():
+                values = _task_values(row)
+                columns = list(values)
+                placeholders = ", ".join("?" * len(columns))
+                await tx.execute(
+                    f"INSERT INTO backup_tasks ({', '.join(columns)}) VALUES ({placeholders})",
+                    tuple(task_repo._serialize(values[key]) for key in columns),
+                )
+                tasks += 1
 
         config = 0
-        for row in state.get("config") or ():
-            key = str(row.get("key") or "")
-            if not key:
-                continue
-            # source 一律归一为 'ui'（方案 §1.6-1）：源机的 'env' 标记在新机没有对应环境
-            # 变量，留着会在启动期 sync_env_overrides 里被删掉，等于静默丢配置。
-            await tx.execute(_CONFIG_INSERT_SQL, (key, row.get("value"), "ui", now))
-            config += 1
+        if data:
+            for row in state.get("config") or ():
+                key = str(row.get("key") or "")
+                if not key:
+                    continue
+                # source 一律归一为 'ui'（方案 §1.6-1）：源机的 'env' 标记在新机没有对应环境
+                # 变量，留着会在启动期 sync_env_overrides 里被删掉，等于静默丢配置。
+                await tx.execute(_CONFIG_INSERT_SQL, (key, row.get("value"), "ui", now))
+                config += 1
 
         forms = 0
-        if rclone.get("included"):
+        if rclone_on and rclone.get("included"):
             for row in rclone.get("forms") or ():
                 await tx.execute(
                     _FORM_INSERT_SQL,

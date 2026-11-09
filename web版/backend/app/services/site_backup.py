@@ -37,7 +37,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.constants import DB_BUSY_TIMEOUT_MS_KEY, LOG_LEVEL_KEY, SITE_SECTIONS
+from app.constants import (
+    DB_BUSY_TIMEOUT_MS_KEY,
+    LOG_LEVEL_KEY,
+    SITE_DATA_BUNDLE,
+    SITE_SECTIONS,
+)
 from app.db.repositories import task_repo
 from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.site_repo import SiteRepo
@@ -68,6 +73,7 @@ from app.services.scheduler import TIMEZONE_KEY
 from app.services.snapshot_catalog import invalidate_snapshot_catalog
 from app.settings import Settings
 from app.utils.passfile import PASSFILE_NAME, write_passfile
+from app.utils.sections import data_bundle_selected, is_selected, materialize
 from app.utils.time import now_utc, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -146,6 +152,11 @@ def _canonical_header(header: Mapping[str, Any]) -> bytes:
     return json.dumps(dict(header), ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
+# 段判定落在 ``app/utils/sections.py``（唯一实现点）：服务层与仓储层都要判定，写在
+# 任一侧都会让另一侧反向依赖成环或复制一份（见该模块 docstring）。本模块直接用 util
+# 的公开名字，不套私有别名——别名只做转发，读代码时白多跳一层。
+
+
 def _validate_password(password: str) -> None:
     if len(password) < pack_crypto.PASSWORD_MIN_LENGTH:
         raise ValidationError(
@@ -217,13 +228,9 @@ def _collect_rclone_forms(forms: Iterable[Mapping[str, Any]]) -> list[dict[str, 
     ]
 
 
-def _missing_passfiles(settings: Settings, repos: Iterable[Mapping[str, Any]]) -> list[str]:
-    """哪些在用仓库缺密码文件（§3.3-3；整段 stat 由调用方 offload）。"""
-    return [
-        str(repo["id"])
-        for repo in repos
-        if not settings.passfile_path(str(repo["id"])).is_file()
-    ]
+def _missing_passfiles(settings: Settings, repo_ids: Iterable[str]) -> list[str]:
+    """哪些仓库缺密码文件（§3.3-3；整段 stat 由调用方 offload）。"""
+    return [repo_id for repo_id in repo_ids if not settings.passfile_path(repo_id).is_file()]
 
 
 def _read_passfiles(settings: Settings, repo_ids: Iterable[str]) -> list[dict[str, Any]]:
@@ -273,7 +280,9 @@ async def _collect_rclone(
         )
     elif include:
         warnings.append(_CONF_MISSING_WARNING)
-    if encrypted:
+    # W2：rclone 段未勾时半包不携带 rclone 文件面，源机 conf 加密 / 口令缺失与本次导出无关，
+    # 不得因此拒绝导出（Q19 整组不拆、Q11 未勾段不写入）。
+    if include and encrypted:
         pass_path = resolve_pass_path(settings)
         if not await asyncio.to_thread(pass_path.is_file):
             raise SitePassfileIncompleteError(message=_RCLONE_PASS_UNREADABLE)
@@ -293,12 +302,21 @@ async def _collect_rclone(
 # ---------------------------------------------------------------- 导出
 
 
-async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, Any]:
-    """取导出用的全量状态（§3.3）：事务内读表，事务外读文件。
+async def collect_state(
+    app: Any, *, include_rclone: bool = True, sections: Iterable[str] | None = None
+) -> dict[str, Any]:
+    """取导出用的状态（§3.3）：事务内读表，事务外读文件；按 ``sections`` 段选择采集。
+
+    W2（甲）：``sections`` 是**参数驱动**的段清单，权威来自包外层头（AAD 已认证）；
+    ``None`` = 全段 = 既有 replace 行为一个字节不动（Q3）。未勾段在载荷里**空壳化**
+    （``[]`` / ``None`` / ``included:false``）——载荷仍是 §2.3 十一键（Q22），但内容与
+    导入端「按段清/插」天然一致，不产生第二份真源。W-B1 把 sections 扩成两级时，
+    :func:`app.utils.sections.is_selected` 是唯一要改的判定点。
 
     Args:
         app: FastAPI 实例（用 `app.state.settings/db/config_repo`）。
         include_rclone: 是否把 `rclone.conf` 与凭据表单打进包（D1，默认含）。
+        sections: 随包携带的业务段（来自 W1 的导出请求 / 包外层头）；None = 全段。
 
     Returns:
         待加密的载荷字典（§2.3 十一键），`config` 里是**明文值**（§1.6-2）；
@@ -309,7 +327,12 @@ async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, A
         ValidationError: conf 存在但不可读。
     """
     settings: Settings = app.state.settings
-    logger.info("全站备份导出：开始采集状态（include_rclone=%s）", include_rclone)
+    selected = materialize(sections)
+    logger.info(
+        "全站备份导出：开始采集状态（include_rclone=%s sections=%s）",
+        include_rclone,
+        "ALL" if selected is None else sorted(selected),
+    )
 
     # 1) DB 侧一致快照（五张表 + user_version，纯 SQL；事务由 SiteRepo 自己开）
     dump = await SiteRepo(app.state.db).dump_state()
@@ -317,7 +340,12 @@ async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, A
     # 2) config 必须是明文：dump_state 给的是存储形态（敏感键仍是 enc:v2: 密文），
     #    跨机搬运的密文在目标机解不开——密钥源是对方的密码文件（§1.6-2）。
     warnings: list[str] = []
-    config, normalized = _normalize_env_source(await app.state.config_repo.list_all(), warnings)
+    if is_selected(selected, "config"):
+        config, normalized = _normalize_env_source(
+            await app.state.config_repo.list_all(), warnings
+        )
+    else:
+        config, normalized = [], []
     if normalized:
         warnings.append(
             "以下配置键在源机由环境变量提供，包内已归一为界面值："
@@ -325,22 +353,40 @@ async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, A
             + "（新机没有同名环境变量，保留 env 标记会在启动同步时被删除）"
         )
 
-    # 3) 密码文件 fail-closed：缺一个就拒绝（能导不能读的包比不给包更糟，§1.6-4）
-    repos = list(dump["repos"])
-    active_repos = [repo for repo in repos if repo.get("deleted_at") is None]
-    missing = await asyncio.to_thread(_missing_passfiles, settings, active_repos)
+    # 3) 密码文件 fail-closed：缺一个就拒绝（能导不能读的包比不给包更糟，§1.6-4）。
+    #    Q17 + Q23：passfiles 与 repos 口径对齐——repos 含归档行（deleted_at 非空），
+    #    密码文件一并按全部仓库行采集；归档不清密码文件（repo_repo.archive 只置 deleted_at），
+    #    故正常态两者恒等，任一缺失（含归档仓库）都 fail-closed，杜绝「行进包、密文解不开」。
+    repos = list(dump["repos"]) if is_selected(selected, "repos") else []
+    all_repo_ids = tuple(str(repo["id"]) for repo in dump["repos"])
+    missing = await asyncio.to_thread(
+        _missing_passfiles, settings, all_repo_ids
+    ) if is_selected(selected, "passfiles") else []
     if missing:
         raise SitePassfileIncompleteError(repo_ids=tuple(missing))
-    passfiles = await asyncio.to_thread(
-        _read_passfiles, settings, tuple(str(repo["id"]) for repo in active_repos)
+    passfiles = (
+        await asyncio.to_thread(_read_passfiles, settings, all_repo_ids)
+        if is_selected(selected, "passfiles")
+        else []
     )
 
     # 4) 任务：剔除运行期列（id / tag / repo_id / created_at 保留，§1.6-3）
-    tasks = [{key: value for key, value in row.items() if key not in _TASK_DROP} for row in dump["tasks"]]
+    tasks = (
+        [{key: value for key, value in row.items() if key not in _TASK_DROP} for row in dump["tasks"]]
+        if is_selected(selected, "tasks")
+        else []
+    )
 
-    # 5) rclone 文件面（conf 不在包里也照搬 forms，见 §3.3-5）
-    rclone = await _collect_rclone(settings, include=include_rclone, warnings=warnings)
-    rclone["forms"] = _collect_rclone_forms(dump["forms"])
+    # 5) rclone 组（Q19 整组不拆）：未勾时给出空壳 rclone，included=false / forms=[] /
+    #    pass.included=false，导入端照既有 D1 语义「不清 forms、不写文件」。
+    rclone = await _collect_rclone(
+        settings,
+        include=include_rclone and is_selected(selected, "rclone"),
+        warnings=warnings,
+    )
+    rclone["forms"] = (
+        _collect_rclone_forms(dump["forms"]) if is_selected(selected, "rclone") else []
+    )
 
     state: dict[str, Any] = {
         "schema_version": dump["schema_version"],
@@ -352,7 +398,11 @@ async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, A
             # §1.6-1 / §4.2：被归一化的键随 source 子键走，不新增第 12 个顶层载荷键。
             "normalized_env_keys": normalized,
         },
-        "admin": dict(dump["admin"]) if dump["admin"] else None,
+        "admin": (
+            dict(dump["admin"])
+            if dump["admin"] and is_selected(selected, "admin")
+            else None
+        ),
         "repos": repos,
         "tasks": tasks,
         "config": config,
@@ -513,6 +563,10 @@ async def parse_site_pack(pack: Any, password: str, *, target_schema: int) -> di
         or canonical != sections
     ):
         raise SitePackInvalidError("备份包含有非法的 sections 段标签")
+    # 2c) 段清单**自洽**校验（不做就只是把缺口从 UI 搬到导入端）：标签说全量而清单是裁剪
+    #     的包、或四件套只挑了几段，都会让导入端按「用户以为的语义」写下另一套东西。
+    #     导出侧 schema 已有同样约束，这里补上服务端防线——包可以来自任何机器。
+    _assert_sections_consistent(partial, sections)
 
     # 3) AAD 重算 + GCM 解密：错口令与篡改落到同一句提示（不给爆破者判别器）
     #    Q21：partial / sections 一并纳入 AAD，改段标签即解不开。
@@ -557,6 +611,27 @@ async def parse_site_pack(pack: Any, password: str, *, target_schema: int) -> di
             f"多余列丢弃 {sorted(dropped)}，缺失列取默认（见 task_repo._SEED_DEFAULTS）"
         )
     return dict(opened)
+
+
+def _assert_sections_consistent(partial: bool, sections: list[str]) -> None:
+    """段清单自洽（422）：三种自相矛盾的包一律拒绝，绝不猜用户想要哪一半。
+
+    1. **标签与清单不一致**：``partial`` 必须等价于「清单不等于全段」——否则
+       ``partial=False`` + 裁剪清单的包会以「整机替换」的名义只写几段；
+    2. **空包**：一段都没选既无意义也无提示，拒绝；
+    3. **四件套不齐**（Q10）：外键 + 密钥源硬绑定，少任一段产出的落地结果都不可读。
+
+    调用点在 :func:`parse_site_pack` 第 2c 步——结构校验之后、AAD 认证之前，
+    纯内存、零写入（与 ``assert_mode_matches`` 的「解密后、写入前」互补）。
+    """
+
+    if partial != (len(sections) != len(SITE_SECTIONS)):
+        raise SitePackInvalidError("备份包段标签与段清单不一致（partial 与实际选择矛盾）")
+    if not sections:
+        raise SitePackInvalidError("备份包未选择任何段，拒绝导入空包")
+    present = SITE_DATA_BUNDLE & set(sections)
+    if present and present != SITE_DATA_BUNDLE:
+        raise SitePackInvalidError("备份包的仓库 / 备份任务 / 仓库密码文件 / 配置项必须同时存在（四件套联动）")
 
 
 def assert_mode_matches(mode: str, pack: Mapping[str, Any]) -> None:
@@ -654,6 +729,7 @@ async def assert_target_ready(
     *,
     acknowledge: str | None = None,
     expected_created_at: str | None = None,
+    sections: Iterable[str] | None = None,
 ) -> SiteTargetSummary:
     """§4.3 第 5–8 步：schema 兼容、目标能力、无活跃作业、非空目标需显式确认。
 
@@ -664,6 +740,7 @@ async def assert_target_ready(
         expected_created_at: 包外层 `created_at`（由路由层从 `payload.pack` 传入）。
             载荷内 `created_at` 由封包器对齐，但它是加密内容、可被重封，故**不作**
             确认基准；未传时回落载荷内值，仅供不持包对象的直接调用（如单测）。
+        sections: 包外层头的段清单（Q24）；None = 全段 = 既有 replace 行为。
 
     Returns:
         目标机摘要（调用方填报告或日志）。
@@ -671,7 +748,7 @@ async def assert_target_ready(
     Raises:
         SiteSchemaUnsupportedError: 包 schema 高于本机。
         ValidationError: 目标能力不足或 conf 加密态不一致（`data.blockers` 与 inspect 同源）。
-        JobConflictError: 有活跃作业（D3）。
+        JobConflictError: 有活跃作业（D3；只由四件套勾选触发，Q24 精确规则）。
         SiteTargetNotEmptyError: 目标已有数据且未确认整机替换。
     """
     db = app.state.db
@@ -685,7 +762,9 @@ async def assert_target_ready(
     if blockers:
         raise ValidationError("目标机不满足导入前置条件：" + "；".join(blockers), data={"blockers": blockers})
 
-    if summary.active_jobs:
+    # Q24 精确规则：活跃作业 409 只由「① 数据四件套」是否勾选决定；只导 admin / rclone
+    # 时不碰任务与执行历史，不该被活跃作业拦下。None = 全段 = replace 旧行为照旧拦。
+    if data_bundle_selected(materialize(sections)) and summary.active_jobs:
         raise JobConflictError(
             "有任务正在运行或等待中：" + "、".join(summary.active_jobs[:10]) + "，请等它结束或先取消"
         )
@@ -742,11 +821,14 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     _atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
-async def _snapshot_files(settings: Settings, state: Mapping[str, Any]) -> _Rollback:
+async def _snapshot_files(
+    settings: Settings, state: Mapping[str, Any], *, sections: Iterable[str] | None = None
+) -> _Rollback:
     """第 3 步：把即将被覆盖的文件抄进 `<data>/site-restore/<ts>/`（D4）。
 
     只抄「这次真要改的那几个」——旧仓库的密码文件不会被删除，抄了也用不上。
     """
+    selected = materialize(sections)
     # 时间戳只到微秒，连续导入可能撞名：加随机后缀，排序仍按时间戳前缀
     stamp = now_utc().strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:6]
     root = rollback_root(settings) / stamp
@@ -759,9 +841,12 @@ async def _snapshot_files(settings: Settings, state: Mapping[str, Any]) -> _Roll
             (f"passfiles/{row['repo_id']}/{PASSFILE_NAME}", settings.passfile_path(str(row["repo_id"])))
             for row in state.get("passfiles") or ()
         ]
-        if rclone.get("included"):
+        # 与 apply_state 的写入门**同一个判定**（段勾选）：抄下来的必须恰好是这次会覆盖的
+        # 那几个文件。只看载荷里的 rclone.included 会让「密码持有者重封一个 sections 不含
+        # rclone、但 included=true 的包」在回滚点里多抄两份永不写入的文件，事后对账对不上。
+        if is_selected(selected, "rclone") and rclone.get("included"):
             targets.append(("rclone.conf", Path(resolve_conf_path(settings))))
-        if (rclone.get("pass") or {}).get("included"):
+        if is_selected(selected, "rclone") and (rclone.get("pass") or {}).get("included"):
             targets.append(("rclone.pass", resolve_pass_path(settings)))
         for rel, dest in targets:
             backup: Path | None = None
@@ -770,9 +855,18 @@ async def _snapshot_files(settings: Settings, state: Mapping[str, Any]) -> _Roll
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, backup)
             entries.append((dest, backup))
+        # Q25：state.json 只新增 sections（段名清单，不含任何条目 ID / 凭据值），
+        # 与审计 detail **同口径**：一律写 SITE_SECTIONS 规范序的**完整清单**（全量包 = 六段），
+        # 不写 null / 不写 sorted()——两种表示会让事后对账分叉（同一字段两套形态），
+        # 而 B 级 W-B3 要在回滚点里记「每段选中条目数」，届时以段名为键必须稳定。
         _write_json(
             root / _STATE_FILENAME,
-            {"phase": "prepared", "started_at": utc_iso(), "files": [str(dest) for dest, _ in entries]},
+            {
+                "phase": "prepared",
+                "started_at": utc_iso(),
+                "files": [str(dest) for dest, _ in entries],
+                "sections": [key for key in SITE_SECTIONS if is_selected(selected, key)],
+            },
         )
 
     await asyncio.to_thread(_copy_overwritten_files)
@@ -864,8 +958,20 @@ class SiteCounts:
             rclone_pass_included=bool((rclone.get("pass") or {}).get("included")),
         )
 
-    def audit_detail(self, *, mode: str | None = None, rollback_dir: str | None = None) -> dict[str, Any]:
-        """`site.export` / `site.import` 的审计 detail（S3：只记计数、模式与回滚点目录名）。"""
+    def audit_detail(
+        self,
+        *,
+        mode: str | None = None,
+        rollback_dir: str | None = None,
+        partial: bool | None = None,
+        sections: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """`site.export` / `site.import` 的审计 detail（S3：只记计数、模式与回滚点目录名）。
+
+        Q14：新增 ``partial``（是否半包）与 ``sections``（段名清单）——两者只含段名 /
+        布尔，不含任何条目 ID / 配置 key / 凭据值；B 级 W-B3 若要记「每段选中条目数」，
+        在本函数之上加计数字段即可，不改 S3 最小口径。
+        """
         detail: dict[str, Any] = {
             "repos": self.repos,
             "tasks": self.tasks,
@@ -878,6 +984,10 @@ class SiteCounts:
             detail["mode"] = mode
         if rollback_dir is not None:
             detail["rollback_dir"] = rollback_dir
+        if partial is not None:
+            detail["partial"] = partial
+        if sections is not None:
+            detail["sections"] = list(sections)
         return detail
 
 
@@ -1023,16 +1133,22 @@ def _prepare_config_rows(config_repo: Any, rows: Iterable[Mapping[str, Any]]) ->
     ]
 
 
-async def apply_state(app: Any, state: Mapping[str, Any]) -> dict[str, Any]:
+async def apply_state(
+    app: Any, state: Mapping[str, Any], *, sections: Iterable[str] | None = None
+) -> dict[str, Any]:
     """把载荷落到目标机（§4.5 第 3–6 步）：回滚点 → 三文件成组写 → 单事务替换 → 热生效。
 
     顺序是**先文件、后 DB**：文件内容单一、体积极小，失败回滚代价最低；DB 有事务天然原子。
     加密必须在事务外做（`ConfigRepo._maybe_encrypt` 读密码文件 = 文件 IO，A5），
     且必须排在新密码文件**写完之后**——写侧密钥源就是那个文件。
 
+    W2（甲）：``sections`` 是包外层头（AAD 已认证）的段清单；None = 全段 = replace 旧行为。
+    文件写入与 DB 替换都按段门控，且载荷已由 `collect_state` 空壳化，双保险。
+
     Args:
         app: FastAPI 实例。
         state: :func:`parse_site_pack` 的返回值。
+        sections: 包外层头的段清单；None = 全段。
 
     Returns:
         导入报告字典（W4 映射成 `SiteImportReport`）。
@@ -1044,12 +1160,15 @@ async def apply_state(app: Any, state: Mapping[str, Any]) -> dict[str, Any]:
     settings: Settings = app.state.settings
     db = app.state.db
     rclone = dict(state.get("rclone") or {})
-    rollback = await _snapshot_files(settings, state)
+    selected = materialize(sections)
+    rollback = await _snapshot_files(settings, state, sections=selected)
 
     try:
-        await asyncio.to_thread(_write_passfiles, settings, state.get("passfiles") or ())
-        await asyncio.to_thread(_write_rclone_conf, settings, rclone)
-        await asyncio.to_thread(_write_rclone_pass, settings, rclone)
+        if is_selected(selected, "passfiles"):
+            await asyncio.to_thread(_write_passfiles, settings, state.get("passfiles") or ())
+        if is_selected(selected, "rclone"):
+            await asyncio.to_thread(_write_rclone_conf, settings, rclone)
+            await asyncio.to_thread(_write_rclone_pass, settings, rclone)
     except OSError as exc:
         await _restore_files(rollback)
         logger.exception("全站导入：文件写入失败，已从回滚点恢复 %s", rollback.dir)
@@ -1064,7 +1183,14 @@ async def apply_state(app: Any, state: Mapping[str, Any]) -> dict[str, Any]:
     }
     try:
         async with db.transaction() as tx:
-            applied = await SiteRepo(db).replace_all(tx, prepared)
+            # Q3：全量包（sections=None）保持既有 replace_all(tx, state) 调用签名一个字节不动；
+            # 只有半包才走参数驱动分支（避免既有 monkeypatch / 回归用例被迫改签名）。
+            repo = SiteRepo(db)
+            applied = (
+                await repo.replace_all(tx, prepared)
+                if selected is None
+                else await repo.replace_all(tx, prepared, sections=selected)
+            )
     except BaseException:
         await _restore_files(rollback)
         logger.exception("全站导入：事务失败，DB 已回滚并从回滚点恢复文件 %s", rollback.dir)
@@ -1075,7 +1201,9 @@ async def apply_state(app: Any, state: Mapping[str, Any]) -> dict[str, Any]:
     # 启动期会误报「新密码文件 + 旧 DB」混合态，诱导人工把已提交的文件回滚掉。
     await _mark_committed(rollback)
     await _prune_rollback_dirs(rollback_root(settings), settings.site_restore_keep_count)
-    await _reload_rclone_password_env(settings, rclone)
+    # rclone 段未勾时不动目标机现有的 RCLONE_PASSWORD_COMMAND（未勾段 = 不写入）。
+    if is_selected(selected, "rclone"):
+        await _reload_rclone_password_env(settings, rclone)
     await _hot_reload(app)
 
     counts = SiteCounts.from_state(state)
@@ -1091,7 +1219,10 @@ async def apply_state(app: Any, state: Mapping[str, Any]) -> dict[str, Any]:
         # §2.4：schema 降级的「多余列丢弃」warning 已由 parse_site_pack 写进载荷 warnings。
         "warnings": list(state.get("warnings") or ()),
         "rollback_dir": rollback.dir.name,
-        "logged_out": True,
+        # Q24：``sessions`` 只随「① 数据四件套」清空，故登出状态必须按段算——
+        # 只导 admin / rclone 时服务端会话仍在，绝不能谎报 logged_out（前端据此
+        # clearMe() + 置 401 抑制位，误报会把用户本地的会话态清掉）。
+        "logged_out": data_bundle_selected(selected),
     }
     logger.info("全站导入完成：%s（回滚点 %s）", report["applied"], report["rollback_dir"])
     return report
