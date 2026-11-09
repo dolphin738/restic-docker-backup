@@ -20,6 +20,8 @@ import sys
 import pytest
 from conftest import NEW_PASSWORD, ORIGIN, finish_bootstrap
 
+from app.constants import SITE_SECTIONS
+
 PASSWORD = "Str0ngSitePass1"
 PLAIN_CONF = b"[mycrypt]\ntype = crypt\nremote = /home/222\n"
 REPO_SECRET = "repo-password"
@@ -45,12 +47,17 @@ async def site_app(make_app, rclone_conf):
     return await make_app({"RESTIC_BINARY": sys.executable})
 
 
-async def _export(ns, *, password: str = PASSWORD, include_rclone_conf: bool = True):
-    return await ns.client.post(
-        "/api/site-backup/export",
-        json={"password": password, "include_rclone_conf": include_rclone_conf},
-        headers=ORIGIN,
-    )
+async def _export(
+    ns,
+    *,
+    password: str = PASSWORD,
+    include_rclone_conf: bool = True,
+    sections: list[str] | None = None,
+):
+    body: dict[str, object] = {"password": password, "include_rclone_conf": include_rclone_conf}
+    if sections is not None:
+        body["sections"] = sections
+    return await ns.client.post("/api/site-backup/export", json=body, headers=ORIGIN)
 
 
 async def _inspect(ns, pack, *, password: str = PASSWORD):
@@ -61,8 +68,15 @@ async def _inspect(ns, pack, *, password: str = PASSWORD):
     )
 
 
-async def _import(ns, pack, *, acknowledge: str | None = None, password: str = PASSWORD):
-    body: dict[str, object] = {"pack": pack, "password": password, "mode": "replace"}
+async def _import(
+    ns,
+    pack,
+    *,
+    acknowledge: str | None = None,
+    password: str = PASSWORD,
+    mode: str = "replace",
+):
+    body: dict[str, object] = {"pack": pack, "password": password, "mode": mode}
     if acknowledge is not None:
         body["acknowledge"] = acknowledge
     return await ns.client.post("/api/site-backup/import", json=body, headers=ORIGIN)
@@ -83,7 +97,8 @@ async def _row_counts(ns) -> dict[str, int]:
 async def test_all_endpoints_require_session(app_client):
     """三端点未登录一律 401（S4：新端点必须挂 require_session）。"""
     ns = app_client
-    pack = {"format": "restic-web-site-backup", "version": 1}
+    # 鉴权门只看 cookie，不看包内容；用 v2 形态避免被误读成「v1 包仍受支持」
+    pack = {"format": "restic-web-site-backup", "version": 2, "partial": False, "sections": []}
     assert (await ns.client.post(
         "/api/site-backup/export", json={"password": PASSWORD}, headers=ORIGIN
     )).status_code == 401
@@ -120,8 +135,18 @@ async def test_export_returns_encrypted_attachment_and_audit(site_app):
 
     pack = resp.json()
     assert pack["format"] == "restic-web-site-backup"
-    # 明文头只有四个字段：包体其余部分必须完全不可读（S3 / §2.1）
-    assert set(pack) == {"format", "version", "created_at", "encryption", "payload"}
+    # 明文头 = v2 的七键（v1 的五键 + Q21 纳入 AAD 的 partial / sections）；
+    # 除这七键外，包体其余部分必须完全不可读（S3 / §2.1 / ADR 0001 Consequences）。
+    assert set(pack) == {
+        "format",
+        "version",
+        "created_at",
+        "partial",
+        "sections",
+        "encryption",
+        "payload",
+    }
+    assert pack["partial"] is False and pack["sections"] == list(SITE_SECTIONS)
     assert REPO_SECRET not in resp.text  # 仓库密码明文零泄漏
     assert PASSWORD not in resp.text
 
@@ -130,6 +155,9 @@ async def test_export_returns_encrypted_attachment_and_audit(site_app):
     detail = json.loads(rows[0].detail or "{}")
     assert detail["repos"] == 1 and detail["passfiles"] == 1
     assert detail["rclone_conf"] is True
+    # Q14：导出审计也记 partial + sections（包外层规范化顺序）
+    assert detail["partial"] is False
+    assert detail["sections"] == list(SITE_SECTIONS)
     assert PASSWORD not in json.dumps(detail, ensure_ascii=False)
     assert REPO_SECRET not in json.dumps(detail, ensure_ascii=False)
 
@@ -297,7 +325,8 @@ async def test_acknowledge_uses_outer_even_when_payload_created_at_differs(site_
     """§4.2：重封一份「载荷 created_at ≠ 包外层 created_at」的合法包，确认基准仍取外层。
 
     合法导出包两者恒等（build_site_pack 对齐），只有手工重封才能制造差异；
-    AAD 只绑 format/version/created_at 三个头字段，故重封后 GCM 仍校验通过。
+    AAD 绑的是 v2 的五个头字段（format/version/created_at/partial/sections，Q21），
+    重封时必须原样带上这五项，GCM 才校验通过。
     若实现错用载荷内的 created_at 当基准，用外层值确认就会被 409 拒掉。
     """
     from app.services import pack_crypto
@@ -309,7 +338,7 @@ async def test_acknowledge_uses_outer_even_when_payload_created_at_differs(site_
     real = (await _export(ns)).json()
     state = await sb.parse_site_pack_for_app(ns.app, real, PASSWORD)
     state["created_at"] = "2026-02-02T00:00:00Z"  # 故意与外层头不同
-    header = {key: real[key] for key in ("format", "version", "created_at")}
+    header = {key: real[key] for key in ("format", "version", "created_at", "partial", "sections")}
     aad = sb._canonical_header(header)
     enc_head, blob = pack_crypto.seal(payload=state, password=PASSWORD, aad=aad)
     forged = {**header, "encryption": {**enc_head, "aad": aad.decode("utf-8")}, "payload": blob}
@@ -394,14 +423,21 @@ async def test_import_replaces_site_and_audits(site_app, rclone_conf):
     detail = json.loads(rows[0].detail or "{}")
     assert detail["mode"] == "replace"
     assert detail["rollback_dir"] == report["rollback_dir"]
+    # Q14：全量包也记 partial=False + 全 6 段（段名清单，不含条目 ID / key 名 / 凭据）
+    assert detail["partial"] is False
+    assert detail["sections"] == list(SITE_SECTIONS)
     assert PASSWORD not in json.dumps(detail, ensure_ascii=False)
+    assert REPO_SECRET not in json.dumps(detail, ensure_ascii=False)
 
     # 导入即接管：sessions 已清空，下一个请求 401
     assert (await ns.client.get("/api/repos")).status_code == 401
 
 
 async def test_import_mode_is_mandatory(site_app):
-    """``mode`` 必填且只接受 replace（防误调：没有隐藏的默认覆盖语义）。"""
+    """``mode`` 必填且不提供默认值（防误调：没有隐藏的覆盖语义）。
+
+    取值只有 ``replace`` / ``partial`` 两个（A 级 D7）；缺省即 422，绝不回落到某一个。
+    """
     ns = site_app
     await finish_bootstrap(ns)
     pack = (await _export(ns)).json()
@@ -410,6 +446,81 @@ async def test_import_mode_is_mandatory(site_app):
         json={"pack": pack, "password": PASSWORD},
         headers=ORIGIN,
     )
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+
+
+# ---------------------------------------------------------------- v2 段选择（A 级 D7）
+
+
+async def test_partial_export_roundtrip_keeps_untouched_tables(site_app, rclone_conf):
+    """partial 端到端：只勾 admin 的半包 → 预检通过 → 只覆写 admin，其余表原样。
+
+    覆盖导出（按段采集 + 标签）→ inspect（零写入）→ import（mode=partial）全链路；
+    ``sessions`` 不清（Q24：只有四件套才清），故 ``logged_out`` 必须是 false。
+    """
+    ns = site_app
+    await finish_bootstrap(ns)
+    await ns.app.state.repos_repo.update("default", url="/repo")
+    await ns.app.state.db.write(
+        "INSERT INTO config (key, value, source, updated_at) VALUES (?, ?, 'ui', ?)",
+        ("keep.me", "v", "2026-01-01T00:00:00Z"),
+    )
+    before = await _row_counts(ns)
+
+    resp = await _export(ns, sections=["admin"])
+    assert resp.status_code == 200, resp.text
+    pack = resp.json()
+    assert pack["partial"] is True and pack["sections"] == ["admin"]
+
+    report = (await _inspect(ns, pack)).json()
+    assert report["pack"]["passfiles"] == 0
+    after_inspect = await _row_counts(ns)
+    assert after_inspect == before  # inspect 零写入
+
+    done = await _import(ns, pack, acknowledge=pack["created_at"], mode="partial")
+    assert done.status_code == 200, done.text
+    body = done.json()
+    assert body["logged_out"] is False, "只导 admin 不清 sessions，不得谎报登出"
+    # 业务四表与执行历史原样（只覆写 admin 行）
+    assert await _row_counts(ns) == before
+    assert (await ns.client.get("/api/repos")).status_code == 200
+
+
+async def test_partial_pack_rejected_in_replace_mode(site_app):
+    """Q16：半包只能走 partial（标签与 mode 不一致即 422，绝不静默改 mode）。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    pack = (await _export(ns, sections=["admin"])).json()
+    resp = await _import(ns, pack, acknowledge=pack["created_at"], mode="replace")
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "SITE_PACK_INVALID"
+
+
+async def test_full_pack_rejected_in_partial_mode(site_app):
+    """Q16 反向：全量包只能走 replace。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    pack = (await _export(ns)).json()
+    resp = await _import(ns, pack, acknowledge=pack["created_at"], mode="partial")
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "SITE_PACK_INVALID"
+
+
+async def test_export_rejects_incomplete_data_bundle(site_app):
+    """Q10 四件套联动：只勾三件 → 422（后端兜底，不靠 UI 自动联动）。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    resp = await _export(ns, sections=["repos", "tasks", "config"])
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_export_rejects_empty_sections(site_app):
+    """一段都不选 = 空包，422 拦住（否则会产出一个「什么都没带」的合法包）。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    resp = await _export(ns, sections=[])
     assert resp.status_code == 422
     assert resp.json()["code"] == "VALIDATION_ERROR"
 

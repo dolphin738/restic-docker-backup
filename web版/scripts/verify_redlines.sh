@@ -200,6 +200,27 @@ for action in AUDIT_SITE_EXPORT AUDIT_SITE_IMPORT; do
   fi
 done
 
+# 反向锚点（v1.22 / A 级 Q14）：规范登记 audit detail 含 partial + sections，
+# 防「文档写了、实现里参数被摘掉或路由调用点漏传」——两个方向都查：
+#   ① services/site_backup.py 的 audit_detail 定义必须收这两个形参；
+#   ② routers/site_backup.py 的 export / import 两处 audit_detail 调用都必须传这两个值。
+#   且 detail 只含段名 / 布尔（由 services 的 audit_detail 实现 + 测试断言保证，不在此重复）。
+q14_def=$(grep -A12 'def audit_detail(' backend/app/services/site_backup.py 2>/dev/null)
+if ! printf '%s' "$q14_def" | grep -q 'partial:' || ! printf '%s' "$q14_def" | grep -q 'sections:'; then
+  violation 'S6 audit_detail 缺少 partial/sections 形参（Q14 登记的 detail 字段悬空）'
+fi
+# grep -c 命中 0 时既打印 0 又退出 1：写成 `$(grep -c ... || echo 0)` 会拿到两行 "0\n0"，
+# 随后 [ "$x" -lt 2 ] 报 "integer expected" 并判 false——恰好在这个检查唯一要抓的
+# 违规场景（计数为 0）静默放行，门禁等于死的。故一律用 `|| true` + `${var:-0}` 兜底。
+q14_calls=$(grep -c 'counts.audit_detail' backend/app/routers/site_backup.py 2>/dev/null || true)
+q14_partial=$(grep -c 'partial=' backend/app/routers/site_backup.py 2>/dev/null || true)
+q14_sections=$(grep -c 'sections=' backend/app/routers/site_backup.py 2>/dev/null || true)
+if [ "${q14_calls:-0}" -lt 2 ] || [ "${q14_partial:-0}" -lt 2 ] || [ "${q14_sections:-0}" -lt 2 ]; then
+  violation "S6 export/import 审计调用点漏传 partial/sections（Q14；calls=${q14_calls:-0} partial=${q14_partial:-0} sections=${q14_sections:-0}）"
+else
+  ok 'S6 Q14 审计 detail 口径（partial/sections 形参 + 两处调用点）已落地'
+fi
+
 for key in RETENTION_REPO_ARCHIVE_DAYS_KEY RETENTION_REPO_TOMBSTONE_DAYS_KEY RETENTION_RCLONE_ARCHIVE_DAYS_KEY RETENTION_REPO_PASSFILE_DAYS_KEY; do
   if ! grep -q "^$key = " backend/app/constants.py 2>/dev/null; then
     violation "S6 缺少归档保留期键常量 $key（归档页保留策略悬空）"

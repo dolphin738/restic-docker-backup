@@ -1,11 +1,13 @@
 """全站备份数据层（`db/repositories/site_repo.py`）单测——W2 验收门。
 
-锁死四条不变量（方案 §4.4 / §10.2 W2）：
+锁死五条不变量（方案 §4.4 / §10.2 W2 + W4 按段回归）：
 ① `replace_all` 的清表顺序不触外键（`PRAGMA foreign_keys=ON`，`jobs.repo_id` 为
    `NOT NULL` 且无级联）；
 ② config 值按**存储形态**原样落库——已加密的 `enc:v2:` 密文不得被二次加密；
 ③ `admin_account` 单行覆写覆盖全部八个状态列；
-④ 任务 `id` / `tag` 保留（`tag` 按 `task-<id>` 重算，快照 tag 关联不丢）。
+④ 任务 `id` / `tag` 保留（`tag` 按 `task-<id>` 重算，快照 tag 关联不丢）；
+⑤ **按段清 / 插**（Q11 / Q15 / Q24）：`sections=None` = 全段 = 既有 replace 行为不动；
+   只勾 admin / rclone 时业务四表、jobs、sessions 一律原样保留，四件套勾了才连带清空。
 """
 
 from __future__ import annotations
@@ -323,5 +325,61 @@ async def test_dump_state_empty_admin_is_none(tmp_path):
         state = await SiteRepo(db).dump_state()
         assert state["admin"] is None
         assert state["tasks"] == []
+    finally:
+        await db.close()
+
+
+# ---------------------------------------------------------------- ⑤ 按段清 / 插（W4 / Q11·Q15·Q24）
+
+
+async def test_replace_all_partial_admin_only_keeps_business_tables(tmp_path):
+    """只勾 admin：五表 / jobs / sessions / forms 全部原样，只覆写 admin 行。"""
+    db = await _new_db(tmp_path)
+    try:
+        before = {t: await _count(db, t) for t in
+                  ("repos", "backup_tasks", "config", "jobs", "sessions", "rclone_credential_forms")}
+        async with db.transaction() as tx:
+            counts = await SiteRepo(db).replace_all(tx, _state(), sections=["admin"])
+        assert counts == {"repos": 0, "tasks": 0, "config": 0, "forms": 0}
+        assert {t: await _count(db, t) for t in before} == before
+        row = await db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1")
+        assert str(row[0]) == ADMIN_HASH
+        assert await _count(db, "sessions") == 1  # Q24：不随 admin 清空
+    finally:
+        await db.close()
+
+
+async def test_replace_all_partial_rclone_only_keeps_business_tables(tmp_path):
+    """只勾 rclone：只重建 forms，业务四表 / jobs / sessions / admin 全部原样（Q19 整组不拆）。"""
+    db = await _new_db(tmp_path)
+    try:
+        before = {t: await _count(db, t) for t in
+                  ("repos", "backup_tasks", "config", "jobs", "sessions", "admin_account")}
+        async with db.transaction() as tx:
+            counts = await SiteRepo(db).replace_all(tx, _state(), sections=["rclone"])
+        assert counts["forms"] == 1
+        assert {t: await _count(db, t) for t in before} == before
+        forms = await db.fetch_all("SELECT value_sha256 FROM rclone_credential_forms")
+        assert [str(r[0]) for r in forms] == ["new-digest"]
+        admin = await db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1")
+        assert str(admin[0]) == "$argon2id$old-hash"
+    finally:
+        await db.close()
+
+
+async def test_replace_all_partial_data_bundle_clears_jobs_and_sessions(tmp_path):
+    """勾四件套：五表重建 + jobs/sessions 连带清空；admin 行整行不动（Q15 / Q24）。"""
+    db = await _new_db(tmp_path)
+    try:
+        sections = ["repos", "tasks", "config", "passfiles"]
+        async with db.transaction() as tx:
+            counts = await SiteRepo(db).replace_all(tx, _state(), sections=sections)
+        assert counts["repos"] == 1 and counts["tasks"] == 1 and counts["config"] == 2
+        assert await _count(db, "jobs") == 0
+        assert await _count(db, "sessions") == 0
+        admin = await db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1")
+        assert str(admin[0]) == "$argon2id$old-hash"
+        forms = await db.fetch_all("SELECT value_sha256 FROM rclone_credential_forms")
+        assert [str(r[0]) for r in forms] == ["old-digest"]  # rclone 段未勾，forms 不动
     finally:
         await db.close()

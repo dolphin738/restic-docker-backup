@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.constants import SITE_RESTORE_KEEP_COUNT
+from app.constants import SITE_RESTORE_KEEP_COUNT, SITE_SECTIONS
 from app.db.database import Database
 from app.db.repositories.config_repo import ConfigRepo
 from app.errors import (
@@ -40,6 +40,7 @@ from app.errors import (
 )
 from app.services import site_backup
 from app.settings import Settings
+from app.utils.sections import data_bundle_selected, is_selected, materialize
 
 PASSWORD = "Str0ngSitePass1"
 ENCRYPTED_CONF = b"# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nAAAA\n"
@@ -306,6 +307,24 @@ async def test_export_refuses_when_rclone_pass_unreadable(tmp_path):
     assert "配置口令" in excinfo.value.message
 
 
+async def test_export_allows_missing_rclone_pass_when_rclone_not_included(tmp_path):
+    """D1 取消勾选（或 rclone 段未勾）时，源机 conf 加密 + 口令缺失**不得**拦下导出。
+
+    这是 §1.6-5 / §3.3-6 fail-closed 的**边界**，也是 A 级相对 v1 唯一的行为收窄：
+    v1 只看 ``conf_encrypted``，不看这次到底带不带 conf——用户明明勾掉了 rclone 配置，
+    导出却因为「一个不会进包的文件」被 422 拒掉，与 Q11「未勾段不写入」自相矛盾。
+    W2 把守卫改成 ``include and encrypted``：带 conf 才要求口令齐备（原语义不变），
+    不带就与本次导出无关。以本条回归把该边界钉死，防止后人"修回去"。
+    """
+    app = await _make_app(tmp_path, conf=ENCRYPTED_CONF, rclone_pass=None)
+
+    state = await site_backup.collect_state(app, include_rclone=False)
+
+    assert state["rclone"]["included"] is False
+    assert state["rclone"]["pass"]["included"] is False
+    assert set(state) == set(site_backup._PAYLOAD_KEYS)  # 载荷仍 11 键
+
+
 async def test_export_collects_rclone_pass_bytes(tmp_path):
     app = await _make_app(tmp_path, conf=ENCRYPTED_CONF, rclone_pass=RCLONE_PASS)
     state = await site_backup.collect_state(app)
@@ -510,6 +529,35 @@ async def test_import_keeps_three_rollback_dirs(tmp_path, env_calls, hot_reload_
     root = Path(app.state.settings.data_dir) / "site-restore"
     dirs = sorted(entry for entry in root.iterdir() if entry.is_dir())
     assert len(dirs) == SITE_RESTORE_KEEP_COUNT == 3
+
+
+async def test_rollback_state_json_records_sections_in_canonical_order(tmp_path, env_calls, hot_reload_stubs):
+    """Q25：回滚点 state.json 的 sections 与审计 detail **同口径**——段名 + 规范序 + 永不为 null。
+
+    两处若各写一套形态（全量写 null、半包写 sorted()），事后对账就分叉；B 级 W-B3 还要
+    按段名加「每段选中条目数」，键必须稳定。故这里对全量包与半包各断言一次。
+    """
+    app = await _make_app(tmp_path)
+
+    full = await _import(app)
+    full_meta = json.loads(
+        (
+            Path(app.state.settings.data_dir) / "site-restore" / full["rollback_dir"] / "state.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert full_meta["sections"] == list(SITE_SECTIONS)
+
+    state = await site_backup.collect_state(app, sections=["admin", "rclone"])
+    pack = site_backup.build_site_pack(state, PASSWORD, sections=["rclone", "admin"])
+    parsed = await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+    partial = await site_backup.apply_state(app, parsed, sections=["admin", "rclone"])
+    partial_meta = json.loads(
+        (
+            Path(app.state.settings.data_dir) / "site-restore" / partial["rollback_dir"] / "state.json"
+        ).read_text(encoding="utf-8")
+    )
+    # 规范序（rclone 在 admin 之前），与调用方传入的原序无关
+    assert partial_meta["sections"] == ["rclone", "admin"]
 
 
 async def test_rollback_dir_records_phase(tmp_path, env_calls, hot_reload_stubs):
@@ -735,14 +783,30 @@ async def test_describe_target_returns_schema_model(tmp_path):
 
 
 def test_site_counts_audit_detail_has_no_credentials():
-    """W4 判定项回归：export/import 审计 detail 同源，只含计数/模式/回滚目录名。"""
+    """W4 判定项回归：export/import 审计 detail 同源，只含计数/模式/回滚目录名
+    + Q14 的 partial/sections（段名清单）。四个维度都不含凭据 / 条目 ID / key 名（S3）。"""
     state = _export_pack()
     counts = site_backup.SiteCounts.from_state(state)
+    base_keys = {"repos", "tasks", "config_keys", "passfiles", "rclone_conf", "rclone_pass"}
+
+    # 完整包：路由不传 partial/sections 时仍是既有 6 键（Q3 既有行为不动）
     export_detail = counts.audit_detail()
+    assert set(export_detail) == base_keys
+
+    # 带 Q14 字段的调用：只增 partial / sections 两个键，且 sections 只含段名
+    q14_detail = counts.audit_detail(
+        mode="partial", rollback_dir="2026-01-01T00Z-abc",
+        partial=True, sections=["admin", "rclone"],
+    )
+    assert set(q14_detail) - base_keys == {"mode", "rollback_dir", "partial", "sections"}
+    assert q14_detail["partial"] is True
+    assert q14_detail["sections"] == ["admin", "rclone"]
+    # S3 最小口径：detail 不出现任何具体 key 名 / 口令 / 条目 ID
+    for forbidden in ("pack-repo-password", PASSWORD, "cred.", "default", "repo-1"):
+        assert forbidden not in json.dumps(q14_detail, ensure_ascii=False)
+
+    # import 全量包：mode + rollback_dir，不含 Q14 字段时键集照旧
     import_detail = counts.audit_detail(mode="replace", rollback_dir="2026-01-01T00Z-abc")
-    assert set(export_detail) == {
-        "repos", "tasks", "config_keys", "passfiles", "rclone_conf", "rclone_pass",
-    }
     assert set(import_detail) - set(export_detail) == {"mode", "rollback_dir"}
     assert "pack-repo-password" not in json.dumps(import_detail, ensure_ascii=False)
     assert PASSWORD not in json.dumps(import_detail, ensure_ascii=False)
@@ -791,3 +855,217 @@ async def test_real_export_preserves_forms_updated_at(tmp_path, env_calls, hot_r
     await site_backup.apply_state(app, parsed)
     row = await app.state.db.fetch_one("SELECT updated_at FROM rclone_credential_forms")
     assert row[0] == "2026-01-02T03:04:05Z"
+
+# ---------------------------------------------------------------- v2 段标签与 AAD（W1 / Q21）
+
+
+def _refreeze(pack: dict, **header_overrides) -> dict:
+    """按 AAD 五键重封一份包（模拟持有口令者造出的自相矛盾包）。"""
+    from app.services import pack_crypto
+
+    state = {
+        "schema_version": 10,
+        "app_version": "test",
+        "created_at": pack["created_at"],
+        "source": {"deploy_mode": "docker", "deploy_env": {}, "normalized_env_keys": []},
+        "admin": None,
+        "repos": [],
+        "tasks": [],
+        "config": [],
+        "passfiles": [],
+        "rclone": {"included": False, "forms": [], "pass": {"included": False}},
+        "warnings": [],
+    }
+    header = {key: pack[key] for key in ("format", "version", "created_at", "partial", "sections")}
+    header.update(header_overrides)
+    aad = site_backup._canonical_header(header)
+    enc_head, blob = pack_crypto.seal(payload=state, password=PASSWORD, aad=aad)
+    return {**header, "encryption": {**enc_head, "aad": aad.decode("utf-8")}, "payload": blob}
+
+
+async def test_aad_binds_sections_label():
+    """Q21：**结构自洽**地改写段标签 → 结构校验放行，AAD 仍对不上 → 解不开。
+
+    只改 ``sections`` 或只改 ``partial`` 会先被 2c 步判为「标签与清单矛盾」（422），
+    走不到 AAD——这不构成认证证据。故这里成对改写（partial=True + 裁剪清单），
+    结构完全合法，唯一能拦住它的就是 AAD 覆盖了这两个头字段。
+    """
+    pack = site_backup.build_site_pack(_export_pack(), PASSWORD)
+    pack["partial"] = True
+    # 顺序按 SITE_SECTIONS（rclone 在 admin 之前），否则会先被 2b 步的顺序校验挡下
+    pack["sections"] = ["rclone", "admin"]
+
+    with pytest.raises(PasswordWrongError):
+        await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+
+
+async def test_aad_binds_sections_label_on_partial_pack():
+    """Q21 反向：半包被改成另一个同样自洽的半包 → 仍解不开（段名本身也在 AAD 里）。"""
+    state = _export_pack()
+    pack = site_backup.build_site_pack(state, PASSWORD, sections=["admin"])
+    pack["sections"] = ["rclone"]  # 仍是 1 段、仍是 partial=True，结构自洽
+
+    with pytest.raises(PasswordWrongError):
+        await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+
+
+@pytest.mark.parametrize(
+    ("sections", "partial", "reason"),
+    [
+        (["admin", "admin"], True, "重复段名"),
+        (["admin", "nope"], True, "非法段名"),
+        (["admin", "repos"], True, "顺序不按 SITE_SECTIONS"),
+        (["admin"], False, "标签说全量、清单却裁剪"),
+        ([], True, "空清单"),
+        ([], False, "空清单（全量标签）"),
+        (["repos"], True, "四件套只带一段"),
+    ],
+)
+async def test_pack_section_labels_must_be_consistent(sections, partial, reason):
+    """2b/2c 步：结构非法或自相矛盾的段清单一律 422（不猜用户想要哪一半）。"""
+    pack = site_backup.build_site_pack(_export_pack(), PASSWORD)
+    forged = _refreeze(pack, sections=sections, partial=partial)
+
+    with pytest.raises(SitePackInvalidError):
+        await site_backup.parse_site_pack(forged, PASSWORD, target_schema=10)
+
+
+def test_assert_mode_matches_both_directions():
+    """Q16：包标签 ↔ mode 必须一致，两个方向都不许静默放行。"""
+    full = {"partial": False}
+    part = {"partial": True}
+
+    site_backup.assert_mode_matches("replace", full)
+    site_backup.assert_mode_matches("partial", part)
+    with pytest.raises(SitePackInvalidError):
+        site_backup.assert_mode_matches("partial", full)
+    with pytest.raises(SitePackInvalidError):
+        site_backup.assert_mode_matches("replace", part)
+
+
+async def test_generator_sections_are_consumed_once(tmp_path):
+    """段清单传**生成器**时，入口物化一次，之后每段判定都看到同一份清单。
+
+    这是 W1/W2 审查里抓到的真实缺陷形状：判定函数若自己 `set(sections)`，第一次判定
+    就把生成器耗尽，后续段被静默当成「未勾选」——包看着导出成功，实际少了大半内容。
+    故本条必须让**真实入口**（`collect_state`）吃一个生成器，再断言每一段都被采纳；
+    只断言 `materialize()` 的返回值等于恒真（它自己就是被怀疑的那个函数），检不出回退。
+    """
+    app = await _make_app(tmp_path)
+    app_bits = ("repos", "tasks", "config", "passfiles", "rclone", "admin")
+
+    state = await site_backup.collect_state(app, sections=(key for key in app_bits))
+
+    # 六段全被采纳（若入口不物化，第一段之后全是空壳）
+    assert [repo["id"] for repo in state["repos"]] == ["default"]
+    assert state["tasks"] and state["config"] and state["passfiles"]
+    assert state["admin"] is not None
+    assert set(state) == set(site_backup._PAYLOAD_KEYS)  # 载荷仍 11 键（Q22）
+
+    # 反向：直接喂给判定函数就会耗尽——把「必须物化」的理由钉在代码里
+    drained = (key for key in app_bits)
+    assert is_selected(materialize(drained), "repos") is True
+    assert is_selected(drained, "tasks") is False  # 生成器已空，故入口必须先物化
+
+
+async def test_v1_site_pack_rejected_with_reselect_hint():
+    """Q5：v1 全站包作废（不写兼容层），提示指路重新导出而不是「文件损坏」。"""
+    pack = site_backup.build_site_pack(_export_pack(), PASSWORD)
+    pack["version"] = 1
+
+    with pytest.raises(SitePackInvalidError) as excinfo:
+        await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+    assert "重新导出" in excinfo.value.message
+
+
+def test_site_sections_and_literal_are_in_sync():
+    """``constants.SITE_SECTIONS`` 与 ``api_schemas.SiteSection`` 是同一份段名的两个表述。
+
+    ``default_factory`` 不走字段校验，常量里多出一个名字就会静默产出「段清单含未知段」
+    的包（``partial`` 因此算错）。这条断言就是两处同步的机器检查。
+    """
+    from typing import get_args
+
+    from app.constants import SITE_SECTIONS
+    from app.schemas.api_schemas import SiteSection
+
+    assert set(get_args(SiteSection)) == set(SITE_SECTIONS)
+
+
+# ---------------------------------------------------------------- W2 段选择（A 级 D7）
+
+
+async def test_collect_state_full_sections_align_passfiles_with_archived_repos(tmp_path):
+    """Q17 + Q23：全量 passfiles 与 repos 口径对齐，归档仓库的密码文件也随包。"""
+    app = await _make_app(tmp_path)
+    db = app.state.db
+    await db.write(
+        "INSERT INTO repos (id, name, url, host_tag, url_source, host_tag_source, "
+        "created_at, deleted_at) VALUES (?, ?, ?, NULL, 'ui', 'ui', ?, ?)",
+        ("arch", "归档仓", "/data/arch", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+    )
+    (Path(app.state.settings.passfile_root) / "arch").mkdir(parents=True, exist_ok=True)
+    (Path(app.state.settings.passfile_root) / "arch" / "password").write_bytes(b"arch-password")
+    state = await site_backup.collect_state(app)
+    assert {row["repo_id"] for row in state["passfiles"]} == {"default", "arch"}
+    assert set(state) == set(site_backup._PAYLOAD_KEYS)  # Q22 载荷仍 11 键
+
+
+async def test_collect_state_unselected_sections_are_empty_shells(tmp_path):
+    """Q8/Q11/Q22：只勾 admin 时其余段空壳化，载荷仍 11 键；rclone 组整组空壳（Q19）。"""
+    app = await _make_app(tmp_path)
+    state = await site_backup.collect_state(app, sections=["admin"])
+    assert set(state) == set(site_backup._PAYLOAD_KEYS)
+    assert state["repos"] == [] and state["tasks"] == [] and state["config"] == []
+    assert state["passfiles"] == [] and state["admin"] is not None
+    assert state["rclone"]["included"] is False and state["rclone"]["forms"] == []
+    assert state["source"]["normalized_env_keys"] == []
+
+
+async def test_admin_only_partial_leaves_business_tables_intact(tmp_path, env_calls, hot_reload_stubs):
+    """Q15/Q24：admin 半包只覆写 admin 行，repos/tasks/config/jobs/sessions 原样保留。"""
+    app = await _make_app(tmp_path)
+    await app.state.db.write(
+        "INSERT INTO config (key, value, source, updated_at) VALUES ('k', 'v', 'ui', ?)",
+        ("2026-01-01",),
+    )
+    tables = ("repos", "backup_tasks", "config", "jobs", "sessions")
+    before = {t: len(await app.state.db.fetch_all(f"SELECT * FROM {t}")) for t in tables}
+    state = await site_backup.collect_state(app, sections=["admin"])
+    state["admin"] = {"password_hash": "$argon2id$FROM-PACK", "must_change": 0}
+    pack = site_backup.build_site_pack(state, PASSWORD, sections=["admin"])
+    parsed = await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+    await site_backup.apply_state(app, parsed, sections=["admin"])
+    row = await app.state.db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1")
+    assert row[0] == "$argon2id$FROM-PACK"
+    for table, count in before.items():
+        assert len(await app.state.db.fetch_all(f"SELECT * FROM {table}")) == count
+
+
+async def test_data_bundle_partial_clears_jobs_sessions_and_keeps_admin(tmp_path, env_calls, hot_reload_stubs):
+    """Q24/Q15：四件套半包清 jobs/sessions 并重建数据段，admin 整行不动。"""
+    app = await _make_app(tmp_path)
+    old_admin = (await app.state.db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1"))[0]
+    sections = ["repos", "tasks", "config", "passfiles"]
+    state = await site_backup.collect_state(app, sections=sections)
+    state["tasks"] = [dict(task, name="FROM-PACK-TASK") for task in state["tasks"]]
+    pack = site_backup.build_site_pack(state, PASSWORD, sections=sections)
+    parsed = await site_backup.parse_site_pack(pack, PASSWORD, target_schema=10)
+    await site_backup.apply_state(app, parsed, sections=sections)
+    assert len(await app.state.db.fetch_all("SELECT * FROM jobs")) == 0
+    assert len(await app.state.db.fetch_all("SELECT * FROM sessions")) == 0
+    assert [r["name"] for r in await app.state.db.fetch_all("SELECT name FROM backup_tasks")] == ["FROM-PACK-TASK"]
+    assert (await app.state.db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1"))[0] == old_admin
+
+
+def test_data_bundle_selected_q24_and_audit_detail_q14():
+    """Q24 判定 + Q14 审计 detail 只增 partial/sections（段名，无凭据/条目 ID）。"""
+    assert data_bundle_selected(materialize(["admin"])) is False
+    assert data_bundle_selected(materialize(["rclone"])) is False
+    assert data_bundle_selected(materialize(["repos", "tasks", "config", "passfiles"])) is True
+    assert data_bundle_selected(None) is True
+    state = _export_pack()
+    counts = site_backup.SiteCounts.from_state(state)
+    detail = counts.audit_detail(mode="partial", partial=True, sections=["admin"])
+    assert detail["partial"] is True and detail["sections"] == ["admin"]
+    assert "pack-repo-password" not in json.dumps(detail, ensure_ascii=False)

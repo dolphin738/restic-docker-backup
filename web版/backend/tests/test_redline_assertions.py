@@ -176,6 +176,22 @@ def test_s6_audit_action_constants_exist():
         assert re.search(rf"^{action} =", constants, re.M), f"S6 缺少审计动作常量 {action}"
 
 
+def test_s6_site_audit_detail_q14_wired():
+    """Q14 / 规范 v1.22：audit_detail 定义收 partial+sections，且 export/import 两处调用点都传。
+
+    防「规范登记了 detail 字段、实现里形参或调用点被摘掉」——与
+    scripts/verify_redlines.sh 的同名反向锚点断言完全对齐（bash + pytest 双保险）。
+    """
+    service = (APP / "services/site_backup.py").read_text(encoding="utf-8", errors="ignore")
+    router = (APP / "routers/site_backup.py").read_text(encoding="utf-8", errors="ignore")
+    definition = service.split("def audit_detail(", 1)[-1].split("def ", 1)[0]
+    assert "partial" in definition, "S6 audit_detail 缺少 partial 形参（Q14 悬空）"
+    assert "sections" in definition, "S6 audit_detail 缺少 sections 形参（Q14 悬空）"
+    assert router.count("counts.audit_detail") >= 2, "S6 export/import 审计调用点不足 2 处"
+    assert router.count("partial=") >= 2, "S6 审计调用点漏传 partial（Q14）"
+    assert router.count("sections=") >= 2, "S6 审计调用点漏传 sections（Q14）"
+
+
 def test_s6_archive_retention_keys_exist():
     constants = (APP / "constants.py").read_text(encoding="utf-8", errors="ignore")
     for key in (
