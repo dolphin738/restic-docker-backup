@@ -4,7 +4,7 @@
 拼成一份**强制加密**的包，并把包还原到目标机。入口分工与方案 §4.3 的校验顺序一一对应：
 
 - :func:`collect_state` —— §3.3 导出：事务内取表、事务外读文件；密码文件缺失 fail-closed；
-- :func:`build_site_pack` —— §3.4：外层五键 + AAD 绑头 + 载荷整体 AES-256-GCM；
+- :func:`build_site_pack` —— §3.4：外层头（含 v2 段标签 partial/sections）+ AAD 绑头 + 载荷整体 AES-256-GCM；
 - :func:`parse_site_pack` —— §4.3 第 1–5 步：**纯内存**校验与解密（不碰 DB / 文件）；
 - :func:`parse_site_pack_for_app` —— 路由层入口：读一次 `user_version` 后转调上面；
 - :func:`describe_target` —— §4.3 第 6 步的只读部分：目标现状摘要与障碍项（inspect 用，零写入）；
@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.constants import DB_BUSY_TIMEOUT_MS_KEY, LOG_LEVEL_KEY
+from app.constants import DB_BUSY_TIMEOUT_MS_KEY, LOG_LEVEL_KEY, SITE_SECTIONS
 from app.db.repositories import task_repo
 from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.site_repo import SiteRepo
@@ -77,6 +77,7 @@ __all__ = [
     "PACK_VERSION",
     "SiteCounts",
     "apply_state",
+    "assert_mode_matches",
     "assert_target_ready",
     "build_site_pack",
     "parse_site_pack_for_app",
@@ -90,9 +91,14 @@ __all__ = [
 ]
 
 # 包结构版本（独立于旧配置迁移包的 `config_transfer._SUPPORTED_PACK_VERSIONS`，方案 §2.4）
+# D7 / Q5：v1 全站包明确作废，`PACK_VERSION` 升 2、只接受 {2}，不写兼容适配层。
 PACK_FORMAT = "restic-web-site-backup"
-PACK_VERSION = 1
-_SUPPORTED_VERSIONS = frozenset({1})
+PACK_VERSION = 2
+_SUPPORTED_VERSIONS = frozenset({2})
+
+# Q21：AAD 覆盖的明文头键集。v2 把 `partial` / `sections` 一并纳入认证——
+# 段标签决定导入端应用哪些段，被改写成全量即可绕过选择语义，故必须与头一起绑进 GCM。
+_AAD_KEYS = ("format", "version", "created_at", "partial", "sections")
 
 # 导出侧剔除的运行期列（§3.4）：导入是既定事实，带回来的 last_run_at 会谎报上次备份时间、
 # dry_run_pending 会拦下首跑。id / tag / repo_id / created_at 一律保留（§1.6-3）。
@@ -365,14 +371,22 @@ async def collect_state(app: Any, *, include_rclone: bool = True) -> dict[str, A
     return state
 
 
-def build_site_pack(state: Mapping[str, Any], password: str) -> dict[str, Any]:
-    """把载荷封成完整备份包（§3.4）：外层五键 + AAD 绑头 + 载荷整体加密。
+def build_site_pack(
+    state: Mapping[str, Any], password: str, *, sections: Iterable[str] | None = None
+) -> dict[str, Any]:
+    """把载荷封成完整备份包（§3.4）：外层头（含 v2 段标签）+ AAD 绑头 + 载荷整体加密。
 
-    `aad` 把明文头部（format / version / created_at）绑进 GCM 认证：改头即解不开。
+    `aad` 把 `:data:`_AAD_KEYS`` 覆盖的明文头（format / version / created_at /
+    partial / sections）绑进 GCM 认证：改头即解不开（Q21）。
+
+    W1 只落契约与包格式：`sections` 由 W2 接上 `collect_state` 的按段采集；本波导出的
+    包载荷仍是全量 11 键（Q22），默认 ``sections=None`` = 全段 = 完整包（partial=False）。
 
     Args:
         state: :func:`collect_state` 的返回值。
         password: 用户口令（只在内存中出现，S3）。
+        sections: 本次随包携带的业务段（W2 接线点）；None / 全段 = 完整包。
+            顺序按 :data:`SITE_SECTIONS` 固定，保证 AAD 稳定。
 
     Returns:
         可直接 `json.dumps` 成下载文件的包字典。
@@ -384,7 +398,16 @@ def build_site_pack(state: Mapping[str, Any], password: str) -> dict[str, Any]:
     须经 `asyncio.to_thread` offload，遵守 C4。
     """
     _validate_password(password)
-    header = {"format": PACK_FORMAT, "version": PACK_VERSION, "created_at": utc_iso()}
+    selected = None if sections is None else set(sections)  # 先物化一次：生成器不可重复消费
+    chosen = [key for key in SITE_SECTIONS if selected is None or key in selected]
+    partial = len(chosen) != len(SITE_SECTIONS)
+    header: dict[str, Any] = {
+        "format": PACK_FORMAT,
+        "version": PACK_VERSION,
+        "created_at": utc_iso(),
+        "partial": partial,
+        "sections": chosen,
+    }
     # 载荷的 created_at 与头部对齐：导入端的 acknowledge 对的是包外层 created_at。
     payload = {**state, "created_at": header["created_at"]}
     aad = _canonical_header(header)
@@ -471,13 +494,29 @@ async def parse_site_pack(pack: Any, password: str, *, target_schema: int) -> di
             )
         raise SitePackInvalidError("不是有效的全站备份文件")
 
-    # 2) 包结构版本
+    # 2) 包结构版本（D7：v1 全站包作废，只认 v2）
     version = pack.get("version")
     if version not in _SUPPORTED_VERSIONS:
         raise SitePackInvalidError(f"包版本 {version} 不受支持，请升级应用 / 重新导出")
 
+    # 2b) v2 外层段标签：partial 是布尔、sections 是合法段名的稳定顺序列表。
+    #     两者都在 AAD 里，先做结构校验再做认证，缺 / 类型错 / 非法段名一律 422。
+    partial = pack.get("partial")
+    sections = pack.get("sections")
+    if not isinstance(partial, bool):
+        raise SitePackInvalidError("备份包缺少合法的 partial 段标签")
+    canonical = [key for key in SITE_SECTIONS if isinstance(sections, list) and key in sections]
+    if (
+        not isinstance(sections, list)
+        or any(not isinstance(key, str) or key not in SITE_SECTIONS for key in sections)
+        or len(sections) != len(set(sections))
+        or canonical != sections
+    ):
+        raise SitePackInvalidError("备份包含有非法的 sections 段标签")
+
     # 3) AAD 重算 + GCM 解密：错口令与篡改落到同一句提示（不给爆破者判别器）
-    header = {key: pack.get(key) for key in ("format", "version", "created_at")}
+    #    Q21：partial / sections 一并纳入 AAD，改段标签即解不开。
+    header = {key: pack.get(key) for key in _AAD_KEYS}
     encryption = pack.get("encryption")
     if not isinstance(encryption, Mapping):
         raise SitePackInvalidError("不是有效的全站备份文件")
@@ -518,6 +557,25 @@ async def parse_site_pack(pack: Any, password: str, *, target_schema: int) -> di
             f"多余列丢弃 {sorted(dropped)}，缺失列取默认（见 task_repo._SEED_DEFAULTS）"
         )
     return dict(opened)
+
+
+def assert_mode_matches(mode: str, pack: Mapping[str, Any]) -> None:
+    """Q16：包外层 ``partial`` 标签 ↔ 导入 ``mode`` 一致性校验（422）。
+
+    - 全量包（``partial=False`` / 全段）只能走 ``replace``；
+    - 半包（``partial=True`` / 裁剪段）只能走 ``partial``。
+
+    在 :func:`parse_site_pack` 解密成功后、任何写入之前由路由层调用；两个取值都**不**
+    提供合并语义（A 级 D7 / ADR 0002）。标签与 mode 不一致即 422，绝不静默改 mode。
+    段标签的结构合法性已由 ``parse_site_pack`` 第 2b 步校验，这里只取布尔值。
+    """
+
+    partial = bool(pack.get("partial"))
+    if partial != (mode == "partial"):
+        raise SitePackInvalidError(
+            "备份包段标签与导入模式不一致："
+            + ("半包只能以 partial 模式导入" if partial else "全量包只能以 replace 模式导入")
+        )
 
 
 def _dir_writable(path: Path, *, create: bool) -> bool:

@@ -71,8 +71,11 @@ async def export_site_backup(payload: SiteExportRequest, request: Request) -> Re
     审计 ``site.export`` 的 detail 只记各段计数。
     """
     state = await site_backup.collect_state(request.app, include_rclone=payload.include_rclone_conf)
-    # C4：PBKDF2 600k 是 CPU 密集，绝不在事件循环线程里跑
-    pack = await asyncio.to_thread(site_backup.build_site_pack, state, payload.password)
+    # C4：PBKDF2 600k 是 CPU 密集，绝不在事件循环线程里跑。
+    # W1：段选择随包写入外层头（AAD 绑定）；载荷的按段裁剪由 W2 接上 collect_state。
+    pack = await asyncio.to_thread(
+        site_backup.build_site_pack, state, payload.password, sections=payload.sections
+    )
     counts = site_backup.SiteCounts.from_state(state)
     await request.app.state.audit.record(
         AUDIT_SITE_EXPORT,
@@ -142,6 +145,8 @@ async def import_site_backup(payload: SiteImportRequest, request: Request) -> Si
     必须跳登录页（``logged_out=true``）。
     """
     state = await site_backup.parse_site_pack_for_app(request.app, payload.pack, payload.password)
+    # Q16：段标签 ↔ mode 一致性（422），解密成功后、任何写入之前；全量包只能 replace。
+    site_backup.assert_mode_matches(payload.mode, payload.pack)
     await site_backup.assert_target_ready(
         request.app,
         state,
