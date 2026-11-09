@@ -1636,7 +1636,6 @@ export default {
       passwordSavedClose: '我已备份，使用此口令',
       exportBtn: '导出备份包',
       exportOk: '已生成全站备份包（内容已加密）',
-      includeRclone: '随包携带 rclone 配置（rclone.conf）',
       includeRcloneHint:
         '默认勾选：含网盘 OAuth 授权令牌与混淆密码（等价凭据）。不勾选则目标机需要自行重建 rclone 配置，所有 rclone 远端仓库在导入后不可用。',
       // ② 预检
@@ -1705,6 +1704,35 @@ export default {
       normalizedKeys: '被归一化的配置键',
       relogin: '导入会作废旧会话，本会话已失效，请重新登录。',
       reloginBtn: '前往登录',
+      // W3：3 组开关 + 段清单 + partial 警告（Q18 / Q22 / Q7 / Q26）
+      groups: {
+        dataBundle: '数据四件套（仓库 / 备份任务 / 仓库密码文件 / 配置项）',
+        dataBundleHint: '联动带入：四段必须同进同出，缺一段目标机都解不开（后端 422 兜底）。',
+        rclone: 'rclone 配置（conf / conf 口令 / 凭据表单）',
+        admin: '管理员账号',
+        adminHint: '不勾选时目标机管理员账号整行保持不动。',
+      },
+      sectionGroupHint:
+        '配置项内的凭据按密钥源分组随「数据四件套」整体带入，只读展示分组、不单列具体键名；按条目挑选留给后续阶段。',
+      sectionNames: {
+        repos: '仓库',
+        tasks: '备份任务',
+        config: '配置项',
+        passfiles: '仓库密码文件',
+        rclone: 'rclone 配置',
+        admin: '管理员账号',
+      },
+      emptySections: '请至少选择一组数据，否则无法导出空包。',
+      sectionsSummaryTitle: '随包携带的段',
+      sectionsSummary: '本包包含：{sections}。未勾段不写入目标机。',
+      partialWarning:
+        '这是部分备份包，不是完整灾备资产：未包含的段在目标机上不会被写入，请勿把它当作整机恢复的唯一依据。',
+      // partial 包接入后动态文案（Q16：mode 由包标签派生，标签不能仍写「整机替换」）
+      importBtnPartial: '执行部分恢复',
+      gateTitlePartial: '部分恢复导入',
+      gateConfirmPartial: '确认部分恢复',
+      gateDescPartial:
+        '导入只会把本包勾选的段写入目标机，未勾段保留目标机现状；这仍是不可撤销的写入操作。请确认已了解影响。',
     },
   },
   reports: {

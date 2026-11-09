@@ -1660,7 +1660,6 @@ export default {
       passwordSavedClose: 'Saved — use this password',
       exportBtn: 'Export pack',
       exportOk: 'Site backup pack generated (contents encrypted)',
-      includeRclone: 'Include the rclone configuration (rclone.conf)',
       includeRcloneHint:
         'Checked by default: it contains OAuth tokens and obscured passwords for your remotes (equivalent credentials). Without it, the target machine must rebuild the rclone configuration and every rclone-backed repository stays unusable after import.',
       importTitle: 'Restore from a backup pack',
@@ -1727,6 +1726,35 @@ export default {
       normalizedKeys: 'Normalized config keys',
       relogin: 'Importing invalidated every session, including this one. Please sign in again.',
       reloginBtn: 'Go to sign-in',
+      // W3: 3 group switches + section list + partial warning (Q18 / Q22 / Q7 / Q26)
+      groups: {
+        dataBundle: 'Data bundle (repositories / backup tasks / repository password files / config)',
+        dataBundleHint: 'Linked: these four sections must be selected together — a partial set cannot be opened on the target machine (server 422 guard).',
+        rclone: 'rclone configuration (conf / conf password / credential forms)',
+        admin: 'Administrator account',
+        adminHint: 'When unchecked, the target admin account row is left untouched.',
+      },
+      sectionGroupHint:
+        'Credentials inside the config section are grouped by key source and carried with the data bundle as a whole; the grouping is display-only and individual key names are not listed. Per-entry selection is a later phase.',
+      sectionNames: {
+        repos: 'Repositories',
+        tasks: 'Backup tasks',
+        config: 'Config keys',
+        passfiles: 'Repository password files',
+        rclone: 'rclone configuration',
+        admin: 'Administrator account',
+      },
+      emptySections: 'Select at least one group — an empty pack cannot be exported.',
+      sectionsSummaryTitle: 'Sections carried by this pack',
+      sectionsSummary: 'This pack contains: {sections}. Unchecked sections are not written to the target.',
+      partialWarning:
+        'This is a partial pack, not a complete disaster-recovery asset: sections not included will not be written to the target machine. Do not rely on it as the sole basis for a full restore.',
+      // Dynamic copy after partial packs are wired in (Q16: mode derives from the pack label)
+      importBtnPartial: 'Run the partial restore',
+      gateTitlePartial: 'Partial restore import',
+      gateConfirmPartial: 'Confirm partial restore',
+      gateDescPartial:
+        'Importing writes only the sections selected in this pack to the target; unchecked sections keep their current state. This is still an irreversible write. Make sure you understand the impact.',
     },
   },
   reports: {

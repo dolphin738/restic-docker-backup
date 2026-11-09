@@ -41,7 +41,7 @@ import {
   importSiteBackup,
   inspectSiteBackup,
 } from '@/api/siteBackup'
-import type { SiteBackupPack, SiteImportReport, SiteInspectReport, SiteInspectRequest } from '@/api/types'
+import type { SiteBackupPack, SiteImportReport, SiteInspectReport, SiteInspectRequest, SiteSection } from '@/api/types'
 import ConfirmGate from '@/components/ConfirmGate.vue'
 import PasswordInput from '@/components/PasswordInput.vue'
 import SecretReveal from '@/components/SecretReveal.vue'
@@ -57,11 +57,31 @@ const ui = useUiStore()
 /** 口令下限与后端 `SiteExportRequest.password`（min_length=10）同口径，前端先拦一道避免 422。 */
 const PASSWORD_MIN = 10
 
-// ---------------------------------------------------------------- 导出
+// ---------------------------------------------------------------- 导出（3 组开关，A 级 Q18 / Q10″）
 const exportPassword = ref('')
 const exporting = ref(false)
-/** D1：默认随包携带 rclone.conf（含网盘 OAuth token，勾选项旁明写风险）。 */
+/** ① 数据四件套：repos + tasks + config + passfiles 整组同开同关（外键 + 密钥源硬绑定）。 */
+const includeDataBundle = ref(true)
+/** ② rclone 组：沿用 D1 的 include_rclone_conf 作段开关（Q19 整组不拆，conf/pass/forms 一起带）。 */
 const includeRcloneConf = ref(true)
+/** ③ 管理员账号：admin 段未勾时目标机 admin_account 整行不动（Q15）。 */
+const includeAdmin = ref(true)
+
+/** 3 组开关 → 导出请求 sections；顺序按后端 SITE_SECTIONS，默认全选 = 完整包（Q8）。
+ *  四件套收成一个开关，天然联动（Q10″），后端 _validate_sections 仍有 422 兜底。 */
+const exportSections = computed<SiteSection[]>(() => {
+  const out: SiteSection[] = []
+  if (includeDataBundle.value) {
+    out.push('repos', 'tasks', 'config', 'passfiles')
+  }
+  if (includeRcloneConf.value) {
+    out.push('rclone')
+  }
+  if (includeAdmin.value) {
+    out.push('admin')
+  }
+  return out
+})
 
 /** 一次性明文弹窗（生成后只显示这一次；全站统一呈现走 SecretReveal）。 */
 const generatedPassword = ref<string | null>(null)
@@ -82,7 +102,10 @@ function onSecretShow(value: boolean): void {
   }
 }
 
-const exportDisabled = computed(() => exporting.value || exportPassword.value.length < PASSWORD_MIN)
+// 全不勾 = 空包，后端 _validate_sections 会 422；前端先拦一道（与口令下限同风格）。
+const exportDisabled = computed(
+  () => exporting.value || exportPassword.value.length < PASSWORD_MIN || exportSections.value.length === 0,
+)
 
 /** 导出：拿包对象 → 本地 Blob 下载（文件名日期取包外层 created_at，与服务端一致）。 */
 async function onExport(): Promise<void> {
@@ -94,6 +117,7 @@ async function onExport(): Promise<void> {
     const pack = await exportSiteBackup({
       password: exportPassword.value,
       include_rclone_conf: includeRcloneConf.value,
+      sections: exportSections.value,
     })
     const blob = new Blob([JSON.stringify(pack, null, 1)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -115,6 +139,18 @@ async function onExport(): Promise<void> {
 const fileInput = ref<HTMLInputElement | null>(null)
 const pickedPack = ref<SiteBackupPack | null>(null)
 const pickedName = ref('')
+
+/** Q7 / Q26：包外层段标签（AAD 已认证）只是**展示 + 决定导入 mode**，不另造第二份真源。
+ *  v1 包（无 partial/sections）按服务端 parse 规则一律拒绝，这里回落「全量」仅为不崩 UI。 */
+const packIsPartial = computed(() => pickedPack.value?.partial === true)
+const packSections = computed<SiteSection[]>(() =>
+  pickedPack.value?.sections ?? ['repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin'],
+)
+/** 段清单文案：只读展示分组，不回显任何具体条目 / key 名（Q22 / S3；B 级 W-B1 再扩两级）。 */
+const sectionNames = computed(() =>
+  packSections.value.map((key) => t(`settings.siteBackup.sectionNames.${key}`)),
+)
+const sectionChipsText = computed(() => sectionNames.value.join(t('settings.siteBackup.listSeparator')))
 const importPassword = ref('')
 const inspecting = ref(false)
 const inspectReport = ref<SiteInspectReport | null>(null)
@@ -206,14 +242,33 @@ function startImport(): void {
   gateShow.value = true
 }
 
-/** 门内告警文案（不可逆整机替换 + jobs 行数将被清空的副作用明示，§4.4）。 */
+/** 门内告警文案（§4.4）。半包用专属文案——「整体替换全部…」对 partial 是错的，
+ *  且会盖过 Q7 的 partial 警告，故不复用 replace 描述（Q26 只在展示层加强）。 */
 const gateDesc = computed(() => {
-  const target = inspectReport.value?.target
-  if (!target) {
-    return t('settings.siteBackup.gateDesc')
+  if (packIsPartial.value) {
+    return t('settings.siteBackup.gateDescPartial')
   }
-  return t('settings.siteBackup.gateDescWithJobs', { jobs: target.jobs })
+  const target = inspectReport.value?.target
+  return target
+    ? t('settings.siteBackup.gateDescWithJobs', { jobs: target.jobs })
+    : t('settings.siteBackup.gateDesc')
 })
+
+/** 半包下按钮 / 门标题随 mode 变（Q16）：不能仍叫「整机替换」。 */
+const importBtnText = computed(() =>
+  t(packIsPartial.value ? 'settings.siteBackup.importBtnPartial' : 'settings.siteBackup.importBtn'),
+)
+const gateTitleText = computed(() =>
+  t(packIsPartial.value ? 'settings.siteBackup.gateTitlePartial' : 'settings.siteBackup.gateTitle'),
+)
+const gateConfirmText = computed(() =>
+  t(packIsPartial.value ? 'settings.siteBackup.gateConfirmPartial' : 'settings.siteBackup.gateConfirm'),
+)
+
+/** inspect / ConfirmGate 共用的段清单文案（Q26：段清单，不改动 acknowledge）。 */
+const sectionsSummary = computed(() =>
+  t('settings.siteBackup.sectionsSummary', { sections: sectionChipsText.value }),
+)
 
 /** 关门：遗留 failed 阶段复位（下次打开回到预览步，不残留上次结果）。 */
 function onGateShow(value: boolean): void {
@@ -224,7 +279,8 @@ function onGateShow(value: boolean): void {
   }
 }
 
-/** 导入（E71）：acknowledge 逐字传**包外层 created_at**（§4.2）；成功即会话全部作废。 */
+/** 导入（E71）：mode 由**包外层 partial 标签**派生（Q16：全量→replace / 半包→partial，
+ *  不一致服务端 422）；acknowledge 逐字传包外层 created_at（§4.2 / Q26，维持不动）。 */
 async function doImport(): Promise<void> {
   const pack = pickedPack.value
   if (!pack || phase.value === 'running') {
@@ -235,7 +291,7 @@ async function doImport(): Promise<void> {
   try {
     const result = await importSiteBackup({
       ...packCredentials(pack, importPassword.value),
-      mode: 'replace',
+      mode: packIsPartial.value ? 'partial' : 'replace',
       acknowledge: String(pack.created_at ?? ''),
     })
     report.value = result
@@ -412,11 +468,31 @@ const targetRcloneConfText = computed(() => {
           {{ t('settings.siteBackup.exportBtn') }}
         </n-button>
       </n-space>
-      <n-space align="center" :size="8" wrap>
-        <n-checkbox v-model:checked="includeRcloneConf">
-          {{ t('settings.siteBackup.includeRclone') }}
-        </n-checkbox>
-        <n-text depth="3">{{ t('settings.siteBackup.includeRcloneHint') }}</n-text>
+      <!-- 3 组开关（Q18 / Q10″）：组内只读明细，整组同开同关；配置项的凭据分组
+           不列具体 key 名（Q22 / S3），由下方 sectionGroupHint 说明联动。 -->
+      <n-space vertical :size="6">
+        <n-space align="center" :size="8" wrap>
+          <n-checkbox v-model:checked="includeDataBundle">
+            {{ t('settings.siteBackup.groups.dataBundle') }}
+          </n-checkbox>
+          <n-text depth="3">{{ t('settings.siteBackup.groups.dataBundleHint') }}</n-text>
+        </n-space>
+        <n-space align="center" :size="8" wrap>
+          <n-checkbox v-model:checked="includeRcloneConf">
+            {{ t('settings.siteBackup.groups.rclone') }}
+          </n-checkbox>
+          <n-text depth="3">{{ t('settings.siteBackup.includeRcloneHint') }}</n-text>
+        </n-space>
+        <n-space align="center" :size="8" wrap>
+          <n-checkbox v-model:checked="includeAdmin">
+            {{ t('settings.siteBackup.groups.admin') }}
+          </n-checkbox>
+          <n-text depth="3">{{ t('settings.siteBackup.groups.adminHint') }}</n-text>
+        </n-space>
+        <n-text depth="3">{{ t('settings.siteBackup.sectionGroupHint') }}</n-text>
+        <n-text v-if="exportSections.length === 0" depth="3" type="error">
+          {{ t('settings.siteBackup.emptySections') }}
+        </n-text>
       </n-space>
 
       <!-- ② 预检 -->
@@ -460,8 +536,13 @@ const targetRcloneConfText = computed(() => {
       <!-- 预检失败（错口令 / 旧包 / 结构非法）：原因就地展示，不静默 */
       <n-alert v-if="inspectError" type="error" :show-icon="false">{{ inspectError }}</n-alert>
 
-      <!-- 预检结果：包摘要 + 目标现状 + 阻碍项 -->
+      <!-- 预检结果：段清单 + 部分包警告（Q7 / Q26） + 包摘要 + 目标现状 + 阻碍项 -->
       <template v-if="inspectReport">
+        <n-alert v-if="packIsPartial" type="warning" :show-icon="false">
+          {{ t('settings.siteBackup.partialWarning') }}
+        </n-alert>
+        <n-text depth="2">{{ t('settings.siteBackup.sectionsSummaryTitle') }}</n-text>
+        <n-text depth="3">{{ sectionsSummary }}</n-text>
         <n-text depth="2">{{ t('settings.siteBackup.packSummary') }}</n-text>
         <n-descriptions :column="2" size="small" bordered>
           <n-descriptions-item
@@ -510,7 +591,7 @@ const targetRcloneConfText = computed(() => {
             :disabled="!canImport"
             @click="startImport"
           >
-            {{ t('settings.siteBackup.importBtn') }}
+            {{ importBtnText }}
           </n-button>
           <n-text v-if="inspectReport.blockers.length === 0" depth="3">
             {{ t('settings.siteBackup.importReady') }}
@@ -568,10 +649,10 @@ const targetRcloneConfText = computed(() => {
   <!-- 导入确认门（不可逆整机替换）：预览 → 输入 REPLACE → 二次确认 → 执行中/结果留在弹窗 -->
   <ConfirmGate
     :show="gateShow"
-    :title="t('settings.siteBackup.gateTitle')"
+    :title="gateTitleText"
     :keyword="'REPLACE'"
     :description="gateDesc"
-    :confirm-label="t('settings.siteBackup.gateConfirm')"
+    :confirm-label="gateConfirmText"
     await-result
     :phase="phase"
     :progress-label="phaseText"
@@ -583,6 +664,11 @@ const targetRcloneConfText = computed(() => {
       <n-text v-if="inspectReport" depth="3">
         {{ t('settings.siteBackup.gatePreview', { createdAt: inspectReport.pack.created_at }) }}
       </n-text>
+      <!-- Q26：ConfirmGate 也展示段清单 + partial 警告；acknowledge 维持逐字等于外层 created_at 不动 -->
+      <n-text v-if="inspectReport" depth="3">{{ sectionsSummary }}</n-text>
+      <n-alert v-if="packIsPartial" type="warning" :show-icon="false">
+        {{ t('settings.siteBackup.partialWarning') }}
+      </n-alert>
     </template>
   </ConfirmGate>
 </template>

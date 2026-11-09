@@ -1,7 +1,7 @@
 /**
  * 设置页「全站备份 / 恢复」卡片行为回归（方案 §10.1 W5 验收：危险操作二次确认 + §5.5 提示进 UI）。
  *
- * 存在理由：本卡是**整机替换**入口，三条纪律只能靠真挂载守住——
+ * 存在理由：本卡是 replace（整机替换）/ partial（部分恢复）双语义入口，三条纪律只能靠真挂载守住——
  *   ① 预检有阻碍项时导入入口必须禁用（否则用户点了才发现 422）；
  *   ② 导入必须经 ConfirmGate 关键词门，且 acknowledge 逐字等于包外层 created_at；
  *   ③ 旧「配置迁移」包要被点名拒绝（D6 不做兼容），不能当作坏 JSON 一笔带过。
@@ -11,7 +11,7 @@
  */
 
 import { flushPromises, mount } from '@vue/test-utils'
-import { NConfigProvider, NMessageProvider } from 'naive-ui'
+import { NCheckbox, NConfigProvider, NMessageProvider } from 'naive-ui'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { h } from 'vue'
@@ -27,6 +27,7 @@ import { lightThemeOverrides } from '@/theme/tokens'
 
 const mocks = vi.hoisted(() => ({
   inspectReport: null as Record<string, unknown> | null,
+  exportCalls: [] as Array<Record<string, unknown>>,
   inspectCalls: [] as Array<Record<string, unknown>>,
   importCalls: [] as Array<Record<string, unknown>>,
   importError: null as unknown,
@@ -36,13 +37,18 @@ vi.mock('@/api/siteBackup', async () => {
   const actual = await vi.importActual<typeof import('@/api/siteBackup')>('@/api/siteBackup')
   return {
     ...actual,
-    exportSiteBackup: vi.fn(async () => ({
+    exportSiteBackup: vi.fn(async (body: Record<string, unknown>) => {
+      mocks.exportCalls.push(body)
+      return {
       format: 'restic-web-site-backup',
-      version: 1,
+      version: 2,
       created_at: '2026-11-04T02:11:07Z',
+      partial: false,
+      sections: ['repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin'],
       encryption: {},
       payload: '',
-    })),
+      }
+    }),
     inspectSiteBackup: vi.fn(async (body: Record<string, unknown>) => {
       mocks.inspectCalls.push(body)
       return mocks.inspectReport
@@ -67,7 +73,9 @@ function report(blockers: string[] = [], targetOverrides: Record<string, unknown
   return {
     pack: {
       format: 'restic-web-site-backup',
-      version: 1,
+      version: 2,
+      partial: false,
+      sections: ['repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin'],
       created_at: '2026-11-04T02:11:07Z',
       schema_version: 10,
       app_version: '1.0.0',
@@ -104,8 +112,23 @@ function report(blockers: string[] = [], targetOverrides: Record<string, unknown
 function packJson(): string {
   return JSON.stringify({
     format: 'restic-web-site-backup',
-    version: 1,
+    version: 2,
     created_at: '2026-11-04T02:11:07Z',
+    partial: false,
+    sections: ['repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin'],
+    encryption: { algo: 'PBKDF2-HMAC-SHA256', iterations: 600000 },
+    payload: 'ZmFrZQ==',
+  })
+}
+
+/** W3：半包原文（Q7 / Q16 / Q26 的 UI 回归用）。 */
+function partialPackJson(): string {
+  return JSON.stringify({
+    format: 'restic-web-site-backup',
+    version: 2,
+    created_at: '2026-11-04T02:11:07Z',
+    partial: true,
+    sections: ['admin'],
     encryption: { algo: 'PBKDF2-HMAC-SHA256', iterations: 600000 },
     payload: 'ZmFrZQ==',
   })
@@ -161,6 +184,7 @@ beforeEach(() => {
   i18n.global.locale.value = 'zh-CN'
   localStorage.clear()
   mocks.inspectReport = report()
+  mocks.exportCalls = []
   mocks.inspectCalls = []
   mocks.importCalls = []
   mocks.importError = null
@@ -364,5 +388,146 @@ describe('全站备份 / 恢复卡：导入后的鉴权跳转抑制（报告不�
     mounted.wrapper.unmount()
 
     expect(mounted.ui.suppressAuthRedirect).toBe(false)
+  })
+})
+
+
+/**
+ * W3 回归：3 组开关（Q18 / Q10″）、段清单与 partial 警告（Q7 / Q26）、
+ * mode 由包标签派生（Q16）、空包拦截。
+ */
+describe('全站备份 / 恢复卡：W3 段选择', () => {
+  /** Naive UI 的 NCheckbox 不渲染原生 input，也吃不下 setValue：
+   *  直接发 update:checked 事件（等价于 v-model:checked 的回写）。 */
+  async function toggleGroup(wrapper: ReturnType<typeof mountCard>['wrapper'], index: number): Promise<void> {
+    const boxes = wrapper.findAllComponents(NCheckbox)
+    await boxes[index]!.vm.$emit('update:checked', false)
+    await flushPromises()
+  }
+
+  /** 导出按钮（按文案取；新文案随 partial 包变，导出区固定用 exportBtn）。 */
+  async function clickExport(wrapper: ReturnType<typeof mountCard>['wrapper']): Promise<void> {
+    const pw = wrapper
+      .findAll('input')
+      .find((i) => i.attributes('placeholder') === zhCN.settings.siteBackup.exportPassword)
+    await pw!.setValue('the-export-password')
+    const btn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === zhCN.settings.siteBackup.exportBtn)
+    await btn!.trigger('click')
+    await flushPromises()
+  }
+
+  it('默认全选：导出请求带 6 段（完整包），sections 顺序按后端 SITE_SECTIONS', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    await clickExport(wrapper)
+
+    expect(mocks.exportCalls).toHaveLength(1)
+    expect(mocks.exportCalls[0]!['sections']).toEqual([
+      'repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin',
+    ])
+    wrapper.unmount()
+  })
+
+  it('取消「数据四件套」→ 四段整体消失（联动，不带残段）', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    // 第 1 个 checkbox = 数据四件套（导出区共 3 组）
+    await toggleGroup(wrapper, 0)
+    await clickExport(wrapper)
+
+    expect(mocks.exportCalls[0]!['sections']).toEqual(['rclone', 'admin'])
+    wrapper.unmount()
+  })
+
+  it('三组全取消 → 导出按钮禁用（空包前端先拦，后端 422 兜底）', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    for (const index of [0, 1, 2]) {
+      await toggleGroup(wrapper, index)
+    }
+
+    expect(wrapper.text()).toContain(zhCN.settings.siteBackup.emptySections)
+    const btn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === zhCN.settings.siteBackup.exportBtn)
+    expect(btn!.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('导出区展示 3 组开关与只读分组说明（Q18 / Q22）', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    const html = wrapper.html()
+    expect(html).toContain(zhCN.settings.siteBackup.groups.dataBundle)
+    expect(html).toContain(zhCN.settings.siteBackup.groups.rclone)
+    expect(html).toContain(zhCN.settings.siteBackup.groups.admin)
+    expect(html).toContain(zhCN.settings.siteBackup.sectionGroupHint)
+    wrapper.unmount()
+  })
+
+  it('半包预检：展示段清单 + partial 警告，导入按钮与门标题改为「部分恢复」', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    await pickFile(wrapper, partialPackJson())
+    await fillPasswordAndInspect(wrapper)
+
+    expect(wrapper.text()).toContain(zhCN.settings.siteBackup.partialWarning)
+    expect(wrapper.text()).toContain(zhCN.settings.siteBackup.sectionsSummaryTitle)
+    expect(wrapper.text()).toContain(zhCN.settings.siteBackup.sectionNames.admin)
+    // 段清单只回显段名，不带具体 key 名（Q22 / S3）
+    expect(wrapper.text()).not.toContain('cred.')
+
+    const importBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === zhCN.settings.siteBackup.importBtnPartial)
+    expect(importBtn).toBeTruthy()
+    await importBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ConfirmGate).props('title')).toBe(
+      zhCN.settings.siteBackup.gateTitlePartial,
+    )
+    wrapper.unmount()
+  })
+
+  it('半包导入发 mode=partial；acknowledge 仍逐字等于包外层 created_at（Q16 / Q26）', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    await pickFile(wrapper, partialPackJson())
+    await fillPasswordAndInspect(wrapper)
+    const importBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === zhCN.settings.siteBackup.importBtnPartial)
+    await importBtn!.trigger('click')
+    await flushPromises()
+    wrapper.findComponent(ConfirmGate).vm.$emit('confirm')
+    await flushPromises()
+    await flushPromises()
+
+    expect(mocks.importCalls).toHaveLength(1)
+    expect(mocks.importCalls[0]!['mode']).toBe('partial')
+    expect(mocks.importCalls[0]!['acknowledge']).toBe('2026-11-04T02:11:07Z')
+    wrapper.unmount()
+  })
+
+  it('全量包仍走 replace（Q3：既有行为不动），且不显示 partial 警告', async () => {
+    const { wrapper } = mountCard()
+    await flushPromises()
+    await pickFile(wrapper, packJson())
+    await fillPasswordAndInspect(wrapper)
+
+    expect(wrapper.text()).not.toContain(zhCN.settings.siteBackup.partialWarning)
+    const importBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === zhCN.settings.siteBackup.importBtn)
+    expect(importBtn).toBeTruthy()
+    await importBtn!.trigger('click')
+    await flushPromises()
+    wrapper.findComponent(ConfirmGate).vm.$emit('confirm')
+    await flushPromises()
+    await flushPromises()
+    expect(mocks.importCalls[0]!['mode']).toBe('replace')
+    wrapper.unmount()
   })
 })
