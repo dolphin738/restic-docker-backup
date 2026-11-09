@@ -3927,7 +3927,11 @@ export interface components {
         };
         /**
          * SiteExportRequest
-         * @description 全站备份包导出：导出口令 + 是否随包携带 rclone.conf（D1）。
+         * @description 全站备份包导出：导出口令 + 段选择（v2 / A 级 D7）。
+         *
+         *     ``sections`` 是可随包携带的**业务段**清单；元数据 5 键恒定随包、不参与勾选
+         *     （Q9 / Q22：载荷仍 11 键，不把 ``cred.*`` 拆成第 12 段）。默认全段 = 完整包（Q8）。
+         *     ``include_rclone_conf`` 沿用 D1 作为 rclone 段的子开关（Q19 整组不拆）。
          */
         SiteExportRequest: {
             /**
@@ -3937,6 +3941,8 @@ export interface components {
             include_rclone_conf: boolean;
             /** Password */
             password: string;
+            /** Sections */
+            sections?: ("repos" | "tasks" | "config" | "passfiles" | "rclone" | "admin")[];
         };
         /**
          * SiteImportReport
@@ -3963,8 +3969,13 @@ export interface components {
          * SiteImportRequest
          * @description 全站备份包导入：在预检之外要求落地语义与二次确认串。
          *
-         *     ``mode`` 只有 ``replace`` 一种取值且**必填**——防误调；本功能不提供合并语义
-         *     （方案 §4.4：两台机器的 admin / repos / config 无法定义谁是权威）。
+         *     ``mode`` 双取值且**必填**——防误调：``replace`` 是整机替换（既有行为不动），
+         *     ``partial`` 是部分恢复；两者都**不提供合并语义**（方案 §4.4 / A 级 D7）。
+         *     包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
+         *     （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
+         *
+         *     ``sections`` 是导入端段选择（A 级段级；B 级 W-B1 再扩成「段 → 条目」两级）；
+         *     省略 / ``None`` 时由服务端按包标签取全段，不另造第二份默认值。
          *
          *     ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
          *     目标机为空库时可不传（服务层只在目标非空时才校验）。
@@ -3977,9 +3988,9 @@ export interface components {
             acknowledge: string;
             /**
              * Mode
-             * @constant
+             * @enum {string}
              */
-            mode: "replace";
+            mode: "replace" | "partial";
             /**
              * Pack
              * @description 全站备份包 JSON 全文
@@ -3989,6 +4000,8 @@ export interface components {
             };
             /** Password */
             password: string;
+            /** Sections */
+            sections?: ("repos" | "tasks" | "config" | "passfiles" | "rclone" | "admin")[] | null;
         };
         /**
          * SiteInspectReport

@@ -1148,22 +1148,33 @@ export interface ConfigExportPack {
 // `backend/tests/test_api_field_parity.py` 逐字段看守）；**手写而非生成**——生成类型会把
 // 带默认值的字段一律标 optional，比真实响应更宽（该测试头注释记录了取舍理由）。
 
-/** E69 全站备份包导出请求：导出口令 + 是否随包携带 rclone.conf（D1，默认勾上）。 */
+/** 全站备份包 v2 可选业务段（A 级 D7 / Q9；元数据 5 键恒定随包、不参与勾选）。 */
+export type SiteSection = 'repos' | 'tasks' | 'config' | 'passfiles' | 'rclone' | 'admin'
+
+/** E69 全站备份包导出请求：导出口令 + 段选择 + 是否随包携带 rclone.conf（D1）。 */
 export interface SiteExportRequest {
   /** 口令下限 10 位（与 `pack_crypto.PASSWORD_MIN_LENGTH` 同值，前端先拦一道避免 422）。 */
   password: string
   /** true = 包内携带 rclone.conf（含网盘 OAuth token / obscure 混淆密码 = 等价凭据）。 */
   include_rclone_conf: boolean
+  /** 随包携带的业务段；省略 = 全段 = 完整包（Q8，后端 default_factory 兜底）。
+   * 四件套必须同进同出，后端 422 兜底；W3 才接前端开关，故这里声明为可选。 */
+  sections?: SiteSection[]
 }
 
-/** 全站备份包原文（§2.2 外层结构）：前端只透传，不解密、不解释 `payload`。 */
+/** 全站备份包原文（§2.2 外层结构 + v2 段标签）：前端只透传，不解密、不解释 `payload`。 */
 export interface SiteBackupPack {
   /** `restic-web-site-backup`（与旧配置迁移包 `restic-web-config-export` 区分，§2.2）。 */
   format: string
-  /** 包格式版本（§2.4：当前只接受 1）。 */
+  /** 包格式版本（§2.4 / D7：当前只接受 2，v1 全站包作废）。 */
   version: number
   /** 包外层创建时间（ISO 8601 UTC）；非空目标导入时 `acknowledge` 必须逐字等于此值。 */
   created_at: string
+  /** v2 段标签：true = 部分包（半包只能以 partial 模式导入），与 sections 一并纳入 AAD。
+   * 前端只透传、不解释包内容，故声明可选；v1 包无此键、由服务端 parse 拒绝。 */
+  partial?: boolean
+  /** v2 段标签：随包携带的业务段清单（外层明文、AAD 绑定；载荷仍 11 键）。 */
+  sections?: SiteSection[]
   /** PBKDF2 + AES-256-GCM 头部（salt / iterations / aad 等；内容不透明，前端不读）。 */
   encryption: Record<string, unknown>
   /** base64(nonce || ciphertext || tag)——明文头以下全部内容都在这里。 */
@@ -1181,10 +1192,13 @@ export interface SiteInspectRequest {
 export interface SiteImportRequest {
   pack: SiteBackupPack
   password: string
-  /** 只有 `replace` 一种取值且**必填**（防误调；本功能不提供合并语义，§4.4）。 */
-  mode: 'replace'
+  /** `replace` 整机替换 / `partial` 部分恢复，**必填**（防误调；均不提供合并语义）。
+   * 须与包外层 `partial` 标签一致，不一致由后端 422 拒绝（Q16）。 */
+  mode: 'replace' | 'partial'
   /** 目标非空时须逐字等于包外层 `created_at`；空库可不传（空串）。 */
   acknowledge: string
+  /** 导入端段选择（A 级段级；B 级再扩成两级）；省略时服务端按包标签取全段。 */
+  sections?: SiteSection[]
 }
 
 /** 包自述摘要（inspect 回显；全部取自解密后的载荷，不含任何凭据）。 */

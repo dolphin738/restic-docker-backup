@@ -6,9 +6,17 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, Self, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.constants import (
     MAIL_PORT_DEFAULT,
@@ -23,6 +31,8 @@ from app.constants import (
     RESTORE_PREVIEW_DEFAULT_LIMIT,
     RESTORE_PREVIEW_MAX_LIMIT,
     RETRY_COUNT_DEFAULT,
+    SITE_DATA_BUNDLE,
+    SITE_SECTIONS,
     SNAPSHOT_FILES_DEFAULT_LIMIT,
     SNAPSHOT_FILES_MAX_LIMIT,
     SNAPSHOT_SEARCH_QUERY_MAX_LENGTH,
@@ -38,6 +48,10 @@ MailSecurity = Literal["none", "starttls", "tls"]
 MeowMsgType = Literal["text", "html"]
 # MeoW 套餐等级（决定本地限流档位：free 守 API §5.8 限频，premium/lifetime 只守日总量）
 MeowPlan = Literal["free", "premium", "lifetime"]
+
+# 全站备份包 v2 段名（A 级 D7 / Q9；与 `constants.SITE_SECTIONS` 同源，两处须同步）
+# 非法段名由 pydantic 直接 422，不留给运行期回退。
+SiteSection = Literal["repos", "tasks", "config", "passfiles", "rclone", "admin"]
 
 
 class _Base(BaseModel):
@@ -1484,13 +1498,38 @@ class ConfigImportReport(_Base):
 # 审计 detail 与 `SiteImportReport.applied` 的计数统一取自 `SiteCounts`。
 
 
+def _default_site_sections() -> list[SiteSection]:
+    """Q8：默认全选 = 完整包；裁剪是主动取消勾选后的可选项。"""
+
+    return list(SITE_SECTIONS)
+
+
 class SiteExportRequest(_Base):
-    """全站备份包导出：导出口令 + 是否随包携带 rclone.conf（D1）。"""
+    """全站备份包导出：导出口令 + 段选择（v2 / A 级 D7）。
+
+    ``sections`` 是可随包携带的**业务段**清单；元数据 5 键恒定随包、不参与勾选
+    （Q9 / Q22：载荷仍 11 键，不把 ``cred.*`` 拆成第 12 段）。默认全段 = 完整包（Q8）。
+    ``include_rclone_conf`` 沿用 D1 作为 rclone 段的子开关（Q19 整组不拆）。
+    """
 
     # 与 pack_crypto.PASSWORD_MIN_LENGTH 同值；包内是整站凭据，口令不得短于 10 位
     password: str = Field(min_length=10, max_length=256)
     # D1：默认勾上；含网盘 OAuth token 与 obscure 混淆密码（= 等价凭据），UI 须明写风险
     include_rclone_conf: bool = True
+    sections: list[SiteSection] = Field(default_factory=_default_site_sections)
+
+    @model_validator(mode="after")
+    def _validate_bundle(self) -> Self:
+        """Q10 四件套联动：仓库 / 备份任务 / 仓库密码文件 / 配置项必须同进同出。
+
+        外键 + 密钥源硬绑定——少任一段产出的包在新机都解不开，故后端 422 兜底
+        （UI 自动联动是体验，这里才是防线）。
+        """
+
+        present = SITE_DATA_BUNDLE & set(self.sections)
+        if present and present != SITE_DATA_BUNDLE:
+            raise ValueError("仓库 / 备份任务 / 仓库密码文件 / 配置项必须一起选择（四件套联动）")
+        return self
 
 
 class SiteInspectRequest(_Base):
@@ -1503,15 +1542,21 @@ class SiteInspectRequest(_Base):
 class SiteImportRequest(SiteInspectRequest):
     """全站备份包导入：在预检之外要求落地语义与二次确认串。
 
-    ``mode`` 只有 ``replace`` 一种取值且**必填**——防误调；本功能不提供合并语义
-    （方案 §4.4：两台机器的 admin / repos / config 无法定义谁是权威）。
+    ``mode`` 双取值且**必填**——防误调：``replace`` 是整机替换（既有行为不动），
+    ``partial`` 是部分恢复；两者都**不提供合并语义**（方案 §4.4 / A 级 D7）。
+    包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
+    （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
+
+    ``sections`` 是导入端段选择（A 级段级；B 级 W-B1 再扩成「段 → 条目」两级）；
+    省略 / ``None`` 时由服务端按包标签取全段，不另造第二份默认值。
 
     ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
     目标机为空库时可不传（服务层只在目标非空时才校验）。
     """
 
-    mode: Literal["replace"]
+    mode: Literal["replace", "partial"]
     acknowledge: str = ""
+    sections: list[SiteSection] | None = None
 
 
 class PackSummary(_Base):

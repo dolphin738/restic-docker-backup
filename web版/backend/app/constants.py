@@ -144,6 +144,13 @@ SITE_TARGET_NOT_EMPTY = "SITE_TARGET_NOT_EMPTY"
 # 422 源机密码文件缺失（导出 fail-closed：无密码文件的仓库导入后不可读，宁可不给包）
 SITE_PASSFILE_INCOMPLETE = "SITE_PASSFILE_INCOMPLETE"
 
+# 全站备份包 v2 段选择（A 级 D7 / Q9）：可选段 = 载荷顶层**业务键**。
+# 元数据 5 键（schema_version / app_version / created_at / source / warnings）恒定随包、
+# 不参与勾选；Q22 不拆段，载荷仍 11 键。与 `schemas.api_schemas.SiteSection` 同源，两处须同步。
+SITE_SECTIONS: tuple[str, ...] = ("repos", "tasks", "config", "passfiles", "rclone", "admin")
+# Q10 四件套联动：外键 + 密钥源硬绑定，四段必须同进同出（后端 422 兜底，UI 自动联动）。
+SITE_DATA_BUNDLE: frozenset[str] = frozenset({"repos", "tasks", "config", "passfiles"})
+
 # 错误码 → HTTP 状态码（§5.0 表 + §5.1 端点级扩展码）
 ERROR_STATUS: dict[str, int] = {
     VALIDATION_ERROR: 422,
