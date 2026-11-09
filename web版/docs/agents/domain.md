@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Layout
 
-**single-context** — 一个仓库共用一套用语：根目录一份 `GLOSSARY.md`，架构决定放 `docs/adr/`。不建 `GLOSSARY-MAP.md`，也不给子项目各建一份。`docs/adr/` 已于 2026-11-09 惰性创建（首条 `0001-全站备份分段选择.md`）；根目录 `GLOSSARY.md` 仍不存在，待首个词条落定后创建（见下文「惰性创建」）。
+**single-context** — 一个仓库共用一套用语：根目录一份 `GLOSSARY.md`，架构决定放 `docs/adr/`。不建 `GLOSSARY-MAP.md`，也不给子项目各建一份。`docs/adr/` 已于 2026-11-09 惰性创建（现行 `0002-条目级选择.md`；`0001-全站备份分段选择.md` 已标 `superseded by ADR 0002` 并归档至 `docs/archive/`）；根目录 `GLOSSARY.md` 已于 2026-11-09 惰性创建（首个词条「条目 / Entry」），见下文「惰性创建」。
 
 ## Before exploring, read these
 
@@ -12,7 +12,7 @@ How the engineering skills should consume this repo's domain documentation when 
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
 - If a `GLOSSARY-MAP.md` ever appears at the repo root, the layout has switched to multi-context: read it and then each per-context `GLOSSARY.md` relevant to the topic. Until then, ignore it.
 
-If any of these files don't exist (currently `GLOSSARY.md` only), **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+If any of these files don't exist (currently none), **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 
 ## File structure
 
