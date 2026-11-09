@@ -1519,13 +1519,16 @@ class SiteExportRequest(_Base):
     sections: list[SiteSection] = Field(default_factory=_default_site_sections)
 
     @model_validator(mode="after")
-    def _validate_bundle(self) -> Self:
-        """Q10 四件套联动：仓库 / 备份任务 / 仓库密码文件 / 配置项必须同进同出。
+    def _validate_sections(self) -> Self:
+        """段清单自洽（422）：不许空包、四件套必须同进同出（Q8 + Q10）。
 
-        外键 + 密钥源硬绑定——少任一段产出的包在新机都解不开，故后端 422 兜底
-        （UI 自动联动是体验，这里才是防线）。
+        四件套是外键 + 密钥源硬绑定，少任一段产出的包在新机都解不开；空清单会产出一个
+        「什么都没带」却完全合法的包。UI 自动联动是体验，这两条才是防线——
+        导入端 ``parse_site_pack` 第 2c 步再校验一遍（包可以来自任何机器）。
         """
 
+        if not self.sections:
+            raise ValueError("至少选择一个要备份的段（空包没有意义）")
         present = SITE_DATA_BUNDLE & set(self.sections)
         if present and present != SITE_DATA_BUNDLE:
             raise ValueError("仓库 / 备份任务 / 仓库密码文件 / 配置项必须一起选择（四件套联动）")
@@ -1547,8 +1550,12 @@ class SiteImportRequest(SiteInspectRequest):
     包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
     （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
 
-    ``sections`` 是导入端段选择（A 级段级；B 级 W-B1 再扩成「段 → 条目」两级）；
-    省略 / ``None`` 时由服务端按包标签取全段，不另造第二份默认值。
+    ``sections`` 是**契约占位，A 级不读**：导入端段清单的唯一权威是包外层头
+    （AAD 已认证、且已在 ``parse_site_pack` 第 2b/2c 步校验过自洽性），路由层不会
+    用请求体覆盖它——否则包与请求可以各说一套，落地范围就成了「谁最后写谁赢」。
+    字段保留是因为 B 级 W-B1 要把 ``sections`` 扩成「段 → 条目」两级并在此承载明细，
+    届时删改字段会连带重生成一次契约；现在写清楚「传了也不生效」，比留个无注释的死字段
+    或提前删除（B 级再加回）都省一次往返。
 
     ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
     目标机为空库时可不传（服务层只在目标非空时才校验）。
@@ -1618,5 +1625,7 @@ class SiteImportReport(_Base):
     normalized_env_keys: list[str]
     warnings: list[str]
     rollback_dir: str
-    logged_out: bool = True
+    # Q24：只有「数据四件套」落地才清 sessions；只导 admin / rclone 时为 false，
+    # 前端据此决定是否提示重新登录（不得假定恒真）。
+    logged_out: bool
 

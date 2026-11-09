@@ -29,6 +29,7 @@ export const LEGACY_CONFIG_PACK_FORMAT = 'restic-web-config-export'
 
 /** POST /api/site-backup/export：导出全站备份包（强制加密，不提供「无口令导出」）。
  *
+ * W3：请求带 `sections`（3 组开关产出的段清单），全选时服务端贴 `partial=false`。
  * 服务端以 `application/json` 附件返回包原文；这里返回**包对象**（含 `created_at`），
  * 由页面层拼文件名后落盘——包内容不经前端解释，只透传。
  */
@@ -45,10 +46,11 @@ export function inspectSiteBackup(body: SiteInspectRequest): Promise<SiteInspect
   return request<SiteInspectReport>('/api/site-backup/inspect', { method: 'POST', body })
 }
 
-/** POST /api/site-backup/import：整机替换导入（唯一语义 `replace` + 二次确认串 `acknowledge`）。
+/** POST /api/site-backup/import：导入备份包（`replace` 整机替换 / `partial` 部分恢复，
+ * 均不提供合并语义；非空目标还须逐字等于包外层 `created_at` 的 `acknowledge`）。
  *
- * 成功后服务端已清空 `sessions`（`report.logged_out` 恒真），调用方须在展示报告后
- * 引导用户重新登录（§4.6）。
+ * `report.logged_out` **不恒真**：只有当包内「数据四件套」落地（服务端清空 `sessions`）
+ * 时才为 true（Q24）。调用方须按该字段决定是否提示重新登录（§4.6），不得假定恒真。
  */
 export function importSiteBackup(body: SiteImportRequest): Promise<SiteImportReport> {
   return request<SiteImportReport>('/api/site-backup/import', { method: 'POST', body })

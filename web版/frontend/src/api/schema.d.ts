@@ -1631,8 +1631,9 @@ export interface paths {
          *     落地由 :func:`apply_state` 编排：文件回滚点 → 三文件成组原子写 → 单事务替换 →
          *     进程内重建 ``RCLONE_PASSWORD_COMMAND`` → 热生效。失败时文件从回滚点还原、DB 事务回滚。
          *
-         *     成功即 ``sessions`` 清空：本请求是当前会话的最后一次有效请求，前端拿到响应体后
-         *     必须跳登录页（``logged_out=true``）。
+         *     ``sessions`` 只随「数据四件套」清空（Q24）：勾选了四件套时本请求是当前会话的最后
+         *     一次有效请求，前端须在展示报告后引导重新登录（``logged_out=true``）；只导 admin /
+         *     rclone 段时服务端会话仍在，``logged_out=false``，不得据此清本地会话态。
          */
         post: operations["import_site_backup_api_site_backup_import_post"];
         delete?: never;
@@ -3953,10 +3954,7 @@ export interface components {
             applied: {
                 [key: string]: number;
             };
-            /**
-             * Logged Out
-             * @default true
-             */
+            /** Logged Out */
             logged_out: boolean;
             /** Normalized Env Keys */
             normalized_env_keys: string[];
@@ -3974,8 +3972,12 @@ export interface components {
          *     包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
          *     （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
          *
-         *     ``sections`` 是导入端段选择（A 级段级；B 级 W-B1 再扩成「段 → 条目」两级）；
-         *     省略 / ``None`` 时由服务端按包标签取全段，不另造第二份默认值。
+         *     ``sections`` 是**契约占位，A 级不读**：导入端段清单的唯一权威是包外层头
+         *     （AAD 已认证、且已在 ``parse_site_pack` 第 2b/2c 步校验过自洽性），路由层不会
+         *     用请求体覆盖它——否则包与请求可以各说一套，落地范围就成了「谁最后写谁赢」。
+         *     字段保留是因为 B 级 W-B1 要把 ``sections`` 扩成「段 → 条目」两级并在此承载明细，
+         *     届时删改字段会连带重生成一次契约；现在写清楚「传了也不生效」，比留个无注释的死字段
+         *     或提前删除（B 级再加回）都省一次往返。
          *
          *     ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
          *     目标机为空库时可不传（服务层只在目标非空时才校验）。

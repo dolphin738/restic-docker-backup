@@ -1,12 +1,14 @@
 /**
  * 全站备份 / 恢复 API 出口单元测试（方案 §10.1 W5；红线「请求只经 src/api/ 单一出口」的前端看守）。
  *
- * 为什么值得单独锁：本功能是**整机替换**语义，请求体一旦漏字段或被前端「顺手改造」
- * （例如漏传 acknowledge、把 mode 写成缺省、或自己拼一个 fetch 绕过 http 层），
- * 后果要么是导入被服务端 409 拒绝（用户卡死），要么绕开 cookie/Origin 鉴权面（S4/S5）。
+ * 为什么值得单独锁：本功能有 replace（整机替换）与 partial（部分恢复）双语义，
+ * 请求体一旦漏字段或被前端「顺手改造」（例如漏传 acknowledge、把 mode 写成缺省、
+ * 或自己拼一个 fetch 绕过 http 层），后果要么是导入被服务端 422/409 拒绝（用户卡死），
+ * 要么绕开 cookie/Origin 鉴权面（S4/S5）。
  *
  * mock 要点：只 mock ./http 的 request，断言**外部可观测的请求路径 / 方法 / 请求体**——
- * 逐字段断言而非快照，确保「acknowledge 逐字透传」「模式恒为 replace」这类契约被锁住。
+ * 逐字段断言而非快照，确保「acknowledge 逐字透传」「mode 与包标签一致（Q16）」
+ 「sections 原样透传」这类契约被锁住。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,12 +29,14 @@ vi.mock('@/api/http', () => ({
 
 const requestMock = vi.mocked(request)
 
-/** 最小合法包（§2.2：四个明文头字段 + payload；前端只透传，不解释）。 */
+/** 最小合法包（W3/v2：外层七键含 partial / sections；前端只透传，不解释）。 */
 function pack(): SiteBackupPack {
   return {
     format: SITE_PACK_FORMAT,
-    version: 1,
+    version: 2,
     created_at: '2026-11-04T02:11:07Z',
+    partial: false,
+    sections: ['repos', 'tasks', 'config', 'passfiles', 'rclone', 'admin'],
     encryption: { algo: 'PBKDF2-HMAC-SHA256', iterations: 600000 },
     payload: 'ZmFrZQ==',
   }
@@ -80,6 +84,19 @@ describe('exportSiteBackup — E69 导出', () => {
     expect(Object.prototype.hasOwnProperty.call(body, 'include_rclone_conf')).toBe(true)
     expect(body['include_rclone_conf']).toBe(false)
   })
+
+  it('W3：sections 原样透传（3 组开关的产物，不增不减、不排序改造）', async () => {
+    const sections = ['repos', 'tasks', 'config', 'passfiles', 'admin'] as const
+    await exportSiteBackup({
+      password: 'a-very-long-password',
+      include_rclone_conf: false,
+      sections: [...sections],
+    })
+
+    const body = lastBody()
+    expect(body['sections']).toEqual([...sections])
+    expect(Object.keys(body).sort()).toEqual(['include_rclone_conf', 'password', 'sections'])
+  })
 })
 
 describe('inspectSiteBackup — E70 预检（只读）', () => {
@@ -105,7 +122,7 @@ describe('inspectSiteBackup — E70 预检（只读）', () => {
   })
 })
 
-describe('importSiteBackup — E71 整机替换', () => {
+describe('importSiteBackup — E71 导入（replace / partial）', () => {
   beforeEach(() => {
     requestMock.mockResolvedValue({
       applied: { repos: 1, tasks: 0, config: 0, forms: 0, passfiles: 1, rclone_conf: 0, rclone_pass: 0 },
@@ -116,7 +133,7 @@ describe('importSiteBackup — E71 整机替换', () => {
     } as unknown as SiteImportReport as never)
   })
 
-  it('走 /api/site-backup/import，POST；mode 恒为 replace，acknowledge 逐字透传包外层 created_at', async () => {
+  it('走 /api/site-backup/import，POST；全量包 mode=replace，acknowledge 逐字透传包外层 created_at', async () => {
     const source = pack()
     await importSiteBackup({
       pack: source,
@@ -134,6 +151,24 @@ describe('importSiteBackup — E71 整机替换', () => {
     // §4.2：acknowledge 必须逐字等于**包外层** created_at（不是载荷内的）
     expect(body['acknowledge']).toBe('2026-11-04T02:11:07Z')
     expect(body['pack']).toEqual(source)
+    expect(Object.keys(body).sort()).toEqual(['acknowledge', 'mode', 'pack', 'password'])
+  })
+
+  it('W3：partial 模式与半包标签一并原样透传（Q16，不一致由服务端 422）', async () => {
+    const half = pack()
+    half.partial = true
+    half.sections = ['admin']
+    await importSiteBackup({
+      pack: half,
+      password: 'pw-for-import',
+      mode: 'partial',
+      acknowledge: half.created_at,
+    })
+
+    const body = lastBody()
+    expect(body['mode']).toBe('partial')
+    expect(body['pack']).toEqual(half)
+    expect(body['acknowledge']).toBe(half.created_at)
     expect(Object.keys(body).sort()).toEqual(['acknowledge', 'mode', 'pack', 'password'])
   })
 

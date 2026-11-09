@@ -1158,7 +1158,8 @@ export interface SiteExportRequest {
   /** true = 包内携带 rclone.conf（含网盘 OAuth token / obscure 混淆密码 = 等价凭据）。 */
   include_rclone_conf: boolean
   /** 随包携带的业务段；省略 = 全段 = 完整包（Q8，后端 default_factory 兜底）。
-   * 四件套必须同进同出，后端 422 兜底；W3 才接前端开关，故这里声明为可选。 */
+   * W3 起由导出卡片 3 组开关产出（四件套整组联动），后端 _validate_sections 422 兜底。
+   * 声明为可选仅因省略时后端会补默认全段，不代表前端可以漏传。 */
   sections?: SiteSection[]
 }
 
@@ -1197,7 +1198,8 @@ export interface SiteImportRequest {
   mode: 'replace' | 'partial'
   /** 目标非空时须逐字等于包外层 `created_at`；空库可不传（空串）。 */
   acknowledge: string
-  /** 导入端段选择（A 级段级；B 级再扩成两级）；省略时服务端按包标签取全段。 */
+  /** **契约占位、A 级不生效**：导入端段清单的唯一权威是包外层头（AAD 已认证）。
+   * 传了不会覆盖包内容；B 级 W-B1 会把它扩成「段 → 条目」两级并在服务端生效。 */
   sections?: SiteSection[]
 }
 
@@ -1257,6 +1259,6 @@ export interface SiteImportReport {
   warnings: string[]
   /** 本次回滚点**目录名**（不含路径——容器形态路径不出 API）。 */
   rollback_dir: string
-  /** 恒真：导入即整站接管，旧会话全部作废。 */
+  /** Q24：只有「数据四件套」落地才清 sessions（半包只导 admin / rclone 时为 false）。 */
   logged_out: boolean
 }

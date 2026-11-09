@@ -70,9 +70,13 @@ async def export_site_backup(payload: SiteExportRequest, request: Request) -> Re
     S3：口令只进 :func:`build_site_pack` 的形参，不进日志 / 审计 / 异常；
     审计 ``site.export`` 的 detail 只记各段计数。
     """
-    state = await site_backup.collect_state(request.app, include_rclone=payload.include_rclone_conf)
+    # W2：段清单（外层头 / AAD）同时驱动 collect_state 的按段采集与封包，单一真源。
+    state = await site_backup.collect_state(
+        request.app,
+        include_rclone=payload.include_rclone_conf,
+        sections=payload.sections,
+    )
     # C4：PBKDF2 600k 是 CPU 密集，绝不在事件循环线程里跑。
-    # W1：段选择随包写入外层头（AAD 绑定）；载荷的按段裁剪由 W2 接上 collect_state。
     pack = await asyncio.to_thread(
         site_backup.build_site_pack, state, payload.password, sections=payload.sections
     )
@@ -80,7 +84,12 @@ async def export_site_backup(payload: SiteExportRequest, request: Request) -> Re
     await request.app.state.audit.record(
         AUDIT_SITE_EXPORT,
         target="site",
-        detail=counts.audit_detail(),
+        # Q14：审计 detail 记 partial + sections（段名清单，无凭据 / 条目 ID）。
+        # 两者一律取**包外层头**（AAD 已认证、且已规范化顺序）——与导入侧同口径，
+        # 不记客户端原序（同一字段两种表示会让事后对账分叉）。
+        detail=counts.audit_detail(
+            partial=bool(pack["partial"]), sections=pack["sections"]
+        ),
         result="ok",
     )
     stamp = str(pack["created_at"])[:_FILENAME_STAMP_LENGTH]
@@ -141,12 +150,17 @@ async def import_site_backup(payload: SiteImportRequest, request: Request) -> Si
     落地由 :func:`apply_state` 编排：文件回滚点 → 三文件成组原子写 → 单事务替换 →
     进程内重建 ``RCLONE_PASSWORD_COMMAND`` → 热生效。失败时文件从回滚点还原、DB 事务回滚。
 
-    成功即 ``sessions`` 清空：本请求是当前会话的最后一次有效请求，前端拿到响应体后
-    必须跳登录页（``logged_out=true``）。
+    ``sessions`` 只随「数据四件套」清空（Q24）：勾选了四件套时本请求是当前会话的最后
+    一次有效请求，前端须在展示报告后引导重新登录（``logged_out=true``）；只导 admin /
+    rclone 段时服务端会话仍在，``logged_out=false``，不得据此清本地会话态。
     """
     state = await site_backup.parse_site_pack_for_app(request.app, payload.pack, payload.password)
     # Q16：段标签 ↔ mode 一致性（422），解密成功后、任何写入之前；全量包只能 replace。
     site_backup.assert_mode_matches(payload.mode, payload.pack)
+    # W2：段清单的权威是**包外层头**（AAD 已认证），贯穿预检 Q24 / 落地 / 审计；
+    # 导入端 SiteImportRequest.sections 是 B 级 W-B1 的契约占位（字段描述已写明「传了不生效」），
+    # A 级绝不读——否则包与请求体能各说一套，落地范围就成了「谁最后写谁赢」。
+    sections = list(payload.pack.get("sections") or ())
     await site_backup.assert_target_ready(
         request.app,
         state,
@@ -154,14 +168,18 @@ async def import_site_backup(payload: SiteImportRequest, request: Request) -> Si
         # §4.2 / §4.7：acknowledge 逐字比对**包外层** created_at（AAD 绑定的明文头），
         # 不是解密载荷里的 created_at——后者可被重封，前者才是用户预览时看到的那个值。
         expected_created_at=str(payload.pack.get("created_at") or ""),
+        sections=sections,
     )
-    report = await site_backup.apply_state(request.app, state)
+    report = await site_backup.apply_state(request.app, state, sections=sections)
     counts = site_backup.SiteCounts.from_state(state)
     await request.app.state.audit.record(
         AUDIT_SITE_IMPORT,
         target="site",
         detail=counts.audit_detail(
-            mode=payload.mode, rollback_dir=report["rollback_dir"]
+            mode=payload.mode,
+            rollback_dir=report["rollback_dir"],
+            partial=bool(payload.pack.get("partial")),
+            sections=sections,
         ),
         result="ok",
     )
