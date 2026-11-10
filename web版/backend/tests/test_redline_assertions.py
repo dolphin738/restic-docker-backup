@@ -172,24 +172,29 @@ def test_s6_audit_action_constants_exist():
         "AUDIT_RCLONE_CONFIG_RESTORE",
         "AUDIT_RCLONE_CONF_ENCRYPT", "AUDIT_RCLONE_CONF_REKEY",
         "AUDIT_RCLONE_CONF_DECRYPT", "AUDIT_RCLONE_CONF_UNLOCK",
+        "AUDIT_SITE_ROLLBACK",  # v1.23 / v2 W7：回滚是独立危险动作，常量不得悬空
     ):
         assert re.search(rf"^{action} =", constants, re.M), f"S6 缺少审计动作常量 {action}"
 
 
-def test_s6_site_audit_detail_q14_wired():
-    """Q14 / 规范 v1.22：audit_detail 定义收 partial+sections，且 export/import 两处调用点都传。
+def test_s6_v2_old_surface_removed():
+    """W11 破立同批：A 级 v1.5 旧面已物理删除，v2 路由与 35 错误码在位。
 
-    防「规范登记了 detail 字段、实现里形参或调用点被摘掉」——与
-    scripts/verify_redlines.sh 的同名反向锚点断言完全对齐（bash + pytest 双保险）。
+    原 Q14（audit_detail 收 partial/sections）是旧段级语义；v2 改为恢复单元 +
+    SITE_PACK_LEGACY / SITE_PLAN_STALE，故断言整体换轴，与 verify_redlines.sh
+    同名锚点对齐（bash + pytest 双保险）。
     """
-    service = (APP / "services/site_backup.py").read_text(encoding="utf-8", errors="ignore")
-    router = (APP / "routers/site_backup.py").read_text(encoding="utf-8", errors="ignore")
-    definition = service.split("def audit_detail(", 1)[-1].split("def ", 1)[0]
-    assert "partial" in definition, "S6 audit_detail 缺少 partial 形参（Q14 悬空）"
-    assert "sections" in definition, "S6 audit_detail 缺少 sections 形参（Q14 悬空）"
-    assert router.count("counts.audit_detail") >= 2, "S6 export/import 审计调用点不足 2 处"
-    assert router.count("partial=") >= 2, "S6 审计调用点漏传 partial（Q14）"
-    assert router.count("sections=") >= 2, "S6 审计调用点漏传 sections（Q14）"
+    for old in (
+        "services/site_backup.py", "routers/site_backup.py",
+        "db/repositories/site_repo.py", "utils/sections.py", "utils/site_selection.py",
+    ):
+        assert not (APP / old).exists(), f"W11 旧面仍残留：{old}"
+    assert (APP / "routers/site_restore_v2.py").exists(), "v2 路由缺失"
+    from app.constants import ERROR_STATUS
+
+    assert len(ERROR_STATUS) == 35
+    assert "SITE_PACK_LEGACY" in ERROR_STATUS and "SITE_PLAN_STALE" in ERROR_STATUS
+    assert "SITE_TARGET_NOT_EMPTY" not in ERROR_STATUS
 
 
 def test_s6_archive_retention_keys_exist():

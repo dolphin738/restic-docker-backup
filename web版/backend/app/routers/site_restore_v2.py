@@ -1,0 +1,351 @@
+"""全站备份 / 恢复 v2 路由（W8，E69 / E73–E80；设计 §10.9.5 / ADR 0004）。
+
+九端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
+main.CSRFOriginMiddleware 统一做 Origin 同源校验：
+
+- E69 POST /api/site-backup/export            导出 v3 包（附件下载）
+- E73 POST /api/site-backup/packs             上传暂存（不输口令；先判旧包）
+- E74 POST /api/site-backup/plan              同步只读预检
+- E75 POST /api/site-backup/apply             异步执行（后台任务 + run 记录）
+- E76 GET  /api/site-backup/runs/{id}         作业现状（刷新页面唯一真源）
+- E77 GET  /api/site-backup/runs/{id}/stream SSE 加速（轮询 run 记录）
+- E78 GET  /api/site-backup/restore-points   恢复点列表
+- E79 POST /api/site-backup/restore-points/{id}/rollback  成功后回滚
+- E80 DELETE /api/site-backup/packs/{id}     立即清除暂存
+
+纪律：S3（口令只在请求体、报告/审计/日志/异常零凭据）、S4/S5/S8（全挂鉴权 +
+首启门，SSE 与普通 API 同 cookie、无 query token）、A1（路由不碰 DB，作业现状经
+RestoreRepo.get_run）、C4（导出封包由 W4 内部 to_thread offload）。
+W8 边界：旧 A 级端点 E70 inspect / E71 import 随本波下线，代码上不存在第二条
+恢复路径；旧服务文件与模型留 W11 物理处置。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
+
+from app.auth.dependencies import require_bootstrap_done, require_session
+from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT
+from app.db.repositories.restore_repo import RUN_TERMINAL, RestoreRepo
+from app.errors import NotFoundError, SitePackLegacyError, ValidationError
+from app.schemas.api_schemas import (
+    SiteApplyReport,
+    SiteApplyRequest,
+    SitePackClearReport,
+    SitePackExportRequest,
+    SitePackUploadReport,
+    SitePackUploadRequest,
+    SitePlanReport,
+    SitePlanRequest,
+    SiteRestorePointOut,
+    SiteRollbackReport,
+    SiteRunReport,
+)
+from app.services import (
+    restore_fs,
+    site_restore,
+    site_restore_apply,
+    site_restore_plan,
+    site_restore_rollback,
+)
+from app.services.pack_v3 import detect_legacy
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api", tags=["site-backup"])
+_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+
+# SSE 只是加速（设计 §10.9.5）：site_restore_runs.report_json 才是刷新唯一真源，
+# 故轮询 run 记录而非复用 SseChannel 的日志文件底座（A4/A6 不动）。
+# 心跳值不裸写（可调阈值单一真源）：取 settings.sse_heartbeat_seconds。
+_SSE_POLL_SECONDS = 1.0
+
+
+def _plan_table(request: Request) -> site_restore_plan.PlanTable:
+    """进程内 plan 表单例（W5 提供；重启即空，符合 DEK 不跨重启）。"""
+    return site_restore_plan.get_plan_table()
+
+
+def _run_repo(request: Request) -> RestoreRepo:
+    return RestoreRepo(request.app.state.db)
+
+
+def _as_plan_response(report: site_restore_plan.PlanReport) -> dict[str, Any]:
+    """PlanReport → 契约响应（不含 DEK / 口令 / 包原文）。"""
+    return {
+        "plan_fingerprint": report.plan_fingerprint,
+        "pack_sha256": report.pack_sha256,
+        "manifest_short": report.manifest_short,
+        "confirm_short": report.confirm_short,
+        "target_fingerprint": report.target_fingerprint,
+        "ttl_seconds": report.ttl_seconds,
+        "expires_at": report.expires_at,
+        "selected": [dict(row) for row in report.selected],
+        "untouched": [dict(row) for row in report.untouched],
+        "recommended": list(report.recommended),
+        "edges": [dict(row) for row in report.edges],
+        "blockers": [dict(row) for row in report.blockers],
+        "confirm_level": report.confirm_level,
+        "warning": report.warning(),
+    }
+
+
+def _assert_confirm(payload: SiteApplyRequest, entry: Any) -> None:
+    """分级确认服务端复核（R-028-05）：L1 短码 / L2 另勾快照不迁移。"""
+    level = str(getattr(entry, "confirm_level", "L0") or "L0")
+    if level in ("L1", "L2") and payload.confirm_short != str(getattr(entry, "confirm_short", "") or ""):
+        raise ValidationError(
+            "请输入包指纹短码后再执行",
+            data={"required_level": level, "provided_level": payload.confirm_short,
+                  "field": "confirm_short"},
+        )
+    if level == "L2" and not payload.ack_snapshots:
+        raise ValidationError(
+            "请确认快照不随包迁移、恢复后不要对仓库执行重建",
+            data={"required_level": "L2", "provided_level": "", "field": "ack_snapshots"},
+        )
+
+
+# ---------------------------------------------------------------- 导出 / 上传暂存
+
+
+@router.post(
+    "/site-backup/export",
+    response_class=Response,
+    summary="E69 全站备份 v3 包导出",
+    dependencies=_PROTECTED,
+)
+async def export_v3_pack(payload: SitePackExportRequest, request: Request) -> Response:
+    """导出 v3 包（R-028-01/03）：短码与审计同一值；附件下载。"""
+    report = await site_restore.export_site_pack(
+        request.app, payload.password, units=payload.units,
+        include_rclone=payload.include_rclone,
+    )
+    await request.app.state.audit.record(
+        AUDIT_SITE_EXPORT,
+        target="site",
+        detail={
+            "manifest_short": report.manifest_short,
+            "units": len(report.units),
+            "blocks": report.block_count,
+        },
+        result="ok",
+    )
+    logger.info("v3 全站包已导出：units=%s blocks=%s", len(report.units), report.block_count)
+    return Response(
+        content=json.dumps(report.pack, ensure_ascii=False, indent=1),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="restic-web-site-v3-{report.manifest_short}.json"'
+            )
+        },
+    )
+
+
+@router.post(
+    "/site-backup/packs",
+    response_model=SitePackUploadReport,
+    summary="E73 上传暂存（系统临时目录，不进 /data；不输口令即判旧包）",
+    dependencies=_PROTECTED,
+)
+async def upload_pack(payload: SitePackUploadRequest, request: Request) -> SitePackUploadReport:
+    """R-028-02：旧包在**输口令之前**按明文外层结构拒绝（三段式文案）。"""
+    legacy = detect_legacy(payload.pack)
+    if legacy is not None:
+        version = payload.pack.get("version")
+        raise SitePackLegacyError(
+            pack_version=version if isinstance(version, int) else None,
+            legacy_kind=legacy,
+        )
+    info = await asyncio.to_thread(site_restore.stage_upload, request.app.state.settings, payload.pack)
+    return SitePackUploadReport(
+        pack_id=info.pack_id, sha256=info.sha256, size_bytes=info.size_bytes,
+        ttl_seconds=info.ttl_seconds, expires_at=info.expires_at,
+        created_at=info.created_at,
+    )
+
+
+@router.delete(
+    "/site-backup/packs/{pack_id}",
+    response_model=SitePackClearReport,
+    summary="E80 立即清除暂存（引用该包的 plan 立即失效）",
+    dependencies=_PROTECTED,
+)
+async def clear_pack(pack_id: str, request: Request) -> SitePackClearReport:
+    cleared = await asyncio.to_thread(restore_fs.clear_staged, request.app.state.settings, pack_id)
+    _plan_table(request).drop(pack_id)  # DEK 真丢
+    return SitePackClearReport(pack_id=pack_id, cleared=cleared)
+
+
+# ---------------------------------------------------------------- 预检 / 执行 / 作业
+
+
+@router.post(
+    "/site-backup/plan",
+    response_model=SitePlanReport,
+    summary="E74 预检（同步只读：三态 / 影响面 / 指纹 / 确认档；不写审计）",
+    dependencies=_PROTECTED,
+)
+async def plan_restore(payload: SitePlanRequest, request: Request) -> SitePlanReport:
+    report = await site_restore_plan.plan_site_restore(
+        request.app, payload.pack_id, payload.password,
+        units=payload.units, table=_plan_table(request),
+    )
+    return SitePlanReport(**_as_plan_response(report))
+
+
+@router.post(
+    "/site-backup/apply",
+    response_model=SiteApplyReport,
+    summary="E75 执行（异步作业；四道复核 + 分级确认 + run 记录）",
+    dependencies=_PROTECTED,
+)
+async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteApplyReport:
+    """异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。"""
+    table = _plan_table(request)
+    entry = site_restore_plan.assert_plan_fresh(table, payload.plan_fingerprint)
+    _assert_confirm(payload, entry)
+
+    repo = _run_repo(request)
+    run_id = await repo.create_run(
+        kind="restore", plan_fingerprint=payload.plan_fingerprint,
+        write_set=entry.write_set,
+    )
+    await repo.update_run_report(
+        run_id, json.dumps({"run_id": run_id, "status": "pending"}, ensure_ascii=False),
+        status="pending",
+    )
+
+    async def _run() -> None:
+        try:
+            applied = await site_restore_apply.apply_site_restore(
+                request.app, payload.plan_fingerprint, table=table, run_id=run_id,
+            )
+            if applied.status == "success":
+                await request.app.state.audit.record(
+                    AUDIT_SITE_IMPORT, target="site",
+                    detail={
+                        "manifest_short": applied.manifest_short,
+                        "units": len(applied.units),
+                        "restore_point_id": applied.restore_point_id,
+                        "result": "success",
+                    },
+                    result="ok",
+                )
+        except Exception:
+            logger.exception("全站恢复后台作业失败：%s", payload.plan_fingerprint[:12])
+
+    asyncio.create_task(_run())
+    return SiteApplyReport(
+        run_id=run_id, status="pending", manifest_short="", restore_point_id=None,
+        units=[], write_counts={}, untouched_ok=True, error=None,
+    )
+
+
+@router.get(
+    "/site-backup/runs/{run_id}",
+    response_model=SiteRunReport,
+    summary="E76 作业现状（刷新页面唯一真源）",
+    dependencies=_PROTECTED,
+)
+async def get_run(run_id: str, request: Request) -> SiteRunReport:
+    row = await _run_repo(request).get_run(run_id)
+    if row is None:
+        raise NotFoundError("恢复作业不存在")
+    return SiteRunReport(**row)
+
+
+@router.get(
+    "/site-backup/runs/{run_id}/stream",
+    summary="E77 SSE 进度加速（轮询 run 记录；SSE 不是唯一真源）",
+    dependencies=_PROTECTED,
+)
+async def stream_run(
+    run_id: str, request: Request,
+    last_event_id: int = Query(default=0, ge=0),
+) -> StreamingResponse:
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    }
+    heartbeat = float(request.app.state.settings.sse_heartbeat_seconds)
+    return StreamingResponse(
+        _run_events(_run_repo(request), run_id, last_event_id, heartbeat),
+        media_type="text/event-stream",
+        headers=headers,
+    )
+
+
+async def _run_events(repo: RestoreRepo, run_id: str, cursor: int, heartbeat: float):
+    """report_json 变化即推一帧；终态补 done/error 后收流；15s 心跳。"""
+    last_report = None
+    event_id = max(0, cursor)
+    idle = 0.0
+    while True:
+        row = await repo.get_run(run_id)
+        if row is None:
+            yield _sse_frame("error", {"reason": "run_not_found"}, event_id + 1)
+            return
+        report = row.get("report_json")
+        if report != last_report:
+            last_report = report
+            event_id += 1
+            idle = 0.0
+            try:
+                data = json.loads(report or "{}")
+            except (ValueError, TypeError):
+                data = {}
+            yield _sse_frame("report", data, event_id)
+        if row["status"] in RUN_TERMINAL:
+            event_id += 1
+            yield _sse_frame(
+                "error" if row["status"] in ("failed", "interrupted") else "done",
+                {"status": row["status"], "error": row.get("error")},
+                event_id,
+            )
+            return
+        if idle >= heartbeat:
+            idle = 0.0
+            yield ": keep-alive\n\n"
+        await asyncio.sleep(_SSE_POLL_SECONDS)
+        idle += _SSE_POLL_SECONDS
+
+
+def _sse_frame(event: str, data: dict[str, Any], event_id: int) -> str:
+    return f"id: {event_id}\nevent: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+# ---------------------------------------------------------------- 恢复点 / 回滚
+
+
+@router.get(
+    "/site-backup/restore-points",
+    response_model=list[SiteRestorePointOut],
+    summary="E78 恢复点列表（时间 / 短码 / 单元显示名 / 状态）",
+    dependencies=_PROTECTED,
+)
+async def list_restore_points(request: Request) -> list[SiteRestorePointOut]:
+    rows = await asyncio.to_thread(site_restore_rollback.list_points, request.app.state.settings)
+    return [SiteRestorePointOut(**row) for row in rows]
+
+
+@router.post(
+    "/site-backup/restore-points/{point_id}/rollback",
+    response_model=SiteRollbackReport,
+    summary="E79 成功后回滚（先留新代 + site.rollback 审计）",
+    dependencies=_PROTECTED,
+)
+async def rollback_restore(point_id: str, request: Request) -> SiteRollbackReport:
+    report = await site_restore_rollback.rollback_site_restore(request.app, point_id)
+    return SiteRollbackReport(**report.as_response())
+
+
+__all__ = ["router"]

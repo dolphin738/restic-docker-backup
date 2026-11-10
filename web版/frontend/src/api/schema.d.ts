@@ -1583,6 +1583,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/site-backup/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E75 执行（异步作业；四道复核 + 分级确认 + run 记录）
+         * @description 异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。
+         */
+        post: operations["apply_restore_api_site_backup_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/site-backup/export": {
         parameters: {
             query?: never;
@@ -1593,24 +1613,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * E69 全站数据备份包导出（强制加密）
-         * @description 导出全站备份包（配置 + 仓库密码文件 + 可选 rclone.conf / rclone.pass）。
-         *
-         *     一致性靠服务层「事务内取表 + 事务外读文件」（方案 §3.1），**不停任务**：``jobs`` 不进包。
-         *     任一在用仓库缺密码文件、或 conf 已加密而口令不可读 → 422 fail-closed（方案 §3.3-3/6）：
-         *     导出侧是唯一能发现「包在新机不可用」的地方。
-         *
-         *     S3：口令只进 :func:`build_site_pack` 的形参，不进日志 / 审计 / 异常；
-         *     审计 ``site.export`` 的 detail 只记各段计数。
+         * E69 全站备份 v3 包导出
+         * @description 导出 v3 包（R-028-01/03）：短码与审计同一值；附件下载。
          */
-        post: operations["export_site_backup_api_site_backup_export_post"];
+        post: operations["export_v3_pack_api_site_backup_export_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/site-backup/import": {
+    "/api/site-backup/packs": {
         parameters: {
             query?: never;
             header?: never;
@@ -1620,29 +1633,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * E71 全站备份包导入（整机替换 + 文件回滚点）
-         * @description 把备份包整机替换到本实例（唯一语义 ``replace``，方案 §4.4）。
-         *
-         *     校验顺序严格照方案 §4.3 第 1–8 步：解析 / 版本 / AAD 解密 / 载荷结构 / schema 均在
-         *     :func:`parse_site_pack` 内（失败即**零写入**）；随后 :func:`assert_target_ready` 做
-         *     目标能力、conf 加密态一致性、**无活跃作业（409，D3）**、非空目标需 ``acknowledge``
-         *     逐字等于包外层 ``created_at``（409，§4.7）。
-         *
-         *     落地由 :func:`apply_state` 编排：文件回滚点 → 三文件成组原子写 → 单事务替换 →
-         *     进程内重建 ``RCLONE_PASSWORD_COMMAND`` → 热生效。失败时文件从回滚点还原、DB 事务回滚。
-         *
-         *     ``sessions`` 只随「数据四件套」清空（Q24）：勾选了四件套时本请求是当前会话的最后
-         *     一次有效请求，前端须在展示报告后引导重新登录（``logged_out=true``）；只导 admin /
-         *     rclone 段时服务端会话仍在，``logged_out=false``，不得据此清本地会话态。
+         * E73 上传暂存（系统临时目录，不进 /data；不输口令即判旧包）
+         * @description R-028-02：旧包在**输口令之前**按明文外层结构拒绝（三段式文案）。
          */
-        post: operations["import_site_backup_api_site_backup_import_post"];
+        post: operations["upload_pack_api_site_backup_packs_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/site-backup/inspect": {
+    "/api/site-backup/packs/{pack_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1651,17 +1652,93 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * E70 全站备份包导入预检（零业务写入）
-         * @description 解密并预检备份包，回包摘要 + 目标现状 + 阻碍项（**不写任何业务数据 / 文件**）。
-         *
-         *     与 :func:`import_site_backup` 共用同一套判定（``parse_site_pack_for_app`` →
-         *     ``describe_target`` → ``target_blockers``），因此「预览说能导、导却被拒」不会发生。
-         *
-         *     阻碍项只报三条**能力类**问题（密码目录不可写 / restic 不可用 / conf 加密态不一致）；
-         *     活跃作业与「目标非空」不列为阻碍——它们分别要用户去等或去确认，属可化解的前置条件。
-         */
-        post: operations["inspect_site_backup_api_site_backup_inspect_post"];
+        post?: never;
+        /** E80 立即清除暂存（引用该包的 plan 立即失效） */
+        delete: operations["clear_pack_api_site_backup_packs__pack_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** E74 预检（同步只读：三态 / 影响面 / 指纹 / 确认档；不写审计） */
+        post: operations["plan_restore_api_site_backup_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/restore-points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** E78 恢复点列表（时间 / 短码 / 单元显示名 / 状态） */
+        get: operations["list_restore_points_api_site_backup_restore_points_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/restore-points/{point_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** E79 成功后回滚（先留新代 + site.rollback 审计） */
+        post: operations["rollback_restore_api_site_backup_restore_points__point_id__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** E76 作业现状（刷新页面唯一真源） */
+        get: operations["get_run_api_site_backup_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/runs/{run_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** E77 SSE 进度加速（轮询 run 记录；SSE 不是唯一真源） */
+        get: operations["stream_run_api_site_backup_runs__run_id__stream_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3096,42 +3173,6 @@ export interface components {
              */
             code: string;
         };
-        /**
-         * PackSummary
-         * @description 备份包自述摘要（inspect 回显；全部取自**解密后的载荷**，不含任何凭据）。
-         */
-        PackSummary: {
-            /** App Version */
-            app_version: string;
-            /** Config Keys */
-            config_keys: number;
-            /** Created At */
-            created_at: string;
-            /** Deploy Mode */
-            deploy_mode?: string | null;
-            /** Format */
-            format: string;
-            /** Passfiles */
-            passfiles: number;
-            /** Rclone Conf Encrypted */
-            rclone_conf_encrypted: boolean;
-            /** Rclone Conf Included */
-            rclone_conf_included: boolean;
-            /** Rclone Forms */
-            rclone_forms: number;
-            /** Rclone Pass Included */
-            rclone_pass_included: boolean;
-            /** Repos */
-            repos: number;
-            /** Schema Version */
-            schema_version: number;
-            /** Tasks */
-            tasks: number;
-            /** Version */
-            version: number;
-            /** Warnings */
-            warnings: string[];
-        };
         /** Page[JobOut] */
         Page_JobOut_: {
             /** Items */
@@ -3927,142 +3968,261 @@ export interface components {
             restore_target: string;
         };
         /**
-         * SiteExportRequest
-         * @description 全站备份包导出：导出口令 + 段选择（v2 / A 级 D7）。
-         *
-         *     ``sections`` 是可随包携带的**业务段**清单；元数据 5 键恒定随包、不参与勾选
-         *     （Q9 / Q22：载荷仍 11 键，不把 ``cred.*`` 拆成第 12 段）。默认全段 = 完整包（Q8）。
-         *     ``include_rclone_conf`` 沿用 D1 作为 rclone 段的子开关（Q19 整组不拆）。
+         * SiteApplyReport
+         * @description E75 执行回执（异步作业入口 / E76 续看同一形状）。
          */
-        SiteExportRequest: {
-            /**
-             * Include Rclone Conf
-             * @default true
-             */
-            include_rclone_conf: boolean;
-            /** Password */
-            password: string;
-            /** Sections */
-            sections?: ("repos" | "tasks" | "config" | "passfiles" | "rclone" | "admin")[];
-        };
-        /**
-         * SiteImportReport
-         * @description 导入结果报告（成功后前端须跳登录页）。
-         */
-        SiteImportReport: {
-            /** Applied */
-            applied: {
+        SiteApplyReport: {
+            /** Error */
+            error?: string | null;
+            /** Manifest Short */
+            manifest_short: string;
+            /** Restore Point Id */
+            restore_point_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+            /** Units */
+            units: {
+                [key: string]: unknown;
+            }[];
+            /** Untouched Ok */
+            untouched_ok: boolean;
+            /** Write Counts */
+            write_counts: {
                 [key: string]: number;
             };
-            /** Logged Out */
-            logged_out: boolean;
-            /** Normalized Env Keys */
-            normalized_env_keys: string[];
-            /** Rollback Dir */
-            rollback_dir: string;
-            /** Warnings */
-            warnings: string[];
         };
         /**
-         * SiteImportRequest
-         * @description 全站备份包导入：在预检之外要求落地语义与二次确认串。
+         * SiteApplyRequest
+         * @description E75 执行：plan 指纹 + 服务端复核确认档位 / 短码 / L2 勾选。
          *
-         *     ``mode`` 双取值且**必填**——防误调：``replace`` 是整机替换（既有行为不动），
-         *     ``partial`` 是部分恢复；两者都**不提供合并语义**（方案 §4.4 / A 级 D7）。
-         *     包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
-         *     （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
-         *
-         *     ``sections`` 是**契约占位，A 级不读**：导入端段清单的唯一权威是包外层头
-         *     （AAD 已认证、且已在 ``parse_site_pack` 第 2b/2c 步校验过自洽性），路由层不会
-         *     用请求体覆盖它——否则包与请求可以各说一套，落地范围就成了「谁最后写谁赢」。
-         *     字段保留是因为 B 级 W-B1 要把 ``sections`` 扩成「段 → 条目」两级并在此承载明细，
-         *     届时删改字段会连带重生成一次契约；现在写清楚「传了也不生效」，比留个无注释的死字段
-         *     或提前删除（B 级再加回）都省一次往返。
-         *
-         *     ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
-         *     目标机为空库时可不传（服务层只在目标非空时才校验）。
+         *     L0 单击、L1 需 confirm_short、L2 另需 ack_snapshots（R-028-05）；
+         *     三档由服务端复核（confirm_level 由 plan 给出，本请求只传用户已提供的凭据）。
          */
-        SiteImportRequest: {
+        SiteApplyRequest: {
             /**
-             * Acknowledge
+             * Ack Snapshots
+             * @default false
+             */
+            ack_snapshots: boolean;
+            /**
+             * Confirm Short
              * @default
              */
-            acknowledge: string;
+            confirm_short: string;
+            /** Plan Fingerprint */
+            plan_fingerprint: string;
+        };
+        /**
+         * SitePackClearReport
+         * @description E80 立即清除暂存：引用该 pack_id 的 plan 立即失效。
+         */
+        SitePackClearReport: {
+            /** Cleared */
+            cleared: boolean;
+            /** Pack Id */
+            pack_id: string;
+        };
+        /**
+         * SitePackExportRequest
+         * @description E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。
+         *
+         *     units 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；
+         *     显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。
+         */
+        SitePackExportRequest: {
             /**
-             * Mode
-             * @enum {string}
+             * Include Rclone
+             * @default true
              */
-            mode: "replace" | "partial";
+            include_rclone: boolean;
+            /** Password */
+            password: string;
+            /** Units */
+            units?: string[] | null;
+        };
+        /**
+         * SitePackUploadReport
+         * @description E73 上传回执：pack_id + 有效期（前端按 ttl_seconds 倒计时，不比客户端时钟）。
+         */
+        SitePackUploadReport: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Ttl Seconds */
+            ttl_seconds: number;
+        };
+        /**
+         * SitePackUploadRequest
+         * @description E73 上传暂存：整包 JSON 全文（**不含口令**，R-028-02 上传即判旧包）。
+         */
+        SitePackUploadRequest: {
             /**
              * Pack
-             * @description 全站备份包 JSON 全文
+             * @description v3 全站备份包 JSON 全文
              */
             pack: {
                 [key: string]: unknown;
             };
-            /** Password */
-            password: string;
-            /** Sections */
-            sections?: ("repos" | "tasks" | "config" | "passfiles" | "rclone" | "admin")[] | null;
         };
         /**
-         * SiteInspectReport
-         * @description 导入预检报告：包摘要 + 目标现状 + 阻碍项（``blockers`` 非空即不可导入）。
-         *
-         *     ``blockers`` 与 import 侧 422 的 ``data.blockers`` **同源**（同一个
-         *     :func:`app.services.site_backup.target_blockers` 纯函数），避免「预览说能导、导却被拒」。
+         * SitePlanReport
+         * @description E74 预检回执：指纹 / 有效期 / 三态 / 影响面 / 阻碍 / 确认档。
          */
-        SiteInspectReport: {
+        SitePlanReport: {
             /** Blockers */
-            blockers: string[];
-            pack: components["schemas"]["PackSummary"];
-            target: components["schemas"]["SiteTargetSummary"];
+            blockers: {
+                [key: string]: string;
+            }[];
+            /** Confirm Level */
+            confirm_level: string;
+            /** Confirm Short */
+            confirm_short: string;
+            /** Edges */
+            edges: {
+                [key: string]: string;
+            }[];
+            /** Expires At */
+            expires_at: string;
+            /** Manifest Short */
+            manifest_short: string;
+            /** Pack Sha256 */
+            pack_sha256: string;
+            /** Plan Fingerprint */
+            plan_fingerprint: string;
+            /** Recommended */
+            recommended: string[];
+            /** Selected */
+            selected: components["schemas"]["SiteUnitRow"][];
+            /** Target Fingerprint */
+            target_fingerprint: string;
+            /** Ttl Seconds */
+            ttl_seconds: number;
+            /** Untouched */
+            untouched: components["schemas"]["SiteUnitRow"][];
+            /** Warning */
+            warning?: string | null;
         };
         /**
-         * SiteInspectRequest
-         * @description 全站备份包导入预检：完整包 + 口令（**零业务写入**，只回报告）。
+         * SitePlanRequest
+         * @description E74 预检：暂存包标识 + 包口令 + 可选单元勾选。
          */
-        SiteInspectRequest: {
-            /**
-             * Pack
-             * @description 全站备份包 JSON 全文
-             */
-            pack: {
-                [key: string]: unknown;
-            };
+        SitePlanRequest: {
+            /** Pack Id */
+            pack_id: string;
             /** Password */
             password: string;
+            /** Units */
+            units?: string[] | null;
         };
         /**
-         * SiteTargetSummary
-         * @description 目标机现状摘要（inspect 预览 + import 报告共用；与服务层同名字段一一对应）。
-         *
-         *     ``jobs`` 是**将被清空**的执行历史行数——replace 会 DELETE 整张 jobs 表，
-         *     用户确认前必须看得见（方案 §4.4 副作用明示）。
+         * SiteRestorePointOut
+         * @description E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。
          */
-        SiteTargetSummary: {
-            /** Active Jobs */
-            active_jobs: string[];
-            /** Config Keys */
-            config_keys: number;
-            /** Jobs */
-            jobs: number;
-            /** Passfile Writable */
-            passfile_writable: boolean;
-            /** Rclone Conf Encrypted */
-            rclone_conf_encrypted: boolean;
-            /** Rclone Conf Writable */
-            rclone_conf_writable: boolean;
-            /** Repos */
-            repos: number;
-            /** Repos Configured */
-            repos_configured: number;
-            /** Restic Available */
-            restic_available: boolean;
-            /** Rollback Keep Count */
-            rollback_keep_count: number;
-            /** Tasks */
-            tasks: number;
+        SiteRestorePointOut: {
+            /** Created At */
+            created_at: string | null;
+            /** Kind */
+            kind: string | null;
+            /** Manifest Short */
+            manifest_short: string | null;
+            /** Point Id */
+            point_id: string;
+            /** Status */
+            status: string;
+            /** Status Code */
+            status_code: string;
+            /** Unit Names */
+            unit_names: string[];
+        };
+        /**
+         * SiteRollbackReport
+         * @description E79 回滚回执：被用代 + 新代 + 淘汰清单 + 未触碰面对账结果。
+         */
+        SiteRollbackReport: {
+            /** Error */
+            error?: string | null;
+            /** Evicted */
+            evicted: string[];
+            /** Manifest Short */
+            manifest_short: string;
+            /** New Point Id */
+            new_point_id: string;
+            /** Point Id */
+            point_id: string;
+            /** Status */
+            status: string;
+            /** Unit Names */
+            unit_names: string[];
+            /** Untouched Ok */
+            untouched_ok: boolean;
+            /** Write Counts */
+            write_counts: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * SiteRunReport
+         * @description E76 作业现状（刷新页面唯一真源；SSE 只是加速）。
+         */
+        SiteRunReport: {
+            /** Created At */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Plan Fingerprint */
+            plan_fingerprint: string;
+            /** Report Json */
+            report_json: string;
+            /** Restore Point Id */
+            restore_point_id: string | null;
+            /** Started At */
+            started_at: string | null;
+            /** Status */
+            status: string;
+            /** Write Set Json */
+            write_set_json: string;
+        };
+        /**
+         * SiteUnitRow
+         * @description plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。
+         */
+        SiteUnitRow: {
+            /**
+             * Auto Included
+             * @default false
+             */
+            auto_included: boolean;
+            /** Counts */
+            counts?: {
+                [key: string]: number;
+            };
+            /** Existing */
+            existing?: {
+                [key: string]: unknown;
+            };
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+            /** State */
+            state?: string | null;
+            /** Unit Id */
+            unit_id: string;
         };
         /**
          * SnapshotFileOut
@@ -6967,7 +7127,7 @@ export interface operations {
             };
         };
     };
-    export_site_backup_api_site_backup_export_post: {
+    apply_restore_api_site_backup_apply_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -6976,7 +7136,40 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SiteExportRequest"];
+                "application/json": components["schemas"]["SiteApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteApplyReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_v3_pack_api_site_backup_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SitePackExportRequest"];
             };
         };
         responses: {
@@ -6998,7 +7191,7 @@ export interface operations {
             };
         };
     };
-    import_site_backup_api_site_backup_import_post: {
+    upload_pack_api_site_backup_packs_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -7007,7 +7200,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SiteImportRequest"];
+                "application/json": components["schemas"]["SitePackUploadRequest"];
             };
         };
         responses: {
@@ -7017,7 +7210,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SiteImportReport"];
+                    "application/json": components["schemas"]["SitePackUploadReport"];
                 };
             };
             /** @description Validation Error */
@@ -7031,7 +7224,38 @@ export interface operations {
             };
         };
     };
-    inspect_site_backup_api_site_backup_inspect_post: {
+    clear_pack_api_site_backup_packs__pack_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitePackClearReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_restore_api_site_backup_plan_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -7040,7 +7264,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SiteInspectRequest"];
+                "application/json": components["schemas"]["SitePlanRequest"];
             };
         };
         responses: {
@@ -7050,7 +7274,122 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SiteInspectReport"];
+                    "application/json": components["schemas"]["SitePlanReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_restore_points_api_site_backup_restore_points_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteRestorePointOut"][];
+                };
+            };
+        };
+    };
+    rollback_restore_api_site_backup_restore_points__point_id__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                point_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteRollbackReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_site_backup_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteRunReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_run_api_site_backup_runs__run_id__stream_get: {
+        parameters: {
+            query?: {
+                last_event_id?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

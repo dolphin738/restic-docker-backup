@@ -17,7 +17,7 @@ import { NConfigProvider, NMessageProvider, NAutoComplete, NDropdown, NSelect } 
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { h, type Component } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import DashboardPage from '@/pages/dashboard/index.vue'
 import RepoPage from '@/pages/repo/index.vue'
@@ -799,6 +799,19 @@ describe('仓库页「目标位置」列表（对齐 Duplicati）', () => {
  * Stop→Abort 二段在 GlobalStatusBar.spec.ts（组件级）覆盖，本组覆盖主页其余三项。
  */
 describe('P7 验收门：视图持久化 / 时间切换 / 排序三态', () => {
+  /** 钉住「现在」到夹具基准日：本组夹具写死 2026-10-10～10-22 的绝对日期，而 relativeTime
+   *  对 ≥30 天按设计回落绝对时间。真实日历越过 2026-11-09 后「10-10」满 30 天，relative
+   *  口径会把 Bravo 行渲染成 2026-10-10 11:00:00，令 not.toMatch(/2026-10-10/) 误红
+   *  （2026-11-10 实证的时间炸弹，与功能无关；TaskRowCard.spec.ts 有同款修复）。
+   *  只伪造 Date、不碰定时器：flushPromises 与 VueQuery 仍走真实 setTimeout。 */
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-20T12:00:00+08:00'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   /** 三任务排序夹具：name 与 last_run / next_run 三种排序结果各不相同（含 null 末尾）。 */
   function seedSortTasks(): void {
     mocks.backupTasks = [

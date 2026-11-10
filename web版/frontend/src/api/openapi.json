@@ -2398,100 +2398,6 @@
         "title": "OkResponse",
         "type": "object"
       },
-      "PackSummary": {
-        "additionalProperties": false,
-        "description": "备份包自述摘要（inspect 回显；全部取自**解密后的载荷**，不含任何凭据）。",
-        "properties": {
-          "app_version": {
-            "title": "App Version",
-            "type": "string"
-          },
-          "config_keys": {
-            "title": "Config Keys",
-            "type": "integer"
-          },
-          "created_at": {
-            "title": "Created At",
-            "type": "string"
-          },
-          "deploy_mode": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deploy Mode"
-          },
-          "format": {
-            "title": "Format",
-            "type": "string"
-          },
-          "passfiles": {
-            "title": "Passfiles",
-            "type": "integer"
-          },
-          "rclone_conf_encrypted": {
-            "title": "Rclone Conf Encrypted",
-            "type": "boolean"
-          },
-          "rclone_conf_included": {
-            "title": "Rclone Conf Included",
-            "type": "boolean"
-          },
-          "rclone_forms": {
-            "title": "Rclone Forms",
-            "type": "integer"
-          },
-          "rclone_pass_included": {
-            "title": "Rclone Pass Included",
-            "type": "boolean"
-          },
-          "repos": {
-            "title": "Repos",
-            "type": "integer"
-          },
-          "schema_version": {
-            "title": "Schema Version",
-            "type": "integer"
-          },
-          "tasks": {
-            "title": "Tasks",
-            "type": "integer"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "required": [
-          "format",
-          "version",
-          "created_at",
-          "schema_version",
-          "app_version",
-          "repos",
-          "tasks",
-          "config_keys",
-          "passfiles",
-          "rclone_conf_included",
-          "rclone_conf_encrypted",
-          "rclone_forms",
-          "rclone_pass_included",
-          "warnings"
-        ],
-        "title": "PackSummary",
-        "type": "object"
-      },
       "Page_JobOut_": {
         "additionalProperties": false,
         "properties": {
@@ -4038,13 +3944,130 @@
         "title": "RestoreResponse",
         "type": "object"
       },
-      "SiteExportRequest": {
+      "SiteApplyReport": {
         "additionalProperties": false,
-        "description": "全站备份包导出：导出口令 + 段选择（v2 / A 级 D7）。\n\n``sections`` 是可随包携带的**业务段**清单；元数据 5 键恒定随包、不参与勾选\n（Q9 / Q22：载荷仍 11 键，不把 ``cred.*`` 拆成第 12 段）。默认全段 = 完整包（Q8）。\n``include_rclone_conf`` 沿用 D1 作为 rclone 段的子开关（Q19 整组不拆）。",
+        "description": "E75 执行回执（异步作业入口 / E76 续看同一形状）。",
         "properties": {
-          "include_rclone_conf": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "manifest_short": {
+            "title": "Manifest Short",
+            "type": "string"
+          },
+          "restore_point_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Point Id"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "units": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Units",
+            "type": "array"
+          },
+          "untouched_ok": {
+            "title": "Untouched Ok",
+            "type": "boolean"
+          },
+          "write_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Write Counts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "run_id",
+          "status",
+          "manifest_short",
+          "restore_point_id",
+          "units",
+          "write_counts",
+          "untouched_ok"
+        ],
+        "title": "SiteApplyReport",
+        "type": "object"
+      },
+      "SiteApplyRequest": {
+        "additionalProperties": false,
+        "description": "E75 执行：plan 指纹 + 服务端复核确认档位 / 短码 / L2 勾选。\n\nL0 单击、L1 需 confirm_short、L2 另需 ack_snapshots（R-028-05）；\n三档由服务端复核（confirm_level 由 plan 给出，本请求只传用户已提供的凭据）。",
+        "properties": {
+          "ack_snapshots": {
+            "default": false,
+            "title": "Ack Snapshots",
+            "type": "boolean"
+          },
+          "confirm_short": {
+            "default": "",
+            "title": "Confirm Short",
+            "type": "string"
+          },
+          "plan_fingerprint": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Plan Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_fingerprint"
+        ],
+        "title": "SiteApplyRequest",
+        "type": "object"
+      },
+      "SitePackClearReport": {
+        "additionalProperties": false,
+        "description": "E80 立即清除暂存：引用该 pack_id 的 plan 立即失效。",
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "boolean"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "cleared"
+        ],
+        "title": "SitePackClearReport",
+        "type": "object"
+      },
+      "SitePackExportRequest": {
+        "additionalProperties": false,
+        "description": "E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。\n\nunits 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；\n显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。",
+        "properties": {
+          "include_rclone": {
             "default": true,
-            "title": "Include Rclone Conf",
+            "title": "Include Rclone",
             "type": "boolean"
           },
           "password": {
@@ -4053,113 +4076,10 @@
             "title": "Password",
             "type": "string"
           },
-          "sections": {
-            "items": {
-              "enum": [
-                "repos",
-                "tasks",
-                "config",
-                "passfiles",
-                "rclone",
-                "admin"
-              ],
-              "type": "string"
-            },
-            "title": "Sections",
-            "type": "array"
-          }
-        },
-        "required": [
-          "password"
-        ],
-        "title": "SiteExportRequest",
-        "type": "object"
-      },
-      "SiteImportReport": {
-        "additionalProperties": false,
-        "description": "导入结果报告（成功后前端须跳登录页）。",
-        "properties": {
-          "applied": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "title": "Applied",
-            "type": "object"
-          },
-          "logged_out": {
-            "title": "Logged Out",
-            "type": "boolean"
-          },
-          "normalized_env_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Normalized Env Keys",
-            "type": "array"
-          },
-          "rollback_dir": {
-            "title": "Rollback Dir",
-            "type": "string"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "required": [
-          "applied",
-          "normalized_env_keys",
-          "warnings",
-          "rollback_dir",
-          "logged_out"
-        ],
-        "title": "SiteImportReport",
-        "type": "object"
-      },
-      "SiteImportRequest": {
-        "additionalProperties": false,
-        "description": "全站备份包导入：在预检之外要求落地语义与二次确认串。\n\n``mode`` 双取值且**必填**——防误调：``replace`` 是整机替换（既有行为不动），\n``partial`` 是部分恢复；两者都**不提供合并语义**（方案 §4.4 / A 级 D7）。\n包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422\n（Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。\n\n``sections`` 是**契约占位，A 级不读**：导入端段清单的唯一权威是包外层头\n（AAD 已认证、且已在 ``parse_site_pack` 第 2b/2c 步校验过自洽性），路由层不会\n用请求体覆盖它——否则包与请求可以各说一套，落地范围就成了「谁最后写谁赢」。\n字段保留是因为 B 级 W-B1 要把 ``sections`` 扩成「段 → 条目」两级并在此承载明细，\n届时删改字段会连带重生成一次契约；现在写清楚「传了也不生效」，比留个无注释的死字段\n或提前删除（B 级再加回）都省一次往返。\n\n``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；\n目标机为空库时可不传（服务层只在目标非空时才校验）。",
-        "properties": {
-          "acknowledge": {
-            "default": "",
-            "title": "Acknowledge",
-            "type": "string"
-          },
-          "mode": {
-            "enum": [
-              "replace",
-              "partial"
-            ],
-            "title": "Mode",
-            "type": "string"
-          },
-          "pack": {
-            "additionalProperties": true,
-            "description": "全站备份包 JSON 全文",
-            "title": "Pack",
-            "type": "object"
-          },
-          "password": {
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Password",
-            "type": "string"
-          },
-          "sections": {
+          "units": {
             "anyOf": [
               {
                 "items": {
-                  "enum": [
-                    "repos",
-                    "tasks",
-                    "config",
-                    "passfiles",
-                    "rclone",
-                    "admin"
-                  ],
                   "type": "string"
                 },
                 "type": "array"
@@ -4168,133 +4088,500 @@
                 "type": "null"
               }
             ],
-            "title": "Sections"
+            "title": "Units"
           }
         },
         "required": [
-          "pack",
-          "password",
-          "mode"
+          "password"
         ],
-        "title": "SiteImportRequest",
+        "title": "SitePackExportRequest",
         "type": "object"
       },
-      "SiteInspectReport": {
+      "SitePackUploadReport": {
         "additionalProperties": false,
-        "description": "导入预检报告：包摘要 + 目标现状 + 阻碍项（``blockers`` 非空即不可导入）。\n\n``blockers`` 与 import 侧 422 的 ``data.blockers`` **同源**（同一个\n:func:`app.services.site_backup.target_blockers` 纯函数），避免「预览说能导、导却被拒」。",
+        "description": "E73 上传回执：pack_id + 有效期（前端按 ttl_seconds 倒计时，不比客户端时钟）。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pack_id",
+          "sha256",
+          "size_bytes",
+          "ttl_seconds",
+          "expires_at",
+          "created_at"
+        ],
+        "title": "SitePackUploadReport",
+        "type": "object"
+      },
+      "SitePackUploadRequest": {
+        "additionalProperties": false,
+        "description": "E73 上传暂存：整包 JSON 全文（**不含口令**，R-028-02 上传即判旧包）。",
+        "properties": {
+          "pack": {
+            "additionalProperties": true,
+            "description": "v3 全站备份包 JSON 全文",
+            "title": "Pack",
+            "type": "object"
+          }
+        },
+        "required": [
+          "pack"
+        ],
+        "title": "SitePackUploadRequest",
+        "type": "object"
+      },
+      "SitePlanReport": {
+        "additionalProperties": false,
+        "description": "E74 预检回执：指纹 / 有效期 / 三态 / 影响面 / 阻碍 / 确认档。",
         "properties": {
           "blockers": {
             "items": {
-              "type": "string"
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
             },
             "title": "Blockers",
             "type": "array"
           },
-          "pack": {
-            "$ref": "#/components/schemas/PackSummary"
+          "confirm_level": {
+            "title": "Confirm Level",
+            "type": "string"
           },
-          "target": {
-            "$ref": "#/components/schemas/SiteTargetSummary"
+          "confirm_short": {
+            "title": "Confirm Short",
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "manifest_short": {
+            "title": "Manifest Short",
+            "type": "string"
+          },
+          "pack_sha256": {
+            "title": "Pack Sha256",
+            "type": "string"
+          },
+          "plan_fingerprint": {
+            "title": "Plan Fingerprint",
+            "type": "string"
+          },
+          "recommended": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recommended",
+            "type": "array"
+          },
+          "selected": {
+            "items": {
+              "$ref": "#/components/schemas/SiteUnitRow"
+            },
+            "title": "Selected",
+            "type": "array"
+          },
+          "target_fingerprint": {
+            "title": "Target Fingerprint",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "integer"
+          },
+          "untouched": {
+            "items": {
+              "$ref": "#/components/schemas/SiteUnitRow"
+            },
+            "title": "Untouched",
+            "type": "array"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
           }
         },
         "required": [
-          "pack",
-          "target",
-          "blockers"
+          "plan_fingerprint",
+          "pack_sha256",
+          "manifest_short",
+          "confirm_short",
+          "target_fingerprint",
+          "ttl_seconds",
+          "expires_at",
+          "selected",
+          "untouched",
+          "recommended",
+          "edges",
+          "blockers",
+          "confirm_level"
         ],
-        "title": "SiteInspectReport",
+        "title": "SitePlanReport",
         "type": "object"
       },
-      "SiteInspectRequest": {
+      "SitePlanRequest": {
         "additionalProperties": false,
-        "description": "全站备份包导入预检：完整包 + 口令（**零业务写入**，只回报告）。",
+        "description": "E74 预检：暂存包标识 + 包口令 + 可选单元勾选。",
         "properties": {
-          "pack": {
-            "additionalProperties": true,
-            "description": "全站备份包 JSON 全文",
-            "title": "Pack",
-            "type": "object"
+          "pack_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Pack Id",
+            "type": "string"
           },
           "password": {
             "maxLength": 256,
             "minLength": 1,
             "title": "Password",
             "type": "string"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units"
           }
         },
         "required": [
-          "pack",
+          "pack_id",
           "password"
         ],
-        "title": "SiteInspectRequest",
+        "title": "SitePlanRequest",
         "type": "object"
       },
-      "SiteTargetSummary": {
+      "SiteRestorePointOut": {
         "additionalProperties": false,
-        "description": "目标机现状摘要（inspect 预览 + import 报告共用；与服务层同名字段一一对应）。\n\n``jobs`` 是**将被清空**的执行历史行数——replace 会 DELETE 整张 jobs 表，\n用户确认前必须看得见（方案 §4.4 副作用明示）。",
+        "description": "E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。",
         "properties": {
-          "active_jobs": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "manifest_short": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Short"
+          },
+          "point_id": {
+            "title": "Point Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "string"
+          },
+          "unit_names": {
             "items": {
               "type": "string"
             },
-            "title": "Active Jobs",
+            "title": "Unit Names",
             "type": "array"
-          },
-          "config_keys": {
-            "title": "Config Keys",
-            "type": "integer"
-          },
-          "jobs": {
-            "title": "Jobs",
-            "type": "integer"
-          },
-          "passfile_writable": {
-            "title": "Passfile Writable",
-            "type": "boolean"
-          },
-          "rclone_conf_encrypted": {
-            "title": "Rclone Conf Encrypted",
-            "type": "boolean"
-          },
-          "rclone_conf_writable": {
-            "title": "Rclone Conf Writable",
-            "type": "boolean"
-          },
-          "repos": {
-            "title": "Repos",
-            "type": "integer"
-          },
-          "repos_configured": {
-            "title": "Repos Configured",
-            "type": "integer"
-          },
-          "restic_available": {
-            "title": "Restic Available",
-            "type": "boolean"
-          },
-          "rollback_keep_count": {
-            "title": "Rollback Keep Count",
-            "type": "integer"
-          },
-          "tasks": {
-            "title": "Tasks",
-            "type": "integer"
           }
         },
         "required": [
-          "repos",
-          "repos_configured",
-          "tasks",
-          "config_keys",
-          "jobs",
-          "active_jobs",
-          "restic_available",
-          "passfile_writable",
-          "rclone_conf_writable",
-          "rclone_conf_encrypted",
-          "rollback_keep_count"
+          "point_id",
+          "created_at",
+          "manifest_short",
+          "unit_names",
+          "status",
+          "status_code",
+          "kind"
         ],
-        "title": "SiteTargetSummary",
+        "title": "SiteRestorePointOut",
+        "type": "object"
+      },
+      "SiteRollbackReport": {
+        "additionalProperties": false,
+        "description": "E79 回滚回执：被用代 + 新代 + 淘汰清单 + 未触碰面对账结果。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "evicted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evicted",
+            "type": "array"
+          },
+          "manifest_short": {
+            "title": "Manifest Short",
+            "type": "string"
+          },
+          "new_point_id": {
+            "title": "New Point Id",
+            "type": "string"
+          },
+          "point_id": {
+            "title": "Point Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "unit_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unit Names",
+            "type": "array"
+          },
+          "untouched_ok": {
+            "title": "Untouched Ok",
+            "type": "boolean"
+          },
+          "write_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Write Counts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "point_id",
+          "new_point_id",
+          "status",
+          "manifest_short",
+          "unit_names",
+          "write_counts",
+          "untouched_ok",
+          "evicted"
+        ],
+        "title": "SiteRollbackReport",
+        "type": "object"
+      },
+      "SiteRunReport": {
+        "additionalProperties": false,
+        "description": "E76 作业现状（刷新页面唯一真源；SSE 只是加速）。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "plan_fingerprint": {
+            "title": "Plan Fingerprint",
+            "type": "string"
+          },
+          "report_json": {
+            "title": "Report Json",
+            "type": "string"
+          },
+          "restore_point_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Point Id"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "write_set_json": {
+            "title": "Write Set Json",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "plan_fingerprint",
+          "write_set_json",
+          "report_json",
+          "restore_point_id",
+          "error",
+          "started_at",
+          "finished_at",
+          "created_at"
+        ],
+        "title": "SiteRunReport",
+        "type": "object"
+      },
+      "SiteUnitRow": {
+        "additionalProperties": false,
+        "description": "plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。",
+        "properties": {
+          "auto_included": {
+            "default": false,
+            "title": "Auto Included",
+            "type": "boolean"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "existing": {
+            "additionalProperties": true,
+            "title": "Existing",
+            "type": "object"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "unit_id": {
+            "title": "Unit Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit_id",
+          "name",
+          "kind"
+        ],
+        "title": "SiteUnitRow",
         "type": "object"
       },
       "SnapshotFileOut": {
@@ -8779,15 +9066,57 @@
         ]
       }
     },
+    "/api/site-backup/apply": {
+      "post": {
+        "description": "异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。",
+        "operationId": "apply_restore_api_site_backup_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteApplyReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E75 执行（异步作业；四道复核 + 分级确认 + run 记录）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
     "/api/site-backup/export": {
       "post": {
-        "description": "导出全站备份包（配置 + 仓库密码文件 + 可选 rclone.conf / rclone.pass）。\n\n一致性靠服务层「事务内取表 + 事务外读文件」（方案 §3.1），**不停任务**：``jobs`` 不进包。\n任一在用仓库缺密码文件、或 conf 已加密而口令不可读 → 422 fail-closed（方案 §3.3-3/6）：\n导出侧是唯一能发现「包在新机不可用」的地方。\n\nS3：口令只进 :func:`build_site_pack` 的形参，不进日志 / 审计 / 异常；\n审计 ``site.export`` 的 detail 只记各段计数。",
-        "operationId": "export_site_backup_api_site_backup_export_post",
+        "description": "导出 v3 包（R-028-01/03）：短码与审计同一值；附件下载。",
+        "operationId": "export_v3_pack_api_site_backup_export_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SiteExportRequest"
+                "$ref": "#/components/schemas/SitePackExportRequest"
               }
             }
           },
@@ -8808,21 +9137,21 @@
             "description": "Validation Error"
           }
         },
-        "summary": "E69 全站数据备份包导出（强制加密）",
+        "summary": "E69 全站备份 v3 包导出",
         "tags": [
           "site-backup"
         ]
       }
     },
-    "/api/site-backup/import": {
+    "/api/site-backup/packs": {
       "post": {
-        "description": "把备份包整机替换到本实例（唯一语义 ``replace``，方案 §4.4）。\n\n校验顺序严格照方案 §4.3 第 1–8 步：解析 / 版本 / AAD 解密 / 载荷结构 / schema 均在\n:func:`parse_site_pack` 内（失败即**零写入**）；随后 :func:`assert_target_ready` 做\n目标能力、conf 加密态一致性、**无活跃作业（409，D3）**、非空目标需 ``acknowledge``\n逐字等于包外层 ``created_at``（409，§4.7）。\n\n落地由 :func:`apply_state` 编排：文件回滚点 → 三文件成组原子写 → 单事务替换 →\n进程内重建 ``RCLONE_PASSWORD_COMMAND`` → 热生效。失败时文件从回滚点还原、DB 事务回滚。\n\n``sessions`` 只随「数据四件套」清空（Q24）：勾选了四件套时本请求是当前会话的最后\n一次有效请求，前端须在展示报告后引导重新登录（``logged_out=true``）；只导 admin /\nrclone 段时服务端会话仍在，``logged_out=false``，不得据此清本地会话态。",
-        "operationId": "import_site_backup_api_site_backup_import_post",
+        "description": "R-028-02：旧包在**输口令之前**按明文外层结构拒绝（三段式文案）。",
+        "operationId": "upload_pack_api_site_backup_packs_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SiteImportRequest"
+                "$ref": "#/components/schemas/SitePackUploadRequest"
               }
             }
           },
@@ -8833,7 +9162,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SiteImportReport"
+                  "$ref": "#/components/schemas/SitePackUploadReport"
                 }
               }
             },
@@ -8850,32 +9179,32 @@
             "description": "Validation Error"
           }
         },
-        "summary": "E71 全站备份包导入（整机替换 + 文件回滚点）",
+        "summary": "E73 上传暂存（系统临时目录，不进 /data；不输口令即判旧包）",
         "tags": [
           "site-backup"
         ]
       }
     },
-    "/api/site-backup/inspect": {
-      "post": {
-        "description": "解密并预检备份包，回包摘要 + 目标现状 + 阻碍项（**不写任何业务数据 / 文件**）。\n\n与 :func:`import_site_backup` 共用同一套判定（``parse_site_pack_for_app`` →\n``describe_target`` → ``target_blockers``），因此「预览说能导、导却被拒」不会发生。\n\n阻碍项只报三条**能力类**问题（密码目录不可写 / restic 不可用 / conf 加密态不一致）；\n活跃作业与「目标非空」不列为阻碍——它们分别要用户去等或去确认，属可化解的前置条件。",
-        "operationId": "inspect_site_backup_api_site_backup_inspect_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SiteInspectRequest"
-              }
+    "/api/site-backup/packs/{pack_id}": {
+      "delete": {
+        "operationId": "clear_pack_api_site_backup_packs__pack_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
             }
-          },
-          "required": true
-        },
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SiteInspectReport"
+                  "$ref": "#/components/schemas/SitePackClearReport"
                 }
               }
             },
@@ -8892,7 +9221,208 @@
             "description": "Validation Error"
           }
         },
-        "summary": "E70 全站备份包导入预检（零业务写入）",
+        "summary": "E80 立即清除暂存（引用该包的 plan 立即失效）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/plan": {
+      "post": {
+        "operationId": "plan_restore_api_site_backup_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SitePlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SitePlanReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E74 预检（同步只读：三态 / 影响面 / 指纹 / 确认档；不写审计）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/restore-points": {
+      "get": {
+        "operationId": "list_restore_points_api_site_backup_restore_points_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SiteRestorePointOut"
+                  },
+                  "title": "Response List Restore Points Api Site Backup Restore Points Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "E78 恢复点列表（时间 / 短码 / 单元显示名 / 状态）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/restore-points/{point_id}/rollback": {
+      "post": {
+        "operationId": "rollback_restore_api_site_backup_restore_points__point_id__rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "point_id",
+            "required": true,
+            "schema": {
+              "title": "Point Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteRollbackReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E79 成功后回滚（先留新代 + site.rollback 审计）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/runs/{run_id}": {
+      "get": {
+        "operationId": "get_run_api_site_backup_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteRunReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E76 作业现状（刷新页面唯一真源）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/runs/{run_id}/stream": {
+      "get": {
+        "operationId": "stream_run_api_site_backup_runs__run_id__stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "last_event_id",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Last Event Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E77 SSE 进度加速（轮询 run 记录；SSE 不是唯一真源）",
         "tags": [
           "site-backup"
         ]

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Generic, Literal, Self, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -15,7 +15,6 @@ from pydantic import (
     SecretStr,
     StringConstraints,
     field_validator,
-    model_validator,
 )
 
 from app.constants import (
@@ -31,8 +30,6 @@ from app.constants import (
     RESTORE_PREVIEW_DEFAULT_LIMIT,
     RESTORE_PREVIEW_MAX_LIMIT,
     RETRY_COUNT_DEFAULT,
-    SITE_DATA_BUNDLE,
-    SITE_SECTIONS,
     SNAPSHOT_FILES_DEFAULT_LIMIT,
     SNAPSHOT_FILES_MAX_LIMIT,
     SNAPSHOT_SEARCH_QUERY_MAX_LENGTH,
@@ -48,10 +45,6 @@ MailSecurity = Literal["none", "starttls", "tls"]
 MeowMsgType = Literal["text", "html"]
 # MeoW 套餐等级（决定本地限流档位：free 守 API §5.8 限频，premium/lifetime 只守日总量）
 MeowPlan = Literal["free", "premium", "lifetime"]
-
-# 全站备份包 v2 段名（A 级 D7 / Q9；与 `constants.SITE_SECTIONS` 同源，两处须同步）
-# 非法段名由 pydantic 直接 422，不留给运行期回退。
-SiteSection = Literal["repos", "tasks", "config", "passfiles", "rclone", "admin"]
 
 
 class _Base(BaseModel):
@@ -1491,141 +1484,167 @@ class ConfigImportReport(_Base):
     creds_imported: int
 
 
-# ---------------------------------------------------------------- 全站数据备份 / 恢复（v1.5）
-# 端点：POST /api/site-backup/{export,inspect,import}（方案 §3.2 / §4.2）。
-# 响应模型的**唯一真源**：`SiteTargetSummary` 由 `describe_target` 直接构造、
-# `PackSummary` 由 `summarize_pack` 直接构造，路由层不再手抄字段字典或二次包一层；
-# 审计 detail 与 `SiteImportReport.applied` 的计数统一取自 `SiteCounts`。
+# ---------------------------------------------------------------- 全站备份 / 恢复 v2（W8 接线）
+# 端点：E69 / E73–E80（设计 §10.9.5 / ADR 0004 Consequences）。
+# W11：旧 v1.5 的 8 个模型 / SiteSection 已随旧面物理删除，本段是 v2 唯一契约。
+# 请求体一律 _Base（extra="forbid"），响应体只回短码 / 计数 / 显示名 / 状态，
+# 绝不回 repo_id / config key 名 / 凭据值 / 口令 / 包原文（S3）。
 
 
-def _default_site_sections() -> list[SiteSection]:
-    """Q8：默认全选 = 完整包；裁剪是主动取消勾选后的可选项。"""
+class SitePackExportRequest(_Base):
+    """E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。
 
-    return list(SITE_SECTIONS)
-
-
-class SiteExportRequest(_Base):
-    """全站备份包导出：导出口令 + 段选择（v2 / A 级 D7）。
-
-    ``sections`` 是可随包携带的**业务段**清单；元数据 5 键恒定随包、不参与勾选
-    （Q9 / Q22：载荷仍 11 键，不把 ``cred.*`` 拆成第 12 段）。默认全段 = 完整包（Q8）。
-    ``include_rclone_conf`` 沿用 D1 作为 rclone 段的子开关（Q19 整组不拆）。
+    units 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；
+    显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。
     """
 
-    # 与 pack_crypto.PASSWORD_MIN_LENGTH 同值；包内是整站凭据，口令不得短于 10 位
     password: str = Field(min_length=10, max_length=256)
-    # D1：默认勾上；含网盘 OAuth token 与 obscure 混淆密码（= 等价凭据），UI 须明写风险
-    include_rclone_conf: bool = True
-    sections: list[SiteSection] = Field(default_factory=_default_site_sections)
-
-    @model_validator(mode="after")
-    def _validate_sections(self) -> Self:
-        """段清单自洽（422）：不许空包、四件套必须同进同出（Q8 + Q10）。
-
-        四件套是外键 + 密钥源硬绑定，少任一段产出的包在新机都解不开；空清单会产出一个
-        「什么都没带」却完全合法的包。UI 自动联动是体验，这两条才是防线——
-        导入端 ``parse_site_pack` 第 2c 步再校验一遍（包可以来自任何机器）。
-        """
-
-        if not self.sections:
-            raise ValueError("至少选择一个要备份的段（空包没有意义）")
-        present = SITE_DATA_BUNDLE & set(self.sections)
-        if present and present != SITE_DATA_BUNDLE:
-            raise ValueError("仓库 / 备份任务 / 仓库密码文件 / 配置项必须一起选择（四件套联动）")
-        return self
+    units: list[str] | None = None
+    include_rclone: bool = True
 
 
-class SiteInspectRequest(_Base):
-    """全站备份包导入预检：完整包 + 口令（**零业务写入**，只回报告）。"""
+class SitePackUploadRequest(_Base):
+    """E73 上传暂存：整包 JSON 全文（**不含口令**，R-028-02 上传即判旧包）。"""
 
-    pack: dict[str, Any] = Field(description="全站备份包 JSON 全文")
+    pack: dict[str, Any] = Field(description="v3 全站备份包 JSON 全文")
+
+
+class SitePlanRequest(_Base):
+    """E74 预检：暂存包标识 + 包口令 + 可选单元勾选。"""
+
+    pack_id: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=256)
+    units: list[str] | None = None
 
 
-class SiteImportRequest(SiteInspectRequest):
-    """全站备份包导入：在预检之外要求落地语义与二次确认串。
+class SiteApplyRequest(_Base):
+    """E75 执行：plan 指纹 + 服务端复核确认档位 / 短码 / L2 勾选。
 
-    ``mode`` 双取值且**必填**——防误调：``replace`` 是整机替换（既有行为不动），
-    ``partial`` 是部分恢复；两者都**不提供合并语义**（方案 §4.4 / A 级 D7）。
-    包外层 ``partial`` 标签与 ``mode`` 的一致性由服务层 ``assert_mode_matches`` 校验 422
-    （Q16：全量包只能走 ``replace``，半包只能走 ``partial``）。
-
-    ``sections`` 是**契约占位，A 级不读**：导入端段清单的唯一权威是包外层头
-    （AAD 已认证、且已在 ``parse_site_pack` 第 2b/2c 步校验过自洽性），路由层不会
-    用请求体覆盖它——否则包与请求可以各说一套，落地范围就成了「谁最后写谁赢」。
-    字段保留是因为 B 级 W-B1 要把 ``sections`` 扩成「段 → 条目」两级并在此承载明细，
-    届时删改字段会连带重生成一次契约；现在写清楚「传了也不生效」，比留个无注释的死字段
-    或提前删除（B 级再加回）都省一次往返。
-
-    ``acknowledge`` 必须**逐字等于包外层 created_at**（方案 §4.2 / §4.7）；
-    目标机为空库时可不传（服务层只在目标非空时才校验）。
+    L0 单击、L1 需 confirm_short、L2 另需 ack_snapshots（R-028-05）；
+    三档由服务端复核（confirm_level 由 plan 给出，本请求只传用户已提供的凭据）。
     """
 
-    mode: Literal["replace", "partial"]
-    acknowledge: str = ""
-    sections: list[SiteSection] | None = None
+    plan_fingerprint: str = Field(min_length=1, max_length=128)
+    confirm_short: str = ""
+    ack_snapshots: bool = False
 
 
-class PackSummary(_Base):
-    """备份包自述摘要（inspect 回显；全部取自**解密后的载荷**，不含任何凭据）。"""
+class SiteRollbackRequest(_Base):
+    """E79 回滚：恢复点目录名（列表里的 point_id）。"""
 
-    format: str
-    version: int
+    point_id: str = Field(min_length=1, max_length=128)
+
+
+class SitePackExportReport(_Base):
+    """E69 导出回执：短码（与审计同一值）+ 包摘要；不含任何凭据。"""
+
+    manifest_short: str
+    manifest_sha256: str
+    pack_sha256: str
+    units: list[str]
+    block_count: int
+
+
+class SitePackUploadReport(_Base):
+    """E73 上传回执：pack_id + 有效期（前端按 ttl_seconds 倒计时，不比客户端时钟）。"""
+
+    pack_id: str
+    sha256: str
+    size_bytes: int
+    ttl_seconds: int
+    expires_at: str
     created_at: str
-    schema_version: int
-    app_version: str
-    deploy_mode: str | None = None
-    repos: int
-    tasks: int
-    config_keys: int
-    passfiles: int
-    rclone_conf_included: bool
-    rclone_conf_encrypted: bool
-    rclone_forms: int
-    rclone_pass_included: bool
-    warnings: list[str]
 
 
-class SiteTargetSummary(_Base):
-    """目标机现状摘要（inspect 预览 + import 报告共用；与服务层同名字段一一对应）。
+class SiteUnitRow(_Base):
+    """plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。"""
 
-    ``jobs`` 是**将被清空**的执行历史行数——replace 会 DELETE 整张 jobs 表，
-    用户确认前必须看得见（方案 §4.4 副作用明示）。
-    """
-
-    repos: int
-    repos_configured: int
-    tasks: int
-    config_keys: int
-    jobs: int
-    active_jobs: list[str]
-    restic_available: bool
-    passfile_writable: bool
-    rclone_conf_writable: bool
-    rclone_conf_encrypted: bool
-    rollback_keep_count: int
+    unit_id: str
+    name: str
+    kind: str
+    state: str | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+    existing: dict[str, Any] = Field(default_factory=dict)
+    auto_included: bool = False
 
 
-class SiteInspectReport(_Base):
-    """导入预检报告：包摘要 + 目标现状 + 阻碍项（``blockers`` 非空即不可导入）。
+class SitePlanReport(_Base):
+    """E74 预检回执：指纹 / 有效期 / 三态 / 影响面 / 阻碍 / 确认档。"""
 
-    ``blockers`` 与 import 侧 422 的 ``data.blockers`` **同源**（同一个
-    :func:`app.services.site_backup.target_blockers` 纯函数），避免「预览说能导、导却被拒」。
-    """
+    plan_fingerprint: str
+    pack_sha256: str
+    manifest_short: str
+    confirm_short: str
+    target_fingerprint: str
+    ttl_seconds: int
+    expires_at: str
+    selected: list[SiteUnitRow]
+    untouched: list[SiteUnitRow]
+    recommended: list[str]
+    edges: list[dict[str, str]]
+    blockers: list[dict[str, str]]
+    confirm_level: str
+    warning: str | None = None
 
-    pack: PackSummary
-    target: SiteTargetSummary
-    blockers: list[str]
+
+class SiteApplyReport(_Base):
+    """E75 执行回执（异步作业入口 / E76 续看同一形状）。"""
+
+    run_id: str
+    status: str
+    manifest_short: str
+    restore_point_id: str | None
+    units: list[dict[str, Any]]
+    write_counts: dict[str, int]
+    untouched_ok: bool
+    error: str | None = None
 
 
-class SiteImportReport(_Base):
-    """导入结果报告（成功后前端须跳登录页）。"""
+class SiteRunReport(_Base):
+    """E76 作业现状（刷新页面唯一真源；SSE 只是加速）。"""
 
-    applied: dict[str, int]
-    normalized_env_keys: list[str]
-    warnings: list[str]
-    rollback_dir: str
-    # Q24：只有「数据四件套」落地才清 sessions；只导 admin / rclone 时为 false，
-    # 前端据此决定是否提示重新登录（不得假定恒真）。
-    logged_out: bool
+    id: str
+    kind: str
+    status: str
+    plan_fingerprint: str
+    write_set_json: str
+    report_json: str
+    restore_point_id: str | None
+    error: str | None
+    started_at: str | None
+    finished_at: str | None
+    created_at: str
+
+
+class SiteRestorePointOut(_Base):
+    """E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。"""
+
+    point_id: str
+    created_at: str | None
+    manifest_short: str | None
+    unit_names: list[str]
+    status: str
+    status_code: str
+    kind: str | None
+
+
+class SiteRollbackReport(_Base):
+    """E79 回滚回执：被用代 + 新代 + 淘汰清单 + 未触碰面对账结果。"""
+
+    point_id: str
+    new_point_id: str
+    status: str
+    manifest_short: str
+    unit_names: list[str]
+    write_counts: dict[str, int]
+    untouched_ok: bool
+    evicted: list[str]
+    error: str | None = None
+
+
+class SitePackClearReport(_Base):
+    """E80 立即清除暂存：引用该 pack_id 的 plan 立即失效。"""
+
+    pack_id: str
+    cleared: bool
 

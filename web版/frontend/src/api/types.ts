@@ -1142,123 +1142,140 @@ export interface ConfigExportPack {
   data: Record<string, unknown>
 }
 
-// ---------------------------------------------------------------- 全站数据备份 / 恢复（v1.5，W5 前端）
-// 端点：POST /api/site-backup/{export,inspect,import}（方案 §3.2 / §4.2）。
-// 字段名与后端 `app/schemas/api_schemas.py` 一一对应（两侧由
-// `backend/tests/test_api_field_parity.py` 逐字段看守）；**手写而非生成**——生成类型会把
-// 带默认值的字段一律标 optional，比真实响应更宽（该测试头注释记录了取舍理由）。
+// ---------------------------------------------------------------- 全站备份 / 恢复 v2（W9 接线）
+// 端点：E69 / E73–E80（设计 §10.9.5 / ADR 0004）。字段名与后端
+// app/schemas/api_schemas.py 的 12 个 Site* 模型一一对应，由
+// backend/tests/test_api_field_parity.py 逐字段看守；**手写而非生成**——生成类型
+// 把带默认值的字段一律标 optional，比真实响应更宽（见该测试头注释）。
+// W11：旧 v1.5 的 8 个类型已随破立同批删除，本段是 v2 唯一契约。
 
-/** 全站备份包 v2 可选业务段（A 级 D7 / Q9；元数据 5 键恒定随包、不参与勾选）。 */
-export type SiteSection = 'repos' | 'tasks' | 'config' | 'passfiles' | 'rclone' | 'admin'
-
-/** E69 全站备份包导出请求：导出口令 + 段选择 + 是否随包携带 rclone.conf（D1）。 */
-export interface SiteExportRequest {
-  /** 口令下限 10 位（与 `pack_crypto.PASSWORD_MIN_LENGTH` 同值，前端先拦一道避免 422）。 */
+/** E69 v3 包导出请求：units 省略 = 全选（整站接管走同一条 plan→apply 路径）。 */
+export interface SitePackExportRequest {
   password: string
-  /** true = 包内携带 rclone.conf（含网盘 OAuth token / obscure 混淆密码 = 等价凭据）。 */
-  include_rclone_conf: boolean
-  /** 随包携带的业务段；省略 = 全段 = 完整包（Q8，后端 default_factory 兜底）。
-   * W3 起由导出卡片 3 组开关产出（四件套整组联动），后端 _validate_sections 422 兜底。
-   * 声明为可选仅因省略时后端会补默认全段，不代表前端可以漏传。 */
-  sections?: SiteSection[]
+  units: string[] | null
+  include_rclone: boolean
 }
 
-/** 全站备份包原文（§2.2 外层结构 + v2 段标签）：前端只透传，不解密、不解释 `payload`。 */
-export interface SiteBackupPack {
-  /** `restic-web-site-backup`（与旧配置迁移包 `restic-web-config-export` 区分，§2.2）。 */
-  format: string
-  /** 包格式版本（§2.4 / D7：当前只接受 2，v1 全站包作废）。 */
-  version: number
-  /** 包外层创建时间（ISO 8601 UTC）；非空目标导入时 `acknowledge` 必须逐字等于此值。 */
+/** E73 上传暂存：整包 JSON 全文（不含口令，旧包在此即拒）。 */
+export interface SitePackUploadRequest {
+  pack: Record<string, unknown>
+}
+
+/** E73 上传回执：前端按 ttl_seconds 起倒计时（不比客户端绝对时间）。 */
+export interface SitePackUploadReport {
+  pack_id: string
+  sha256: string
+  size_bytes: number
+  ttl_seconds: number
+  expires_at: string
   created_at: string
-  /** v2 段标签：true = 部分包（半包只能以 partial 模式导入），与 sections 一并纳入 AAD。
-   * 前端只透传、不解释包内容，故声明可选；v1 包无此键、由服务端 parse 拒绝。 */
-  partial?: boolean
-  /** v2 段标签：随包携带的业务段清单（外层明文、AAD 绑定；载荷仍 11 键）。 */
-  sections?: SiteSection[]
-  /** PBKDF2 + AES-256-GCM 头部（salt / iterations / aad 等；内容不透明，前端不读）。 */
-  encryption: Record<string, unknown>
-  /** base64(nonce || ciphertext || tag)——明文头以下全部内容都在这里。 */
-  payload: string
 }
 
-/** E70 全站备份包预检请求（只读，零业务写入）。 */
-export interface SiteInspectRequest {
-  pack: SiteBackupPack
-  /** 与导出口令同口径；空口令由后端 422 前置拒绝。 */
+/** E80 清除暂存回执。 */
+export interface SitePackClearReport {
+  pack_id: string
+  cleared: boolean
+}
+
+/** E74 预检请求：pack_id + 包口令 + 可选单元勾选。 */
+export interface SitePlanRequest {
+  pack_id: string
   password: string
+  units: string[] | null
 }
 
-/** E71 全站备份包导入请求（在预检之外要求落地语义与二次确认串）。 */
-export interface SiteImportRequest {
-  pack: SiteBackupPack
-  password: string
-  /** `replace` 整机替换 / `partial` 部分恢复，**必填**（防误调；均不提供合并语义）。
-   * 须与包外层 `partial` 标签一致，不一致由后端 422 拒绝（Q16）。 */
-  mode: 'replace' | 'partial'
-  /** 目标非空时须逐字等于包外层 `created_at`；空库可不传（空串）。 */
-  acknowledge: string
-  /** **契约占位、A 级不生效**：导入端段清单的唯一权威是包外层头（AAD 已认证）。
-   * 传了不会覆盖包内容；B 级 W-B1 会把它扩成「段 → 条目」两级并在服务端生效。 */
-  sections?: SiteSection[]
+/** plan / apply 报告里的单元行（显示名，不含凭据值 / 条目 ID / config key 名）。 */
+export interface SiteUnitRow {
+  unit_id: string
+  name: string
+  kind: string
+  state: string | null
+  counts: Record<string, number>
+  existing: Record<string, unknown>
+  auto_included: boolean
 }
 
-/** 包自述摘要（inspect 回显；全部取自解密后的载荷，不含任何凭据）。 */
-export interface PackSummary {
-  format: string
-  version: number
+/** E74 预检回执：指纹 / 有效期 / 三态 / 影响面 / 阻碍 / 确认档。 */
+export interface SitePlanReport {
+  plan_fingerprint: string
+  pack_sha256: string
+  manifest_short: string
+  confirm_short: string
+  target_fingerprint: string
+  ttl_seconds: number
+  expires_at: string
+  selected: SiteUnitRow[]
+  untouched: SiteUnitRow[]
+  recommended: string[]
+  edges: Array<Record<string, string>>
+  blockers: Array<Record<string, string>>
+  confirm_level: string
+  warning: string | null
+}
+
+/** E75 执行请求：L1 短码 / L2 快照勾选由服务端复核。 */
+export interface SiteApplyRequest {
+  plan_fingerprint: string
+  confirm_short: string
+  ack_snapshots: boolean
+}
+
+/** E75 执行回执（立即回 run_id；E76 续看同一形状）。 */
+export interface SiteApplyReport {
+  run_id: string
+  status: string
+  manifest_short: string
+  restore_point_id: string | null
+  units: Array<Record<string, unknown>>
+  write_counts: Record<string, number>
+  untouched_ok: boolean
+  error: string | null
+}
+
+/** E76 作业现状（刷新页面唯一真源；report_json 是序列化后的报告文本）。 */
+export interface SiteRunReport {
+  id: string
+  kind: string
+  status: string
+  plan_fingerprint: string
+  write_set_json: string
+  report_json: string
+  restore_point_id: string | null
+  error: string | null
+  started_at: string | null
+  finished_at: string | null
   created_at: string
-  schema_version: number
-  app_version: string
-  /** 源机部署形态（诊断展示用，不参与校验）。 */
-  deploy_mode: string | null
-  repos: number
-  tasks: number
-  config_keys: number
-  passfiles: number
-  rclone_conf_included: boolean
-  rclone_conf_encrypted: boolean
-  rclone_forms: number
-  rclone_pass_included: boolean
-  warnings: string[]
 }
 
-/** 目标机现状摘要（inspect 预览与 import 报告共用；只有计数与布尔，无凭据）。 */
-export interface SiteTargetSummary {
-  /** 全部仓库行数（含默认仓库）。 */
-  repos: number
-  /** 已配置仓库数（`repos.default` 由迁移预置，不算「已配置」）。 */
-  repos_configured: number
-  tasks: number
-  config_keys: number
-  /** 将被 replace 清空的作业历史行数（§4.4 副作用明示，确认前必须看得见）。 */
-  jobs: number
-  /** 活跃作业清单（任务名 + 类型 + 开始时间）；非空时导入被 409 拒绝（D3）。 */
-  active_jobs: string[]
-  restic_available: boolean
-  passfile_writable: boolean
-  rclone_conf_writable: boolean
-  rclone_conf_encrypted: boolean
-  /** 回滚点保留份数（`settings.site_restore_keep_count`，D4）。 */
-  rollback_keep_count: number
+/** E78 恢复点列表行：时间 / 短码 / 单元显示名 / 状态。 */
+export interface SiteRestorePointOut {
+  point_id: string
+  created_at: string | null
+  manifest_short: string | null
+  unit_names: string[]
+  status: string
+  status_code: string
+  kind: string | null
 }
 
-/** E70 预检报告：包摘要 + 目标现状 + 阻碍项（非空即不可导入，与 import 侧 422 同源）。 */
-export interface SiteInspectReport {
-  pack: PackSummary
-  target: SiteTargetSummary
-  blockers: string[]
+/** E79 回滚回执：被用代 + 新代 + 淘汰清单 + 未触碰面对账结果。 */
+export interface SiteRollbackReport {
+  point_id: string
+  new_point_id: string
+  status: string
+  manifest_short: string
+  unit_names: string[]
+  write_counts: Record<string, number>
+  untouched_ok: boolean
+  evicted: string[]
+  error: string | null
 }
 
-/** E71 导入结果报告（成功后 `sessions` 已清空，前端须引导重新登录）。 */
-export interface SiteImportReport {
-  /** 各段实际写入行数：repos / tasks / config / forms / passfiles / rclone_conf / rclone_pass。 */
-  applied: Record<string, number>
-  /** 被归一为界面值的 config 键（源机由 env 覆盖，仅供诊断回显）。 */
-  normalized_env_keys: string[]
-  warnings: string[]
-  /** 本次回滚点**目录名**（不含路径——容器形态路径不出 API）。 */
-  rollback_dir: string
-  /** Q24：只有「数据四件套」落地才清 sessions（半包只导 admin / rclone 时为 false）。 */
-  logged_out: boolean
+/** E69 导出回执（短码与审计同一值；W9 数据层不消费，供 W10 导出面板展示）。 */
+export interface SitePackExportReport {
+  manifest_short: string
+  manifest_sha256: string
+  pack_sha256: string
+  units: string[]
+  block_count: number
 }

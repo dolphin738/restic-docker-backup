@@ -17,6 +17,10 @@ from app.constants import (
     DEFAULT_RESTORE_ROOT,
     DEFAULT_SOURCES_ROOT,
     DEPLOY_MODE_AUTO,
+    SITE_PACK_BLOCK_MAX_BYTES,
+    SITE_PACK_MAX_BYTES,
+    SITE_PACK_STAGE_TTL_SECONDS,
+    SITE_PLAN_TTL_SECONDS,
     SITE_RESTORE_KEEP_COUNT,
     SSE_HEARTBEAT_SECONDS,
 )
@@ -91,6 +95,15 @@ class Settings(BaseSettings):
     # 全站导入回滚点（/data/site-restore/<ts>/）保留个数。每次导入前复制一份
     # 密码文件与 rclone.conf，误导入后可整体回退；data 卷紧张可下调，0 表示不留。
     site_restore_keep_count: int = SITE_RESTORE_KEEP_COUNT
+    # ---- 全站备份与恢复 v2（包格式 3；ADR 0004 / 方案 §10.9.5）----
+    # W1 只登记不使用：两项 TTL 由 W4/W5 接线后读取，此处先落字段以守「可调阈值不裸写」。
+    # 暂存包 TTL（秒，未使用自动清除）；短于 plan TTL 的 DEK 生命期，避免威胁窗口被拉长。
+    site_pack_stage_ttl_seconds: int = SITE_PACK_STAGE_TTL_SECONDS
+    # plan 有效期（秒）= DEK 驻内存生命期，到期即主动丢弃 DEK（不是只打过期标记）。
+    site_plan_ttl_seconds: int = SITE_PLAN_TTL_SECONDS
+    # 单包与单块体积上限（字节）；块明文超限按 seq 切分。
+    site_pack_max_bytes: int = SITE_PACK_MAX_BYTES
+    site_pack_block_max_bytes: int = SITE_PACK_BLOCK_MAX_BYTES
 
     # ---- 派生属性 ----
     @property

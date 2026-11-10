@@ -29,7 +29,8 @@ import SectionCredential from '@/pages/settings/sections/SectionCredential.vue'
 import SectionDump from '@/pages/settings/sections/SectionDump.vue'
 import SectionMetrics from '@/pages/settings/sections/SectionMetrics.vue'
 import SectionPassword from '@/pages/settings/sections/SectionPassword.vue'
-import SectionSiteBackup from '@/pages/settings/sections/SectionSiteBackup.vue'
+// W11：v2 卡片容器（恢复单元 + 包格式 v3）；旧 A 级卡已随破立同批物理删除。
+import SectionSiteRestore from '@/pages/settings/sections/SectionSiteRestore.vue'
 import SectionSystem from '@/pages/settings/sections/SectionSystem.vue'
 import SectionTimezone from '@/pages/settings/sections/SectionTimezone.vue'
 
@@ -52,7 +53,7 @@ const SECTIONS = [
   { id: 'password', title: 'settings.password.title' },
   // 全站备份 / 恢复（方案 §10.1 W5）：整机替换语义；阶段 ② 起它是配置迁移的唯一替代
   //（旧「配置迁移」卡已删除，owner 裁决 D5/D6）。
-  { id: 'siteBackup', title: 'settings.siteBackup.title' },
+  { id: 'siteBackup', title: 'settings.siteRestore.title' },
 ] as const
 
 type SectionId = (typeof SECTIONS)[number]['id']
@@ -109,8 +110,9 @@ function onSectionChange(id: string): void {
     <!-- 管理员改密（候选 6 拆分：SectionPassword 自包含） -->
     <SectionPassword v-if="activeSection === 'password'" />
 
-    <!-- 全站备份 / 恢复（方案 §10.1 W5：导出 / 预检 / 整机替换导入，W5 前端接线） -->
-    <SectionSiteBackup v-if="activeSection === 'siteBackup'" />
+    <!-- 全站备份 / 恢复 v2（导出 / 上传暂存 / 预检 / 执行 / 恢复点回滚 四组件）。
+         深链 #sec-siteBackup 由新卡 n-card id 稳定承接（快照页跳转依赖）。 -->
+    <SectionSiteRestore v-if="activeSection === 'siteBackup'" />
 
   </n-el>
 </template>

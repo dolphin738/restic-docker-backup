@@ -67,7 +67,7 @@ from app.routers import metrics as metrics_router
 from app.routers import ops as ops_router
 from app.routers import repos as repos_router
 from app.routers import restore as restore_router
-from app.routers import site_backup as site_backup_router
+from app.routers import site_restore_v2 as site_restore_v2_router  # W8: v2 全站备份/恢复（E69/E73–E80）
 from app.routers import snapshots as snapshots_router
 from app.routers import sources as sources_router
 from app.routers import system as system_router
@@ -97,7 +97,6 @@ from app.services.repo_status_cache import invalidate_repo_status_cache
 from app.services.restic import ResticCmd
 from app.services.retention import RetentionService
 from app.services.scheduler import SchedulerService
-from app.services.site_backup import find_unfinished_restores, rollback_root
 from app.services.snapshot_catalog import SnapshotCatalog
 from app.services.sse import SseChannel
 from app.services.task_service import TaskService
@@ -445,16 +444,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 调度器启动（§4.3）：recover 之后 start（内部 reload + 当天补跑），
     # 与 interrupted 改标共享同一启动窗口（US-026-07 AC4）
     await scheduler.start()
-    # 全站导入崩溃窗口告警（方案 §4.5）：回滚点 state.json 仍是 prepared 说明上次
-    # 导入「文件已写、DB 未提交」，盘上是混合态（新密码文件 + 旧 DB）。**不自动修复**
-    # ——继续导入还是回滚文件由人工判断，自动动手可能二次破坏；此处只指路到目录。
-    unfinished = await find_unfinished_restores(settings)
-    if unfinished:
-        logger.error(
-            "检测到未完成的全站导入（回滚点 phase=prepared）：%s —— 盘上可能处于"
-            "「新密码文件 + 旧 DB」混合态，请到 %s 下人工决定继续导入还是回滚文件",
-            "、".join(unfinished),
-            rollback_root(settings),
+    # W8 / v2：启动清空暂存区（系统临时目录里的包不跨重启存活），再做确定性收敛。
+    # 顺序：先清空（避免残留包被误引用）→ 收敛（读恢复点 db.json 与 DB 现场比对）。
+    from app.services import restore_fs as _restore_fs  # 局部导入：避免模块导入期副作用
+    from app.services import site_restore_apply as _site_apply
+
+    cleared = await asyncio.to_thread(_restore_fs.clear_all_staging, settings)
+    if cleared:
+        logger.info("启动清空 v2 全站恢复暂存包 %d 个", cleared)
+    # 崩溃收敛：读 DB 写集行（W6 的 converge_on_startup 需要 db_state 注入）。
+    # 生产侧按恢复点写集逐点读现状过于重；W6 设计允许 db_state=None 时只做「现场
+    # 判定、不自动写」，这里按 W8 接线口径先传 None（明确告知人工处置、不静默）。
+    converged = await asyncio.to_thread(_site_apply.converge_on_startup, settings, None)
+    for item in converged:
+        logger.warning(
+            "v2 恢复点 %s 启动期判定：%s —— %s（不自动执行任何写）",
+            item.point_id, item.verdict, item.detail,
         )
 
     try:
@@ -496,7 +501,9 @@ def create_app() -> FastAPI:
     app.include_router(ops_router.router, dependencies=protected)        # E21 forget 预览（R-016）
     app.include_router(checks_router.router, dependencies=protected)     # E22 check 结果（R-017，批次 B）
     app.include_router(restore_router.router, dependencies=protected)    # E19
-    app.include_router(site_backup_router.router, dependencies=protected)  # E69–E71 全站备份/恢复
+    # W8：v2 全站备份/恢复（E69 / E73–E80，9 端点）。旧 E70 inspect / E71 import 已下线，
+    # 代码上不存在第二条恢复路径；旧模块仍在磁盘上但未被注册，故契约重生不再出现。
+    app.include_router(site_restore_v2_router.router, dependencies=protected)
     # E37/E38（R-024）：不挂全局 protected——E37 指标端点自有鉴权（Bearer 令牌或
     # session 任一通过，owner 裁决 1C）；E38 报表端点路由内显式挂 _PROTECTED
     app.include_router(metrics_router.router)

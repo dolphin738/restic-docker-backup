@@ -1,0 +1,586 @@
+"""全站恢复 v2 的预检 plan（W5，同步只读 + 进程内存 plan 表 + DEK 到期真丢）。
+
+职责（§10.9.5 / ADR 0004 决策 4 / PRD R-028-04·05·12）：
+
+- plan_site_restore(app, pack_id, password, units=None, ...) 同步只读：
+  读暂存包 → 解 envelope 拿 DEK → **解全部 meta 块**（显示名 / 任务名 / 依赖边 /
+  计数；未选单元也要进「不会被动到」正面清单）→ 算三态（新增/覆盖/不触碰）、
+  影响面、阻碍项、依赖闭包、四道指纹、L0/L1/L2 确认档、PlanReport。
+- **零业务写入**：plan 自身不写任何业务表 / 业务文件 / 审计（site.plan 不记），
+  也不改任何单元；只往进程内存 plan 表登记一条（W8 接线 main.py 生命周期）。
+- **DEK 生命期 ≡ plan TTL**：DEK 只存在进程内存 plan 表里，到期主动丢弃（不是
+  打过期标记）——「plan 之后长时间不 apply」的威胁窗口恰好等于 TTL。过期后
+  重新预检必须重新输入包口令（口令不落前端、不留服务端）。
+- apply 四道复核的第③道（plan_fingerprint 在表内且未过期）由本模块的
+  assert_plan_fresh() 提供；第④道（无活跃作业）由 confirm_level 的 blockers 承担。
+
+错误码口径（硬约束 4）：SITE_PLAN_STALE / SITE_PACK_LEGACY 在 W8 才落，本波
+ERROR_STATUS 仍 34。故 plan 过期复用 409 JOB_CONFLICT + data{stale:["expired"]}、
+暂存失联复用 404 NOT_FOUND + data{reason,action:"reupload"}、活跃作业复用
+409 JOB_CONFLICT + data{active_jobs}；W8 立码时按 data 形状对齐替换即可。
+
+纪律：A1（DB 只读经 RestoreRepo.plan_probe）、S3（报告不含凭据值 / 条目 ID /
+config key 名 / 口令 / 包原文）、C8（时间语义只走 utils/time）；阻塞 IO 由调用方
+asyncio.to_thread 卸载（本模块的文件读取均为同步小 IO，由 W8 路由层统一 offload）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from app.db.repositories.restore_repo import RestoreRepo, WriteSet
+from app.errors import (
+    JobConflictError,
+    NotFoundError,
+    SitePackInvalidError,
+    SitePlanStaleError,
+)
+from app.services import restore_fs
+from app.services.pack_v3 import canonical_json, manifest_sha256, open_pack
+from app.utils.restore_units import KIND_ADMIN, KIND_GLOBAL, KIND_REPO
+from app.utils.time import now_utc, utc_iso
+
+__all__ = [
+    "CONFIRM_L0",
+    "CONFIRM_L1",
+    "CONFIRM_L2",
+    "STALE_EXPIRED",
+    "PlanEntry",
+    "PlanReport",
+    "PlanTable",
+    "assert_plan_fresh",
+    "confirm_level",
+    "plan_site_restore",
+]
+
+# 分级确认档（§10.9.5）
+CONFIRM_L0 = "L0"   # 全为新增 → 单击确认
+CONFIRM_L1 = "L1"   # 存在覆盖 → 输入包指纹短码
+CONFIRM_L2 = "L2"   # 含 admin 或「实际有凭据值」的单元 → L1 + 快照不迁移勾选
+
+# data.stale 的取值（W8 立 SITE_PLAN_STALE 时按此对齐）
+STALE_EXPIRED = "expired"
+STALE_TARGET = "target"
+STALE_PACK = "pack"
+
+_SHORT_LEN = 12          # 导出/审计短码（§0.2-P5 五处同一短码）
+_CONFIRM_SHORT_LEN = 8   # L1 输入用 manifest_sha256 前 8 位（§10.9.5）
+_WARN_REMAINING_SECONDS = 120
+
+# 覆盖项的「将被替换的现有对象」文案骨架（不含任何凭据值 / 条目 ID / key 名）
+_OVERWRITE_HINT = "将整体替换该单元内的现有对象"
+
+
+@dataclass(frozen=True)
+class PlanReport:
+    """plan 同步只读回执（R-028-04 输出面；不含凭据 / 条目 ID / config key 名）。"""
+
+    plan_fingerprint: str
+    pack_sha256: str
+    manifest_sha256: str
+    manifest_short: str        # 前 12 位：导出/导入/审计同一短码
+    confirm_short: str         # 前 8 位：L1 输入
+    target_fingerprint: str
+    ttl_seconds: int
+    expires_at: str            # UTC ISO
+    selected: tuple[dict[str, Any], ...]     # {unit_id, name, state, counts, existing}
+    untouched: tuple[dict[str, Any], ...]   # 正面清单（不是「其余」）
+    recommended: tuple[str, ...]
+    edges: tuple[dict[str, str], ...]
+    blockers: tuple[dict[str, str], ...]
+    confirm_level: str
+    write_set_digest: str
+
+    def as_response(self) -> dict[str, Any]:
+        """W8 路由层的响应体形状（供契约重生；不含 DEK / 口令 / 包原文）。"""
+        return {
+            "plan_fingerprint": self.plan_fingerprint,
+            "pack_sha256": self.pack_sha256,
+            "manifest_short": self.manifest_short,
+            "confirm_short": self.confirm_short,
+            "target_fingerprint": self.target_fingerprint,
+            "ttl_seconds": self.ttl_seconds,
+            "expires_at": self.expires_at,
+            "selected": [dict(row) for row in self.selected],
+            "untouched": [dict(row) for row in self.untouched],
+            "recommended": list(self.recommended),
+            "edges": [dict(row) for row in self.edges],
+            "blockers": [dict(row) for row in self.blockers],
+            "confirm_level": self.confirm_level,
+        }
+
+    def warning(self) -> str | None:
+        """剩余 ≤120s 的预警文案（前端据 ttl_seconds 起倒计时，不比客户端绝对时间）。"""
+        remaining = _remaining_seconds(self.expires_at)
+        if remaining <= _WARN_REMAINING_SECONDS:
+            return "即将过期，请尽快执行或重新预检"
+        return None
+
+    def as_audit_detail(self) -> dict[str, Any]:
+        """site.import 审计 detail 的 plan 侧字段（短码 + 计数，S3 最小口径）。"""
+        return {
+            "manifest_short": self.manifest_short,
+            "units": len(self.selected),
+            "confirm_level": self.confirm_level,
+            "counts": {
+                "tasks": sum(int(row.get("counts", {}).get("tasks", 0)) for row in self.selected),
+                "creds": sum(int(row.get("counts", {}).get("creds", 0)) for row in self.selected),
+            },
+        }
+
+
+@dataclass
+class PlanEntry:
+    """进程内存 plan 表的一行：DEK 的**唯一**驻留处（不落盘、不进 DB、不跨重启）。"""
+
+    plan_fingerprint: str
+    pack_id: str
+    pack_sha256: str
+    target_fingerprint: str
+    write_set: WriteSet
+    dek: bytes
+    repo_passphrases: dict[str, bytes]
+    rclone_pass: bytes | None
+    unit_blocks: dict[str, dict[str, bytes]]   # 只存 meta（已解密），data 按需再解
+    selected_unit_ids: tuple[str, ...]          # 本次选中的单元；apply 只解这些 data 块
+    present_units: tuple[dict[str, Any], ...]   # target_fingerprint 输入，apply 复核②复用
+    opened: Any
+    expires_epoch: float
+    created_at: str
+    # W8 分级确认（服务端复核档位 + L1 短码）；有默认值字段置于无默认值字段之后
+    confirm_level: str = "L0"
+    confirm_short: str = ""
+
+    def drop_dek(self) -> None:
+        """到期即真丢 DEK（连同口令与已解 meta 一起清，不是打过期标记）。"""
+        self.dek = b""
+        self.repo_passphrases = {}
+        self.rclone_pass = None
+        self.unit_blocks = {}
+        self.selected_unit_ids = ()
+        self.present_units = ()
+        self.opened = None
+
+    @property
+    def has_dek(self) -> bool:
+        return bool(self.dek)
+
+
+class PlanTable:
+    """进程内存 plan 表（W8 挂 main.py lifespan；重启即空，符合 DEK 不跨重启）。
+
+    apply 第③道复核「plan_fingerprint 在服务端 plan 表内且未过期」由本表提供。
+    同一 pack_id 重新 plan 会替换旧条目（并立即丢弃旧 DEK），不给攻击者留旧窗口。
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, PlanEntry] = {}
+
+    def put(self, entry: PlanEntry) -> None:
+        old = self._entries.get(entry.pack_id)
+        if old is not None:
+            old.drop_dek()
+        self._entries[entry.pack_id] = entry
+
+    def get(self, plan_fingerprint: str) -> PlanEntry | None:
+        """按指纹取条目；已过期则**主动丢 DEK**并从表中删除，返回 None。"""
+        for pack_id, entry in list(self._entries.items()):
+            if entry.plan_fingerprint != plan_fingerprint:
+                continue
+            if entry.expires_epoch <= _now_epoch():
+                entry.drop_dek()
+                del self._entries[pack_id]
+                return None
+            return entry
+        return None
+
+    def drop(self, pack_id: str) -> None:
+        """E80 立即清除 / apply 结束即删：引用该 pack_id 的 plan 立即失效。"""
+        entry = self._entries.pop(pack_id, None)
+        if entry is not None:
+            entry.drop_dek()
+
+    def purge_expired(self) -> int:
+        """懒清扫（每次 plan 成功时顺带跑），返回清理条数。"""
+        removed = 0
+        for pack_id, entry in list(self._entries.items()):
+            if entry.expires_epoch <= _now_epoch():
+                entry.drop_dek()
+                del self._entries[pack_id]
+                removed += 1
+        return removed
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+# 进程内单例（W8 接线时由 main.py 持有；本波测试直接用 PlanTable() 隔离）
+_default_table = PlanTable()
+
+
+def get_plan_table() -> PlanTable:
+    """返回进程内 plan 表单例（W8 路由层共用同一实例）。"""
+    return _default_table
+
+
+# ---------------------------------------------------------------- 内部工具
+
+
+def _now_epoch() -> float:
+    return now_utc().timestamp()
+
+
+def _remaining_seconds(expires_at: str) -> int:
+    """按服务端 UTC 时刻算剩余秒数（不是客户端时钟比绝对时间）。"""
+    from app.utils.time import parse_iso
+
+    expires = parse_iso(expires_at)
+    if expires is None:
+        return 0
+    return max(0, int((expires - now_utc()).total_seconds()))
+
+
+def _sha(payload: Any) -> str:
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+def _target_fingerprint(probe: dict[str, Any], present_units: list[dict[str, Any]]) -> str:
+    """§10.9.5：schema_version + present_units + active_jobs + caps 的规范化摘要。"""
+    return _sha(
+        {
+            "schema_version": probe["schema_version"],
+            "present_units": present_units,
+            "active_jobs": probe["active_jobs"],
+            "caps": {
+                "passfile_writable": True,      # W6 写侧探测；plan 阶段只读，按目标机能力口径占位
+                "restic_available": True,
+                "conf_encrypted": False,
+                "conf_writable": True,
+            },
+        }
+    )
+
+
+def _state_for(unit_id: str, kind: str, owner_id: str, probe: dict[str, Any]) -> str:
+    """三态：新增 / 覆盖 / 不触碰（单元在目标机是否已有对应对象）。"""
+    if kind == KIND_REPO:
+        return "覆盖" if owner_id in probe["repo_ids"] else "新增"
+    if kind == KIND_GLOBAL:
+        # 目标机有配置行即视为已有全局单元（config 恒有系统键）
+        return "覆盖" if probe["counts"]["config"] > 0 else "新增"
+    if kind == KIND_ADMIN:
+        return "覆盖" if probe["admin_present"] else "新增"
+    return "新增"
+
+
+def _existing_objects(kind: str, owner_id: str, state: str, probe: dict[str, Any]) -> dict[str, Any]:
+    """覆盖项「将被替换的现有对象」（R-028-04；不回任何凭据值 / 条目 ID / key 名）。"""
+    if state != "覆盖":
+        return {"hint": "目标机不存在该单元，本次为纯新增"}
+    if kind == KIND_REPO:
+        return {
+            "hint": _OVERWRITE_HINT,
+            "repo_id": owner_id,
+            "jobs_rows": "目标机该仓库的历史作业行将被清除（外键要求）",
+        }
+    if kind == KIND_GLOBAL:
+        return {"hint": _OVERWRITE_HINT, "config_rows": probe["counts"]["config"]}
+    return {"hint": "覆写管理员账户（会话将失效，需重新登录）"}
+
+
+def confirm_level(selected: list[dict[str, Any]], *, has_admin: bool, has_creds: bool) -> str:
+    """L0/L1/L2 服务端复核（§10.9.5 / R-028-05）。
+
+    L2 判据「实际有凭据值」由调用方按 W2 Unit.counts.creds 汇总；空凭据组不抬档。
+    """
+    if has_admin or has_creds:
+        return CONFIRM_L2
+    if any(row["state"] == "覆盖" for row in selected):
+        return CONFIRM_L1
+    return CONFIRM_L0
+
+
+def assert_plan_fresh(table: PlanTable, plan_fingerprint: str) -> PlanEntry:
+    """apply 第③道复核：plan_fingerprint 在表内且未过期，否则 409 + data.stale。
+
+    W8 已立 SITE_PLAN_STALE：抛 409 + data{stale:["expired"]}，data 形状与 W1–W7
+    一致（W8 之前复用 JOB_CONFLICT，现按 ADR 0004 错误码表换码）。
+    """
+    entry = table.get(plan_fingerprint)
+    if entry is None:
+        raise SitePlanStaleError(stale=[STALE_EXPIRED], action="replan")
+    return entry
+
+
+# ---------------------------------------------------------------- 主入口
+
+
+async def plan_site_restore(
+    app: Any,
+    pack_id: str,
+    password: str,
+    *,
+    units: list[str] | None = None,
+    table: PlanTable | None = None,
+    ttl_seconds: int | None = None,
+) -> PlanReport:
+    """同步只读预检（R-028-04）：解全部 meta 块 → 三态/影响面/阻碍/指纹/确认档。
+
+    Args:
+        app: FastAPI 实例（app.state.settings / db）。
+        pack_id: POST /packs 返回的暂存包标识。
+        password: 包口令（只在 open_pack 内存中出现，不落前端 / 不留服务端）。
+        units: 勾选单元标识；None = 全选。
+        table: 进程内存 plan 表（测试注入隔离实例；生产取 get_plan_table()）。
+        ttl_seconds: 覆盖 TTL（测试注入；生产走 settings.site_plan_ttl_seconds）。
+
+    Returns:
+        PlanReport（不含 DEK / 口令 / 凭据值 / 包原文）。
+
+    Raises:
+        NotFoundError: 暂存包失联（过期 / 已清除）→ 404 + data{reason,action}。
+        PasswordWrongError: 包口令错或包被篡改（401）。
+        SitePackInvalidError: 包结构 / 闭包不闭合（422 + data.missing）。
+        JobConflictError: 有 running/pending 作业（409 + data.active_jobs）。
+    """
+    settings = app.state.settings
+    plan_table = table if table is not None else get_plan_table()
+    plan_table.purge_expired()
+
+    # 1) 读暂存包（不落 /data；访问懒清扫；sha256 对齐 pack_sha256）
+    staged = restore_fs.read_staged(settings, pack_id)
+    if staged is None:
+        raise NotFoundError(
+            "暂存包已过期或已被清除，请重新上传包",
+            data={"reason": "staged_expired", "action": "reupload"},
+        )
+    raw, stage_info = staged
+    try:
+        pack = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise SitePackInvalidError("暂存包内容已损坏", data={"reason": "staged_corrupt"}) from exc
+
+    # 2) 解 envelope 拿 DEK（唯一解密点；不自动解块）
+    opened = open_pack(pack, password)
+    # 3) 解**全部 meta 块**：显示名 / 任务名 / 依赖边 / 计数（未选单元也要进正面清单）
+    all_unit_ids = [unit["unit_id"] for unit in pack["manifest"]["units"]]
+    meta_blocks = opened.decrypt_blocks(all_unit_ids, roles=("meta",))
+    unit_blocks = {uid: {"meta": blocks.get("meta", b"")} for uid, blocks in meta_blocks.items()}
+
+    # 4) 目标机现状（零写入、不写审计）
+    probe = await RestoreRepo(app.state.db).plan_probe()
+    if probe["active_jobs"]:
+        raise JobConflictError(
+            "有 running/pending 作业，预检已中止",
+            data={"active_jobs": [dict(row) for row in probe["active_jobs"]]},
+        )
+
+    # 5) 单元目录以 manifest.units[] 为准（W1/W2 已派生好真实 unit_id / kind / counts /
+    #    requires，不从 meta 反推第二份模型——那会重新派生出不同 unit_id 让选中集全越界）。
+    #    闭包判定基于 requires 边：缺哪个摊开哪个（422 data.missing），不静默自动带入。
+    catalog = _catalog_from_manifest(pack["manifest"]["units"], meta_blocks)
+    selected_ids, recommended, edges, missing = _closure_from_manifest(catalog, units)
+    if missing:
+        raise SitePackInvalidError(
+            "所选单元缺少必需依赖，预检已中止（未写入任何数据）",
+            data={"missing": missing, "counts": {"units": len(selected_ids)}},
+        )
+
+    # 6) 三态 / 影响面 / 未触碰正面清单 / 阻碍项 / 确认档
+    by_id = {row["unit_id"]: row for row in catalog}
+    selected_set = set(selected_ids)
+    selected_rows: list[dict[str, Any]] = []
+    untouched_rows: list[dict[str, Any]] = []
+    for row in catalog:
+        item = {
+            "unit_id": row["unit_id"],
+            "name": row["name"],
+            "kind": row["kind"],
+            "counts": dict(row["counts"]),
+        }
+        if row["unit_id"] in selected_set:
+            item["state"] = _state_for(row["unit_id"], row["kind"], row["owner_id"], probe)
+            item["existing"] = _existing_objects(row["kind"], row["owner_id"], item["state"], probe)
+            selected_rows.append(item)
+        else:
+            item["state"] = "不触碰"
+            untouched_rows.append(item)
+
+    # target_fingerprint 是「目标机现状」摘要，必须与本次勾选无关（§10.9.5）：
+    # present_units 取**包内全部单元**在目标机是否存在，而不是 selected 子集；
+    # 否则 apply 第②道「重算 target_fingerprint」会因选择不同误判 SITE_PLAN_STALE。
+    present_units = []
+    for row in catalog:
+        state = _state_for(row["unit_id"], row["kind"], row["owner_id"], probe)
+        present_units.append(
+            {
+                "unit_id": row["unit_id"],
+                "exists": state == "覆盖",
+                "counts_hash": _sha(row["counts"]),
+            }
+        )
+    blockers: list[dict[str, str]] = []
+    if probe["active_jobs"]:
+        blockers.append({"code": "ACTIVE_JOB", "detail": "有 running/pending 作业"})
+    if pack["manifest"].get("schema_version", 0) > probe["schema_version"]:
+        blockers.append({"code": "SCHEMA_NEWER", "detail": "包 schema 高于目标机，请先升级应用"})
+
+    has_admin = any(by_id[uid]["kind"] == KIND_ADMIN for uid in selected_ids if uid in by_id)
+    has_creds = any(int(by_id[uid]["counts"].get("creds", 0)) > 0 for uid in selected_ids if uid in by_id)
+    level = confirm_level(selected_rows, has_admin=has_admin, has_creds=has_creds)
+
+    # 7) 四道指纹（§10.9.5）
+    write_set = WriteSet(
+        repo_ids=tuple(
+            by_id[uid]["owner_id"]
+            for uid in selected_ids
+            if uid in by_id and by_id[uid]["kind"] == KIND_REPO
+        ),
+        config_keys=(),
+        admin=has_admin,
+        forms=any(by_id[uid]["kind"] == KIND_GLOBAL for uid in selected_ids if uid in by_id),
+    )
+    pack_sha = stage_info.sha256
+    manifest_sha = manifest_sha256(pack["manifest"])
+    target_fp = _target_fingerprint(probe, present_units)
+    selection_fp = _sha({"selected": list(selected_ids), "recommended": list(recommended)})
+    write_set_digest = _sha(json.loads(write_set.as_json()))
+    plan_fp = _sha(
+        {
+            "pack_sha256": pack_sha,
+            "target_fingerprint": target_fp,
+            "selection_fingerprint": selection_fp,
+            "write_set_digest": write_set_digest,
+        }
+    )
+
+    # 8) DEK 驻进程内存（TTL 到期真丢）；口令不落前端、不留服务端
+    ttl = int(ttl_seconds if ttl_seconds is not None else settings.site_plan_ttl_seconds)
+    expires = utc_iso(now_utc() + timedelta(seconds=ttl))
+    plan_table.put(
+        PlanEntry(
+            plan_fingerprint=plan_fp,
+            pack_id=pack_id,
+            pack_sha256=pack_sha,
+            target_fingerprint=target_fp,
+            write_set=write_set,
+            dek=opened.dek,
+            repo_passphrases=dict(opened.repo_passphrases),
+            rclone_pass=opened.rclone_pass,
+            unit_blocks=unit_blocks,
+            selected_unit_ids=tuple(selected_ids),
+            present_units=tuple(present_units),
+            confirm_level=level,
+            confirm_short=manifest_sha[:_CONFIRM_SHORT_LEN],
+            opened=opened,
+            expires_epoch=_now_epoch() + ttl,
+            created_at=utc_iso(),
+        )
+    )
+
+    return PlanReport(
+        plan_fingerprint=plan_fp,
+        pack_sha256=pack_sha,
+        manifest_sha256=manifest_sha,
+        manifest_short=manifest_sha[:_SHORT_LEN],
+        confirm_short=manifest_sha[:_CONFIRM_SHORT_LEN],
+        target_fingerprint=target_fp,
+        ttl_seconds=ttl,
+        expires_at=expires,
+        selected=tuple(selected_rows),
+        untouched=tuple(untouched_rows),
+        recommended=tuple(recommended),
+        edges=tuple(edges),
+        blockers=tuple(blockers),
+        confirm_level=level,
+        write_set_digest=write_set_digest,
+    )
+
+
+def _catalog_from_manifest(
+    units: list[dict[str, Any]], meta_blocks: dict[str, dict[str, bytes]]
+) -> list[dict[str, Any]]:
+    """以 manifest.units[] 为单元目录（真实 unit_id 由 W1/W2 派生，不重建第二份模型）。
+
+    显示名优先取 meta 块的 display_name（W4 导出写进去的用户可见名），回退 kind；
+    owner_id 对 repo 单元取 unit_id 本身做不透明归属（真实 repo_id 在 data 块里，
+    plan 阶段不解 data——命中三态只需「目标机是否已有该单元」，不需要明文 repo_id）。
+    """
+    out: list[dict[str, Any]] = []
+    for unit in units:
+        uid = str(unit["unit_id"])
+        meta = json.loads(meta_blocks.get(uid, {}).get("meta", b"{}").decode("utf-8") or "{}")
+        out.append(
+            {
+                "unit_id": uid,
+                "kind": str(unit.get("kind") or ""),
+                "owner_id": uid,  # 不透明句柄，不回显真实 repo_id
+                "name": str(meta.get("display_name") or unit.get("kind") or uid),
+                "counts": dict(unit.get("counts") or {}),
+                "requires": tuple(str(item) for item in unit.get("requires") or ()),
+                "remote": meta.get("remote"),
+            }
+        )
+    return out
+
+
+def _closure_from_manifest(
+    catalog: list[dict[str, Any]], selection: list[str] | None
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict[str, str], ...], list[dict[str, str]]]:
+    """基于 manifest requires 边的闭包判定（与 W2 的 G3/G5 同语义，但不重建单元模型）。
+
+    Returns:
+        (selected, recommended, edges, missing)。缺依赖一律摊开 422 data.missing，
+        **不自动带入**——「勾了什么 = 动了什么」（R-028-14 由推荐清单供 UI 引导）。
+    """
+    by_id = {row["unit_id"]: row for row in catalog}
+    all_ids = [row["unit_id"] for row in catalog]
+    chosen = list(dict.fromkeys(all_ids if selection is None else [str(item) for item in selection]))
+    kept: list[str] = []
+    missing: list[dict[str, str]] = []
+    for uid in chosen:
+        if uid not in by_id:
+            missing.append(
+                {"code": "UNIT_NOT_IN_PACK", "entry": uid, "detail": "备份包内没有该单元", "hint": "请重新预检"}
+            )
+            continue
+        kept.append(uid)
+    if selection is not None and not kept:
+        missing.append(
+            {
+                "code": "EMPTY_SELECTION", "entry": "selection",
+                "detail": "没有勾选任何恢复单元", "hint": "请至少勾选一个单元",
+            }
+        )
+
+    selected_set = set(kept)
+    recommended: list[str] = []
+    edges: list[dict[str, str]] = []
+    for uid in kept:
+        for target_id in by_id[uid]["requires"]:
+            edges.append({"from": uid, "to": target_id, "reason": "G3/G5:dependency"})
+            if target_id in selected_set:
+                continue
+            if target_id not in by_id:
+                missing.append(
+                    {
+                        "code": "MIRROR_REPO_MISSING", "entry": uid,
+                        "detail": "依赖的单元不在备份包内", "hint": "请用完整包重新导出",
+                    }
+                )
+                continue
+            missing.append(
+                {
+                    "code": "GLOBAL_REQUIRED",
+                    "entry": uid,
+                    "detail": "该单元存在必需依赖，必须一并勾选",
+                    "hint": "因依赖自动加入：请一并勾选该单元，或取消当前单元",
+                }
+            )
+            if target_id not in recommended:
+                recommended.append(target_id)
+    return tuple(kept), tuple(recommended), tuple(edges), missing

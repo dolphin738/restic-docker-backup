@@ -37,7 +37,7 @@ from app.services.pack_crypto import seal as _seal_secrets
 
 # 包格式标识与版本（未来结构变更只增 version；旧版是否兼容届时裁决）
 # 注意：本 format 属**单任务包**；全站包是另一个 format（`restic-web-site-backup`，
-# 见 services/site_backup.py），两者互不入对方的解析器。
+# v2 全站包由 services/pack_v3.py 承载），两者互不入对方的解析器。
 PACK_FORMAT = "restic-web-config-export"
 # v2（2026-11-02）：secrets 段新增并列 `degraded` 映射——导出时把「密钥源失效、
 # 值读不出来」与「本来就没配」区分开（方案 §11 遗留）。接收端据此可告警而非静默丢凭据。

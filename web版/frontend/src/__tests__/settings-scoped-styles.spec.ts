@@ -26,7 +26,7 @@ const SECTION_FILES = [
   'SectionDump.vue',
   'SectionMetrics.vue',
   'SectionPassword.vue',
-  'SectionSiteBackup.vue',
+  'SectionSiteRestore.vue',
   'SectionSystem.vue',
   'SectionTimezone.vue',
 ]

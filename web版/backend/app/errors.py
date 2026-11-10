@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from app.constants import (
@@ -41,9 +40,10 @@ from app.constants import (
     RESTIC_FAILED,
     RESTORE_FORBIDDEN,
     SITE_PACK_INVALID,
+    SITE_PACK_LEGACY,
     SITE_PASSFILE_INCOMPLETE,
+    SITE_PLAN_STALE,
     SITE_SCHEMA_UNSUPPORTED,
-    SITE_TARGET_NOT_EMPTY,
     TASK_RUNNING,
     UNAUTHORIZED,
     VALIDATION_ERROR,
@@ -553,47 +553,44 @@ class SiteSchemaUnsupportedError(AppError):
         )
 
 
-class SiteTargetNotEmptyError(AppError):
-    """409 replace 导入要求目标机为空库态（v1.5 §4.3 第 8 步）。
+class SitePackLegacyError(ValidationError):
+    """422 旧版全站包 / 配置迁移包（v2 不读取，R-028-08 三段式文案）。
 
-    ``mode="replace"`` 会 DELETE 全部业务表，只在「刚部署、还没建仓库/任务」的机器上
-    才有意义；一旦目标机有数据，静默清空等于数据丢失，故先列清阻碍项再要求确认整机替换。
-
-    确认通道（§4.2 / §4.7）：调用方在 `data.acknowledge` 传回**包外层 `created_at`**
-    （不是载荷内的 created_at，也不是目标机摘要字段），服务端逐字比对通过才放行；
-    `data.acknowledge_required=True` 是前端 ConfirmGate 的显式开关。
+    在输入口令**之前**即按明文外层结构判定（三份包结构互不相同）：
+    ``data.legacy_kind`` 供前端分支，``pack_version`` 供诊断。
     """
 
-    code = SITE_TARGET_NOT_EMPTY
-    status = ERROR_STATUS[SITE_TARGET_NOT_EMPTY]
-    message = "目标实例已有数据，导入需要空库环境"
+    code = SITE_PACK_LEGACY
+    status = ERROR_STATUS[SITE_PACK_LEGACY]
+    message = "这是旧版本导出的包，当前版本不读取旧格式；请用当前版本重新导出"
+
+    def __init__(self, *, pack_version: int | None = None, legacy_kind: str) -> None:
+        super().__init__(
+            data={"pack_version": pack_version, "legacy_kind": legacy_kind}
+        )
+
+
+class SitePlanStaleError(AppError):
+    """409 plan 失效（包被换 / 目标机变动 / plan 过期，§10.9.5 / ADR 0004 错误码表）。"""
+
+    code = SITE_PLAN_STALE
+    status = ERROR_STATUS[SITE_PLAN_STALE]
+    message = "预检已失效，请重新预检后执行"
 
     def __init__(
         self,
         *,
-        blockers: tuple[str, ...] = (),
-        target: Mapping[str, Any] | None = None,
+        stale: list[str],
+        changed_units: list[str] | None = None,
+        plan_fingerprint: str | None = None,
+        action: str = "replan",
     ) -> None:
-        """构造「目标非空」错误。
-
-        Args:
-            blockers: 阻碍项名称（如 ``repos`` / ``backup_tasks``），用于前端提示。
-            target: 目标现状摘要（``SiteTargetSummary`` 的字段字典，只含计数/布尔/
-                活跃作业清单，**不含任何凭据**）。§4.7 要求 409 一并返回目标现状摘要，
-                让用户在确认「整机替换」之前看得见即将被清空的 jobs/tasks/config 行数。
-        """
-        listed = "、".join(blockers[:10]) or "业务数据"
-        data: dict[str, Any] = {
-            "blockers": list(blockers),
-            "acknowledge_required": True,
-            "acknowledge": "必须等于包外层 created_at（字符串逐字匹配）",
-        }
-        if target is not None:
-            data["target"] = dict(target)
-        super().__init__(
-            f"目标实例的 {listed} 非空——确认整机替换，或改用一台全新实例导入",
-            data=data,
-        )
+        data: dict[str, Any] = {"stale": list(stale), "action": action}
+        if changed_units:
+            data["changed_units"] = list(changed_units)
+        if plan_fingerprint:
+            data["plan_fingerprint"] = plan_fingerprint
+        super().__init__(data=data)
 
 
 class SitePassfileIncompleteError(ValidationError):

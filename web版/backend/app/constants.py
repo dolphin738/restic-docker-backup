@@ -139,17 +139,12 @@ COPY_TARGET_UNUSABLE = "COPY_TARGET_UNUSABLE"      # 目标仓库不可读：地
 SITE_PACK_INVALID = "SITE_PACK_INVALID"
 # 422 包内 schema_version 高于目标机 user_version（目标机应用版本过旧，须先升级）
 SITE_SCHEMA_UNSUPPORTED = "SITE_SCHEMA_UNSUPPORTED"
-# 409 replace 导入要求目标机处于空库态（已有仓库/任务/配置即拒绝，避免覆盖生产数据）
-SITE_TARGET_NOT_EMPTY = "SITE_TARGET_NOT_EMPTY"
+# 422 旧版全站包 / 配置迁移包（v2 不再读取；不输口令即拒，三段式文案）
+SITE_PACK_LEGACY = "SITE_PACK_LEGACY"
+# 409 plan 失效（包被换 / 目标机变动 / plan 过期）
+SITE_PLAN_STALE = "SITE_PLAN_STALE"
 # 422 源机密码文件缺失（导出 fail-closed：无密码文件的仓库导入后不可读，宁可不给包）
 SITE_PASSFILE_INCOMPLETE = "SITE_PASSFILE_INCOMPLETE"
-
-# 全站备份包 v2 段选择（A 级 D7 / Q9）：可选段 = 载荷顶层**业务键**。
-# 元数据 5 键（schema_version / app_version / created_at / source / warnings）恒定随包、
-# 不参与勾选；Q22 不拆段，载荷仍 11 键。与 `schemas.api_schemas.SiteSection` 同源，两处须同步。
-SITE_SECTIONS: tuple[str, ...] = ("repos", "tasks", "config", "passfiles", "rclone", "admin")
-# Q10 四件套联动：外键 + 密钥源硬绑定，四段必须同进同出（后端 422 兜底，UI 自动联动）。
-SITE_DATA_BUNDLE: frozenset[str] = frozenset({"repos", "tasks", "config", "passfiles"})
 
 # 错误码 → HTTP 状态码（§5.0 表 + §5.1 端点级扩展码）
 ERROR_STATUS: dict[str, int] = {
@@ -185,7 +180,8 @@ ERROR_STATUS: dict[str, int] = {
     COPY_TARGET_UNUSABLE: 422,
     SITE_PACK_INVALID: 422,
     SITE_SCHEMA_UNSUPPORTED: 422,
-    SITE_TARGET_NOT_EMPTY: 409,
+    SITE_PACK_LEGACY: 422,
+    SITE_PLAN_STALE: 409,
     SITE_PASSFILE_INCOMPLETE: 422,
 }
 
@@ -251,6 +247,9 @@ AUDIT_CONFIG_IMPORT = "config.import"  # 批次 E：配置导入（改写仓库/
 # 是「整个实例搬家」，危险等级等同乃至高于 config.import；detail 只记计数与模式，不含任何凭据（S3）。
 AUDIT_SITE_EXPORT = "site.export"
 AUDIT_SITE_IMPORT = "site.import"
+# v2 整体替换（ADR 0004 D10 / 设计 §10.9.8）：回滚是独立危险动作，不复用 site.import
+# + data.kind（审计查询要解 JSON 才能分辨导入与回滚，违背「只增不改」下的可追溯性）。
+AUDIT_SITE_ROLLBACK = "site.rollback"
 AUDIT_TASK_CREATE = "task.create"
 AUDIT_TASK_UPDATE = "task.update"
 AUDIT_TASK_DELETE = "task.delete"
@@ -591,3 +590,13 @@ COPY_LOG_KEEP = 30
 # /data/site-restore 下保留的回滚点个数（导入前快照）；导入是低频手工操作，
 # 3 个足够回退「最近一次误导入」，再多只是白占 data 卷空间。
 SITE_RESTORE_KEEP_COUNT = 3
+
+# ------------------------------------------- 全站数据备份与恢复 v2（包格式 3；ADR 0004 / 方案 §10.9.5）
+
+# 四个阈值只作默认值单一真源，运行期一律走 settings（可调阈值不裸写在业务逻辑里）。
+# W1 只登记：SITE_PACK_STAGE_TTL_SECONDS / SITE_PLAN_TTL_SECONDS 两项本波不使用（W4/W5 接线）。
+# 暂存包落系统临时目录、不落 /data；恢复点落 /data（要跨重启存活的敏感物才落 /data）。
+SITE_PACK_STAGE_TTL_SECONDS = 1800        # 30 min：暂存包未使用自动清除
+SITE_PLAN_TTL_SECONDS = 900               # 15 min：plan 有效期 = DEK 驻内存生命期，到期即真丢 DEK
+SITE_PACK_MAX_BYTES = 64 * 1024 * 1024   # 64 MiB：单包硬上限
+SITE_PACK_BLOCK_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB：单块明文切分阈值
