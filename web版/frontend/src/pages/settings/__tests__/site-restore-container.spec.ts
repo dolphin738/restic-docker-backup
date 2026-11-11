@@ -26,6 +26,14 @@ vi.mock('@/api/siteRestore', () => ({
   SITE_V3_PACK_VERSION: 3,
 }))
 
+// 容器会挂载 PanelExport；隔离单元清单取数，避免测试发真实请求。
+vi.mock('@/api/siteUnits', () => ({
+  loadExportUnits: vi.fn(async () => []),
+  selectedUnitsToPayload: vi.fn(() => null),
+  SITE_GLOBAL_UNIT_ID: 'global',
+  SITE_ADMIN_UNIT_ID: 'admin',
+}))
+
 import SectionSiteRestore from '@/pages/settings/sections/SectionSiteRestore.vue'
 
 function mountCard() {

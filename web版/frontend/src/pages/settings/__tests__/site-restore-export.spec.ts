@@ -1,9 +1,12 @@
 /**
- * W10 导出 / 上传 panel：选文件第一道形态过滤、上传暂存、ttl 倒计时、清除。
+ * W10 + 批次 3：导出 / 上传 panel。
+ *
+ * 覆盖 §12.6 前端验收清单 #1（单元列表/置灰/全选/依赖提示/导出 units）、
+ * #6（包摘要 7 项）、暂存倒计时与清除后状态位、P0-7 两种过期文案分流。
  * 倒计时只按服务端 ttl_seconds 递减（不读客户端绝对时间，R-028-11）。
  */
 import { flushPromises, mount } from '@vue/test-utils'
-import { NConfigProvider, NMessageProvider } from 'naive-ui'
+import { NCheckbox, NConfigProvider, NMessageProvider } from 'naive-ui'
 import { createPinia, setActivePinia } from 'pinia'
 import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   exportCalls: [] as Array<Record<string, unknown>>,
   uploadCalls: [] as Array<Record<string, unknown>>,
   clearCalls: [] as string[],
+  units: [
+    { id: 'r1', name: '默认仓库', kind: 'repo', tasks: 3, creds: 2, configRows: 0, passfileConfigured: true, disabled: false },
+    { id: 'r2', name: 'NAS-冷备', kind: 'repo', tasks: 1, creds: 0, configRows: 0, passfileConfigured: true, disabled: false },
+    { id: 'global', name: '', kind: 'global', tasks: 0, creds: 0, configRows: 12, passfileConfigured: true, disabled: false },
+    { id: 'admin', name: '', kind: 'admin', tasks: 0, creds: 0, configRows: 0, passfileConfigured: true, disabled: false },
+  ],
 }))
 
 vi.mock('@/api/siteRestore', () => ({
@@ -40,6 +49,12 @@ vi.mock('@/api/siteRestore', () => ({
   SITE_V3_PACK_FORMAT: 'restic-web-site-backup',
   SITE_V3_PACK_VERSION: 3,
 }))
+
+// 只替掉「取数」，保留真实 selectedUnitsToPayload，确保导出 payload 口径被测到。
+vi.mock('@/api/siteUnits', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/siteUnits')>()
+  return { ...actual, loadExportUnits: vi.fn(async () => mocks.units) }
+})
 
 import PanelExport from '@/pages/settings/sections/siteRestore/PanelExport.vue'
 
@@ -65,19 +80,31 @@ async function pickFile(wrapper: ReturnType<typeof mountPanel>, text: string): P
   await flushPromises()
 }
 
+function stagedPack(ttl = 1800): SitePackUploadReport {
+  return {
+    pack_id: 'p1', sha256: 'abcdef1234567890', size_bytes: 100, ttl_seconds: ttl,
+    expires_at: '2026-11-11T00:30:00Z', created_at: '2026-11-11T00:00:00Z',
+  }
+}
+
+function button(wrapper: ReturnType<typeof mountPanel>, label: string) {
+  return wrapper.findAll('button').find((b) => b.text() === label)
+}
+
 beforeEach(() => {
   i18n.global.locale.value = 'zh-CN'
   vi.clearAllMocks()
   mocks.exportCalls.length = 0
   mocks.uploadCalls.length = 0
   mocks.clearCalls.length = 0
+  mocks.units[1].disabled = false
+  mocks.units[1].passfileConfigured = true
 })
 
-describe('PanelExport（W10）', () => {
+describe('PanelExport（W10 基线）', () => {
   it('口令 <10 位时导出按钮禁用（前端先拦一道）', () => {
     const wrapper = mountPanel()
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.exportBtn)
-    expect(btn?.attributes('disabled')).toBeDefined()
+    expect(button(wrapper, zhCN.settings.siteRestore.exportBtn)?.attributes('disabled')).toBeDefined()
   })
 
   it('选到旧版本包 → 三段式文案，不发上传请求（R-028-08）', async () => {
@@ -89,12 +116,11 @@ describe('PanelExport（W10）', () => {
     expect(mocks.uploadCalls).toHaveLength(0)
   })
 
-  it('合法 v3 包 → 上传按钮可用，上传后发 staged 事件并显示 ttl 秒数', async () => {
+  it('合法 v3 包 → 上传按钮可用，上传后发 staged 事件', async () => {
     const wrapper = mountPanel()
     await pickFile(wrapper, JSON.stringify({ format: 'restic-web-site-backup', version: 3, manifest: {}, envelope: {}, blocks: [] }))
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.uploadBtn)
-    expect(btn?.attributes('disabled')).toBeUndefined()
-    await btn!.trigger('click')
+    expect(button(wrapper, zhCN.settings.siteRestore.uploadBtn)?.attributes('disabled')).toBeUndefined()
+    await button(wrapper, zhCN.settings.siteRestore.uploadBtn)!.trigger('click')
     await flushPromises()
     expect(mocks.uploadCalls).toHaveLength(1)
     expect(wrapper.find('[data-testid="pack-summary"]').exists()).toBe(false) // staged 由容器回填
@@ -102,16 +128,98 @@ describe('PanelExport（W10）', () => {
 
   it('已暂存时显示 ttl 秒数与清除按钮；倒计时按 ttl_seconds 递减', async () => {
     vi.useFakeTimers()
-    const staged = {
-      pack_id: 'p1', sha256: 'sha', size_bytes: 100, ttl_seconds: 3,
-      expires_at: '2026-11-11T00:30:00Z', created_at: '2026-11-11T00:00:00Z',
-    }
-    const wrapper = mountPanel(staged)
+    const wrapper = mountPanel(stagedPack(3))
     expect(wrapper.find('[data-testid="pack-summary"]').text()).toContain('3')
     await vi.advanceTimersByTimeAsync(1000)
     expect(wrapper.find('[data-testid="pack-summary"]').text()).toContain('2')
     await vi.advanceTimersByTimeAsync(2000)
     expect(wrapper.find('[data-testid="pack-summary"]').text()).toContain('0')
     vi.useRealTimers()
+  })
+})
+
+describe('PanelExport（批次 3 #1 / #6）', () => {
+  it('单元列表：名称 + N任务·N凭据 + 全选按钮 + 依赖提示，默认全选', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="export-unit"]')).toHaveLength(4)
+    expect(wrapper.text()).toContain('默认仓库')
+    expect(wrapper.text()).toContain('3 个任务')
+    expect(wrapper.text()).toContain('2 组凭据')
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.unitsGlobal)
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.allUnits)
+    expect(wrapper.find('[data-testid="dependency-hint"]').text()).toContain(zhCN.settings.siteRestore.unitsDependencyHint)
+    expect(wrapper.find('[data-testid="units-selected"]').text()).toContain('4/4')
+  })
+
+  it('未配口令的仓库置灰给原因；可选仓库不置灰（反向断言）', async () => {
+    mocks.units[1].disabled = true
+    mocks.units[1].passfileConfigured = false
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="unit-disabled"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="unit-disabled"]').text()).toContain(zhCN.settings.siteRestore.unitsPassfileMissing)
+    const boxes = wrapper.findAllComponents(NCheckbox)
+    expect(boxes[1].props('disabled')).toBe(true)
+    expect(boxes[0].props('disabled')).toBe(false)
+  })
+
+  it('默认全选 → units=null；取消一项 → 显式数组（P0-4 导出选择真的生效）', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('input[type="password"]').setValue('long-password-x')
+    await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
+    await flushPromises()
+    expect(mocks.exportCalls[0].units).toBeNull()
+
+    await wrapper.findAllComponents(NCheckbox)[0].vm.$emit('update:checked', false)
+    await flushPromises()
+    await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
+    await flushPromises()
+    expect(mocks.exportCalls[1].units).toEqual(['r2', 'global', 'admin'])
+    expect(mocks.exportCalls[1].units).not.toContain('r1')
+  })
+
+  it('有置灰仓库时全选也不退化成 null，且置灰项不入包（反向断言）', async () => {
+    mocks.units[1].disabled = true
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('input[type="password"]').setValue('long-password-x')
+    await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
+    await flushPromises()
+    expect(mocks.exportCalls[0].units).toEqual(['r1', 'global', 'admin'])
+    expect(mocks.exportCalls[0].units).not.toBeNull()
+  })
+
+  it('包摘要 7 项来自明文清单，签名态可判定', async () => {
+    const wrapper = mountPanel()
+    await pickFile(wrapper, JSON.stringify({
+      format: 'restic-web-site-backup', version: 3,
+      manifest: { created_at: '2026-11-11T02:11:00Z', app_version: '1.0.0', totals: { units: 6 }, units: [{}, {}, {}, {}, {}, {}] },
+      envelope: {}, blocks: Array.from({ length: 18 }, () => ({})),
+    }))
+    const details = wrapper.find('[data-testid="pack-details"]')
+    expect(details.exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="pack-details"] > div')).toHaveLength(7)
+    expect(details.text()).toContain('v3')
+    expect(details.text()).toContain('2026-11-11T02:11:00Z')
+    expect(details.text()).toContain('1.0.0')
+    expect(details.text()).toContain('6')
+    expect(details.text()).toContain('18')
+    expect(details.text()).toContain(zhCN.settings.siteRestore.summarySignedNo)
+  })
+
+  it('清除暂存后给「请重新上传包」状态位', async () => {
+    const wrapper = mountPanel(stagedPack())
+    await button(wrapper, zhCN.settings.siteRestore.clearBtn)!.trigger('click')
+    await flushPromises()
+    expect(mocks.clearCalls).toEqual(['p1'])
+    expect(wrapper.find('[data-testid="reupload-hint"]').text()).toContain(zhCN.settings.siteRestore.reuploadHint)
+  })
+
+  it('暂存到期文案 ≠ 预检过期文案（P0-7 前端两码分流）', () => {
+    const wrapper = mountPanel(stagedPack(0))
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.stagedExpired)
+    expect(wrapper.text()).not.toContain(zhCN.settings.siteRestore.expired)
   })
 })

@@ -1,6 +1,9 @@
 /**
- * W10 预检 + 恢复点 panel：三态 / 阻碍项禁用 / 分级确认 / apply 轮询 /
- * 恢复点列表状态 / 回滚边界三句逐字。
+ * W10 + 批次 3：预检影响面 / apply 进度 / 结果报告 / 恢复点。
+ *
+ * 覆盖 §12.6 前端验收清单 #2–#5（现状列、覆盖明细、admin 警告、倒计时、环境类）、
+ * #7–#12（进度区、报告表格、会话警告/前往登录、指纹+恢复点名、回滚按钮+边界、
+ * 401 抑制位），以及 P0-7 两种暂存失联文案分流。
  *
  * 报告不被 401 轮询冲掉：apply 成功后报告留在本地状态，轮询异常不清空。
  */
@@ -12,7 +15,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { i18n } from '@/i18n'
 import zhCN from '@/i18n/locales/zh-CN'
-import type { SitePlanReport } from '@/api/types'
+import { AppError } from '@/api/http'
+import { getSiteRestoreRun, planSiteRestore } from '@/api/siteRestore'
+import type { SiteApplyReport, SitePlanReport, SiteRunReport } from '@/api/types'
+import { useUiStore } from '@/stores/ui'
 import { lightThemeOverrides } from '@/theme/tokens'
 
 const mocks = vi.hoisted(() => ({
@@ -64,6 +70,43 @@ function planReport(level = 'L0', blockers: unknown[] = []): SitePlanReport {
   } as unknown as SitePlanReport
 }
 
+/** 覆盖态 + admin + 自动加入的完整影响面（§12.6 #2/#3 的数据源）。 */
+function richPlan(overrides: Partial<SitePlanReport> = {}): SitePlanReport {
+  return {
+    ...planReport('L2'),
+    selected: [
+      { unit_id: 'u1', name: '默认仓库', kind: 'repo', state: '新增', counts: { tasks: 3, creds: 2 }, existing: { hint: '目标机不存在该单元' }, auto_included: false },
+      { unit_id: 'u2', name: 'NAS-冷备', kind: 'repo', state: '覆盖', counts: { tasks: 1, creds: 0 }, existing: { tasks: 3, jobs: 7, creds: 2, passfile: '该仓库的密码文件将被覆写' }, auto_included: true },
+      { unit_id: 'u3', name: '管理员账户', kind: 'admin', state: '覆盖', counts: {}, existing: { hint: '覆写管理员账户' }, auto_included: false },
+    ],
+    recommended: ['u2'],
+    ...overrides,
+  } as unknown as SitePlanReport
+}
+
+function terminalReport(loggedOut = true): SiteApplyReport {
+  return {
+    run_id: 'r1', status: 'success', manifest_short: 'ab12cd34efgh',
+    restore_point_id: '2026-11-11T02:31:00Z',
+    units: [
+      { name: '默认仓库', status: 'ok', ok: true, reason: null, counts: { tasks: 3, creds: 2, config_keys: 0 } },
+      { name: '全局设置', status: 'skipped', ok: false, reason: '无探针', counts: { config_keys: 12 } },
+    ],
+    write_counts: { repos: 2, tasks: 3, config: 5 }, untouched_ok: true, error: null,
+    unit_names: ['默认仓库', '全局设置'], confirm_level: 'L2',
+    progress: { current: 2, total: 2, label: '单元 2/2', completed: [], phase: 'done' },
+    logged_out: loggedOut,
+  } as unknown as SiteApplyReport
+}
+
+function runRow(report: SiteApplyReport | Record<string, unknown>, status = 'success'): SiteRunReport {
+  return {
+    id: 'r1', kind: 'restore', status, plan_fingerprint: 'fp', write_set_json: '',
+    report_json: JSON.stringify(report), restore_point_id: null, error: null,
+    started_at: null, finished_at: null, created_at: '2026-11-11T00:00:00Z',
+  }
+}
+
 function mountPlan(plan: SitePlanReport | null = null) {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -92,6 +135,15 @@ function mountPoints(version = 0) {
   })
 }
 
+function button(wrapper: ReturnType<typeof mountPlan>, label: string) {
+  return wrapper.findAll('button').find((b) => b.text() === label)
+}
+
+async function clickApply(wrapper: ReturnType<typeof mountPlan>): Promise<void> {
+  await button(wrapper, zhCN.settings.siteRestore.applyBtn)!.trigger('click')
+  await flushPromises()
+}
+
 beforeEach(() => {
   i18n.global.locale.value = 'zh-CN'
   vi.clearAllMocks()
@@ -102,15 +154,16 @@ beforeEach(() => {
   mocks.planReport = null
 })
 
-describe('PanelPlan（W10）', () => {
+describe('PanelPlan（W10 基线）', () => {
   it('未上传暂存 → 预检按钮禁用', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
     const wrapper = mount(NConfigProvider, {
       props: { themeOverrides: lightThemeOverrides },
       slots: { default: () => h(NMessageProvider, null, { default: () => h(PanelPlan, { staged: null, plan: null }) }) },
-      global: { plugins: [i18n, createPinia()] },
+      global: { plugins: [i18n, pinia] },
     })
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.planBtn)
-    expect(btn?.attributes('disabled')).toBeDefined()
+    expect(button(wrapper as ReturnType<typeof mountPlan>, zhCN.settings.siteRestore.planBtn)?.attributes('disabled')).toBeDefined()
     expect(mocks.planCalls).toHaveLength(0)
   })
 
@@ -124,8 +177,7 @@ describe('PanelPlan（W10）', () => {
 
   it('有阻碍项 → 「开始恢复」禁用（未成功预检不得执行）', () => {
     const wrapper = mountPlan(planReport('L0', [{ code: 'ACTIVE_JOB', detail: '有作业在跑' }]))
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.applyBtn)
-    expect(btn?.attributes('disabled')).toBeDefined()
+    expect(button(wrapper, zhCN.settings.siteRestore.applyBtn)?.attributes('disabled')).toBeDefined()
   })
 
   it('L1 需短码、L2 另需快照勾选，由服务端复核档位', () => {
@@ -133,21 +185,162 @@ describe('PanelPlan（W10）', () => {
     expect(l1.find('[data-testid="confirm-box"]').text()).toContain(zhCN.settings.siteRestore.levels.L1)
     const l2 = mountPlan(planReport('L2'))
     expect(l2.find('[data-testid="confirm-box"]').text()).toContain(zhCN.settings.siteRestore.levels.L2)
-    const btn = l2.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.applyBtn)
-    expect(btn?.attributes('disabled')).toBeDefined() // 短码未填 + 未勾选
+    expect(button(l2, zhCN.settings.siteRestore.applyBtn)?.attributes('disabled')).toBeDefined()
   })
 
   it('apply 成功后立即回 run_id 并起轮询，报告留在屏上', async () => {
     vi.useFakeTimers()
     const wrapper = mountPlan(planReport('L0'))
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.applyBtn)
-    await btn!.trigger('click')
-    await flushPromises()
+    await clickApply(wrapper)
     expect(mocks.applyCalls).toHaveLength(1)
     expect(wrapper.find('[data-testid="apply-report"]').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
     expect(wrapper.find('[data-testid="apply-report"]').exists()).toBe(true) // 报告未被冲掉
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
+describe('PanelPlan（批次 3 #2 / #3 / #5）', () => {
+  it('目标机现状列：新增=不存在 / 覆盖=已存在；覆盖项列出将被替换的对象', () => {
+    const wrapper = mountPlan(richPlan())
+    const states = wrapper.findAll('[data-testid="target-state"]')
+    expect(states).toHaveLength(3)
+    expect(states[0].text()).toContain(zhCN.settings.siteRestore.planTargetAbsent)
+    expect(states[1].text()).toContain(zhCN.settings.siteRestore.planTargetPresent)
+    const detail = wrapper.find('[data-testid="replace-detail"]').text()
+    expect(detail).toContain('3 个任务')
+    expect(detail).toContain('2 组凭据')
+    expect(detail).toContain('7 条执行历史')
+    expect(detail).toContain('密码文件将被覆写')
+  })
+
+  it('admin 行会话警告；因依赖自动加入的单元有标记与说明', () => {
+    const wrapper = mountPlan(richPlan())
+    expect(wrapper.find('[data-testid="admin-warning"]').text()).toContain(zhCN.settings.siteRestore.planAdminWarning)
+    expect(wrapper.findAll('[data-testid="auto-included"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="plan-dependency-hint"]').exists()).toBe(true)
+    // 反向：普通 plan 没有 admin 行与自动加入标记
+    const plain = mountPlan(planReport('L0'))
+    expect(plain.find('[data-testid="admin-warning"]').exists()).toBe(false)
+    expect(plain.find('[data-testid="auto-included"]').exists()).toBe(false)
+  })
+
+  it('环境类 ✓ 两项；有对应 blocker 时只把该项翻成 ✗（反向断言）', () => {
+    const ok = mountPlan(planReport('L0'))
+    expect(ok.find('[data-testid="env-passfile"]').text()).toContain(zhCN.settings.siteRestore.envPassfileOk)
+    expect(ok.find('[data-testid="env-conf"]').text()).toContain(zhCN.settings.siteRestore.envConfOk)
+    const bad = mountPlan(planReport('L0', [{ code: 'PASSFILE_DIR_NOT_WRITABLE', detail: '目录不可写' }]))
+    expect(bad.find('[data-testid="env-passfile"]').text()).toContain(zhCN.settings.siteRestore.envPassfileBad)
+    expect(bad.find('[data-testid="env-conf"]').text()).toContain(zhCN.settings.siteRestore.envConfOk)
+  })
+
+  it('P0-7：暂存「已被清除」与「已过期」文案分流（同一 404 两种 data.reason）', async () => {
+    vi.mocked(planSiteRestore).mockRejectedValueOnce(
+      new AppError('NOT_FOUND', 'x', 404, { reason: 'staged_cleared' }),
+    )
+    const cleared = mountPlan(null)
+    await cleared.find('input[type="password"]').setValue('any-password')
+    await button(cleared, zhCN.settings.siteRestore.planBtn)!.trigger('click')
+    await flushPromises()
+    expect(cleared.find('[data-testid="plan-error"]').text()).toContain(zhCN.settings.siteRestore.stagedLoss.staged_cleared)
+
+    vi.mocked(planSiteRestore).mockRejectedValueOnce(
+      new AppError('NOT_FOUND', 'x', 404, { reason: 'staged_expired' }),
+    )
+    const expired = mountPlan(null)
+    await expired.find('input[type="password"]').setValue('any-password')
+    await button(expired, zhCN.settings.siteRestore.planBtn)!.trigger('click')
+    await flushPromises()
+    expect(expired.find('[data-testid="plan-error"]').text()).toContain(zhCN.settings.siteRestore.stagedLoss.staged_expired)
+    expect(expired.find('[data-testid="plan-error"]').text()).not.toContain(zhCN.settings.siteRestore.stagedLoss.staged_cleared)
+  })
+})
+
+describe('PanelPlan（批次 3 #4 / #7–#12）', () => {
+  it('plan 倒计时归零 → 预警后禁用「开始恢复」（未过期时可点）', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountPlan({ ...planReport('L0'), ttl_seconds: 2 })
+    expect(wrapper.find('[data-testid="plan-ttl"]').text()).toContain('2')
+    expect(button(wrapper, zhCN.settings.siteRestore.applyBtn)?.attributes('disabled')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="plan-expired"]').exists()).toBe(true)
+    expect(button(wrapper, zhCN.settings.siteRestore.applyBtn)?.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('进度区消费 progress 字段：单元 x/y + 正在写入 + 已完成清单', async () => {
+    vi.useFakeTimers()
+    const mid = {
+      run_id: 'r1', status: 'running', units: [], write_counts: {},
+      progress: { current: 2, total: 3, label: '单元 2/3', current_unit: 'NAS-冷备', completed: ['默认仓库'], phase: 'running' },
+      logged_out: false,
+    }
+    vi.mocked(getSiteRestoreRun).mockResolvedValueOnce(runRow(mid, 'running'))
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="progress-label"]').text()).toContain('单元 2/3')
+    expect(wrapper.find('[data-testid="progress-writing"]').text()).toContain('NAS-冷备')
+    expect(wrapper.find('[data-testid="progress-completed"]').text()).toContain('默认仓库')
+    expect(wrapper.find('[data-testid="progress-bar"]').exists()).toBe(true)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('终态报告：表格三态 / 未触碰字节未变 / 指纹+恢复点名 / 会话警告 / 前往登录 / 回滚按钮+边界', async () => {
+    vi.useFakeTimers()
+    const full = terminalReport(true)
+    vi.mocked(getSiteRestoreRun).mockResolvedValueOnce(runRow(full))
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    const table = wrapper.find('[data-testid="report-table"]')
+    expect(table.exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="report-row"]')).toHaveLength(2)
+    expect(table.text()).toContain('默认仓库')
+    expect(table.text()).toContain('3 个任务')
+    expect(table.text()).toContain(zhCN.settings.siteRestore.reportVerifyOk)
+    expect(table.text()).toContain(zhCN.settings.siteRestore.reportVerifySkipped)
+    expect(wrapper.find('[data-testid="report-untouched"]').text()).toContain('Archive')
+    expect(wrapper.find('[data-testid="report-untouched"]').text()).toContain('字节未变')
+    expect(wrapper.find('[data-testid="report-short"]').text()).toContain('ab12cd34efgh')
+    expect(wrapper.find('[data-testid="report-short"]').text()).toContain('2026-11-11T02:31:00Z')
+    expect(wrapper.find('[data-testid="session-warning"]').text()).toContain(zhCN.settings.siteRestore.reportSessionWarning)
+    expect(wrapper.find('[data-testid="go-login"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-rollback"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="rollback-boundary-report"]').text()).toContain(zhCN.settings.siteRestore.rollbackBoundary)
+
+    // #12：会话被清 → 抑制位保持（报告不被 401 冲掉）
+    expect(useUiStore().suppressAuthRedirect).toBe(true)
+    // #11：报告区回滚直接调用 E79
+    await wrapper.find('[data-testid="report-rollback"]').trigger('click')
+    await flushPromises()
+    expect(mocks.rollbackCalls).toEqual(['2026-11-11T02:31:00Z'])
+    // #9 / #12：点「前往登录」显式复位
+    await wrapper.find('[data-testid="go-login"]').trigger('click')
+    expect(useUiStore().suppressAuthRedirect).toBe(false)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('未登出（未触碰 admin）时抑制位在终态复位（反向断言）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSiteRestoreRun).mockResolvedValueOnce(runRow(terminalReport(false)))
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    expect(useUiStore().suppressAuthRedirect).toBe(true) // 作业期间保护
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(useUiStore().suppressAuthRedirect).toBe(false) // 终态未登出 → 复位
+    expect(wrapper.find('[data-testid="apply-report"]').exists()).toBe(true)
+    wrapper.unmount()
     vi.useRealTimers()
   })
 })
@@ -181,17 +374,9 @@ describe('PanelPoints（W10）', () => {
   })
 
   it('version 变化触发列表刷新', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const wrapper = mount(NConfigProvider, {
-      props: { themeOverrides: lightThemeOverrides },
-      slots: { default: () => h(NMessageProvider, null, { default: () => h(PanelPoints, { version: 0 }) }) },
-      global: { plugins: [i18n, pinia] },
-    })
+    const wrapper = mountPoints()
     await flushPromises()
-    mocks.points = [{ point_id: 'pt1', created_at: 'x', manifest_short: 'y', unit_names: [], status: '可回滚', status_code: 'committed', kind: 'restore' }]
     await wrapper.setProps({})
-    // 容器负责 bump version；这里只验证 onMounted 已调用过列表
     expect(wrapper.find('[data-testid="points-empty"]').exists()).toBe(true)
   })
 })
