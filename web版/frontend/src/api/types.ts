@@ -1185,11 +1185,15 @@ export interface SitePlanRequest {
 }
 
 /** plan / apply 报告里的单元行（显示名，不含凭据值 / 条目 ID / config key 名）。 */
+/** 单元三态机读码（打磨 #10）：接口只回码，中文/英文文案由 i18n 决定。
+ *  用联合类型而非 string —— 写错码 `vue-tsc` 直接报错，不再靠中文字面量约定。 */
+export type PlanUnitState = 'added' | 'overwritten' | 'untouched'
+
 export interface SiteUnitRow {
   unit_id: string
   name: string
   kind: string
-  state: string | null
+  state_code: PlanUnitState | null
   counts: Record<string, number>
   existing: Record<string, unknown>
   auto_included: boolean

@@ -13,7 +13,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { i18n } from '@/i18n'
+import { i18n, setLocale } from '@/i18n'
+import enUS from '@/i18n/locales/en-US'
 import zhCN from '@/i18n/locales/zh-CN'
 import { AppError } from '@/api/http'
 import { getSiteRestoreRun, planSiteRestore } from '@/api/siteRestore'
@@ -62,10 +63,10 @@ function planReport(level = 'L0', blockers: unknown[] = []): SitePlanReport {
     confirm_short: 'ab12cd34', target_fingerprint: 'tf', ttl_seconds: 900,
     expires_at: '2026-11-11T00:15:00Z',
     selected: [
-      { unit_id: 'u1', name: '默认仓库', kind: 'repo', state: '新增', counts: { tasks: 2, creds: 1, repos: 1 }, existing: {}, auto_included: false },
-      { unit_id: 'u2', name: 'NAS-冷备', kind: 'repo', state: '覆盖', counts: { tasks: 1, creds: 0, repos: 1 }, existing: {}, auto_included: false },
+      { unit_id: 'u1', name: '默认仓库', kind: 'repo', state_code: 'added', counts: { tasks: 2, creds: 1, repos: 1 }, existing: {}, auto_included: false },
+      { unit_id: 'u2', name: 'NAS-冷备', kind: 'repo', state_code: 'overwritten', counts: { tasks: 1, creds: 0, repos: 1 }, existing: {}, auto_included: false },
     ],
-    untouched: [{ unit_id: 'u3', name: 'Archive', kind: 'repo', state: '不触碰', counts: {}, existing: {}, auto_included: false }],
+    untouched: [{ unit_id: 'u3', name: 'Archive', kind: 'repo', state_code: 'untouched', counts: {}, existing: {}, auto_included: false }],
     recommended: [], edges: [], blockers, confirm_level: level, warning: null,
   } as unknown as SitePlanReport
 }
@@ -75,9 +76,9 @@ function richPlan(overrides: Partial<SitePlanReport> = {}): SitePlanReport {
   return {
     ...planReport('L2'),
     selected: [
-      { unit_id: 'u1', name: '默认仓库', kind: 'repo', state: '新增', counts: { tasks: 3, creds: 2 }, existing: { hint: '目标机不存在该单元' }, auto_included: false },
-      { unit_id: 'u2', name: 'NAS-冷备', kind: 'repo', state: '覆盖', counts: { tasks: 1, creds: 0 }, existing: { tasks: 3, jobs: 7, creds: 2, passfile: '该仓库的密码文件将被覆写' }, auto_included: true },
-      { unit_id: 'u3', name: '管理员账户', kind: 'admin', state: '覆盖', counts: {}, existing: { hint: '覆写管理员账户' }, auto_included: false },
+      { unit_id: 'u1', name: '默认仓库', kind: 'repo', state_code: 'added', counts: { tasks: 3, creds: 2 }, existing: { hint: '目标机不存在该单元' }, auto_included: false },
+      { unit_id: 'u2', name: 'NAS-冷备', kind: 'repo', state_code: 'overwritten', counts: { tasks: 1, creds: 0 }, existing: { tasks: 3, jobs: 7, creds: 2, passfile: '该仓库的密码文件将被覆写' }, auto_included: true },
+      { unit_id: 'u3', name: '管理员账户', kind: 'admin', state_code: 'overwritten', counts: {}, existing: { hint: '覆写管理员账户' }, auto_included: false },
     ],
     recommended: ['u2'],
     ...overrides,
@@ -512,5 +513,54 @@ describe('打磨 #9：恢复点时间按本地时区显示', () => {
     expect(node.attributes('title')).toBe('2026-11-10T02:31:00Z')
     expect(node.text()).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
     expect(node.text()).not.toContain('T')
+  })
+})
+
+describe('打磨 #10：三态只看机读码，文案全走 i18n', () => {
+  it('state_code 决定颜色；切英文后同一行的文案变英文、颜色不变', async () => {
+    const plan = mountPlan(richPlan())
+    const slots = plan.findAll('[data-testid="state-tag"]')
+    const typeOf = (i: number): unknown =>
+      (slots[i].findComponent({ name: 'Tag' }).vm.$props as Record<string, unknown>)['type']
+    expect(slots[0].text()).toBe(zhCN.settings.siteRestore.states.added)
+    expect(typeOf(0)).toBe('success')
+
+    try {
+      setLocale('en-US')
+      await flushPromises()
+      // 同一份 state_code，文案换成英文——证明判定不依赖任何中文字面量
+      expect(plan.findAll('[data-testid="state-tag"]')[0].text())
+        .toBe(enUS.settings.siteRestore.states.added)
+      expect(plan.findAll('[data-testid="state-tag"]')[1].text())
+        .toBe(enUS.settings.siteRestore.states.overwritten)
+      expect(typeOf(0)).toBe('success')
+    } finally {
+      setLocale('zh-CN')
+      await flushPromises()
+    }
+    plan.unmount()
+  })
+
+  it('未知码/缺码一律当中性，不渲染覆盖明细（反向断言：不再靠中文兜底）', () => {
+    const plan = mountPlan({
+      ...planReport('L0'),
+      selected: [
+        { unit_id: 'u9', name: 'Legacy', kind: 'repo', state_code: null, counts: {}, existing: { tasks: 3 }, auto_included: false },
+      ],
+      untouched: [],
+    } as unknown as SitePlanReport)
+    const tag = plan.find('[data-testid="state-tag"]')
+    expect(tag.text()).toBe(zhCN.settings.siteRestore.states.untouched)
+    expect(plan.find('[data-testid="replace-detail"]').exists()).toBe(false)
+    plan.unmount()
+  })
+
+  it('untouched 为空时给专用文案，不再借用「不可用」', () => {
+    const plan = mountPlan({ ...planReport('L0'), untouched: [] } as unknown as SitePlanReport)
+    expect(plan.find('[data-testid="untouched-list"]').exists()).toBe(false)
+    expect(plan.find('[data-testid="untouched-empty"]').text())
+      .toBe(zhCN.settings.siteRestore.untouchedEmpty)
+    expect(plan.text()).not.toContain(zhCN.settings.siteRestore.pointStatus.unavailable)
+    plan.unmount()
   })
 })

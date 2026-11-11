@@ -188,10 +188,11 @@ function countLabel(key: string): string {
   if (key === 'creds') return t('settings.siteRestore.counts.creds')
   return key
 }
-/** 打磨 #6（owner 2026-11-12 定稿口径）：新增=绿 / 覆盖=橙 / 不触碰=中性，三态齐全。 */
+/** 打磨 #6（owner 2026-11-12 定稿口径）：新增=绿 / 覆盖=橙 / 不触碰=中性，三态齐全。
+ *  打磨 #10：判定只看 `state_code` 机读码，中文文案由 i18n 提供（不再比中文字面量）。 */
 function stateTag(row: SiteUnitRow): { type: 'success' | 'warning' | 'default'; label: string } {
-  if (row.state === '新增') return { type: 'success', label: t('settings.siteRestore.states.added') }
-  if (row.state === '覆盖') return { type: 'warning', label: t('settings.siteRestore.states.overwritten') }
+  if (row.state_code === 'added') return { type: 'success', label: t('settings.siteRestore.states.added') }
+  if (row.state_code === 'overwritten') return { type: 'warning', label: t('settings.siteRestore.states.overwritten') }
   return { type: 'default', label: t('settings.siteRestore.states.untouched') }
 }
 /** 打磨 #6：报告自检同样三态（通过=绿 / 跳过=中性 / 失败=红），与影响面 tag 同一套样式。 */
@@ -207,13 +208,13 @@ function blockerJobsLink(code: string): boolean {
   return code === 'ACTIVE_JOB'
 }
 function targetState(row: SiteUnitRow): string {
-  return row.state === '覆盖'
+  return row.state_code === 'overwritten'
     ? t('settings.siteRestore.planTargetPresent')
     : t('settings.siteRestore.planTargetAbsent')
 }
 /** 覆盖项明细：数字来自目标机现状（existing），文案里的对象名沿用后端只读译文。 */
 function replaceText(row: SiteUnitRow): string {
-  if (row.state !== '覆盖') return ''
+  if (row.state_code !== 'overwritten') return ''
   const ex = row.existing ?? {}
   if (row.kind === 'repo') {
     return t('settings.siteRestore.planReplaceRepo', {
@@ -501,10 +502,13 @@ onScopeDispose(() => {
         {{ t('settings.siteRestore.planDependencyHint') }}
       </n-text>
 
-      <!-- ④ 不会被动到的单元：正面清单，不是「其余」 -->
+      <!-- ④ 不会被动到的单元：正面清单，不是「其余」；空清单有专用文案（打磨 #10） -->
       <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.untouchedTitle') }}</n-text>
-      <n-text depth="3" data-testid="untouched-list">
-        {{ plan.untouched.map((r: SiteUnitRow) => r.name).join('、') || t('settings.siteRestore.pointStatus.unavailable') }}
+      <n-text v-if="untouchedNames" depth="3" data-testid="untouched-list">
+        {{ untouchedNames }}
+      </n-text>
+      <n-text v-else depth="3" class="site-restore__hint-text" data-testid="untouched-empty">
+        {{ t('settings.siteRestore.untouchedEmpty') }}
       </n-text>
 
       <!-- ⑤ 阻碍项：非空即禁用「开始恢复」；#5 给可执行的去处（有活跃作业 → 任务页） -->

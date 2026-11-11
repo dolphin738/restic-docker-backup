@@ -1775,6 +1775,7 @@ export default {
       states: { added: 'New', overwritten: 'Overwrite', untouched: 'Untouched' },
       selectedTitle: 'Units selected for this run',
       untouchedTitle: 'Units that will not be touched',
+      untouchedEmpty: 'Every unit in the pack will be written; nothing stays as it is.',
       recommendedTitle: 'Recommended add-ons (dependency closure)',
       blockersTitle: 'Blockers',
       edgesTitle: 'Dependencies',

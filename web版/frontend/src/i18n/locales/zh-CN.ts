@@ -1755,6 +1755,7 @@ export default {
       states: { added: '新增', overwritten: '覆盖', untouched: '不触碰' },
       selectedTitle: '本次选中的单元',
       untouchedTitle: '不会被触碰的单元',
+      untouchedEmpty: '包内全部单元都会被写入，本次没有需要保持原样的单元。',
       recommendedTitle: '建议一并勾选（依赖自动补齐）',
       blockersTitle: '阻碍项',
       edgesTitle: '依赖关系',
