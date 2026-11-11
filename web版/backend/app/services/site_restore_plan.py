@@ -26,10 +26,13 @@ asyncio.to_thread 卸载（本模块的文件读取均为同步小 IO，由 W8 �
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
@@ -41,7 +44,16 @@ from app.errors import (
 )
 from app.services import restore_fs
 from app.services.crypto import cred_owner_counts
-from app.services.pack_v3 import canonical_json, manifest_sha256, open_pack, owner_fingerprint
+from app.services.pack_v3 import (
+    KDF_M_KIB,
+    KDF_P,
+    KDF_T,
+    canonical_json,
+    manifest_sha256,
+    open_pack,
+    owner_fingerprint,
+)
+from app.services.rclone import conf_encrypted, resolve_conf_path
 from app.utils.restore_units import (
     ADMIN_OWNER_ID,
     GLOBAL_OWNER_ID,
@@ -437,15 +449,16 @@ async def plan_site_restore(
 
     # 5) 单元目录以 manifest.units[] 为准（W1/W2 已派生好真实 unit_id / kind / counts /
     #    requires，不从 meta 反推第二份模型——那会重新派生出不同 unit_id 让选中集全越界）。
-    #    闭包判定基于 requires 边：缺哪个摊开哪个（422 data.missing），不静默自动带入。
+    #    闭包：必需依赖**自动加入**（R-028-04 ⑤），只有「选择标识本身不成立」才 422。
     pack_salt = str(pack["manifest"]["salt"])
     catalog = unit_catalog(pack["manifest"]["units"], meta_blocks)
-    selected_ids, recommended, edges, missing = _closure_from_manifest(catalog, units)
-    if missing:
+    selected_ids, recommended, edges, fatal, advisory = _closure_from_manifest(catalog, units)
+    if fatal:
         raise SitePackInvalidError(
-            "所选单元缺少必需依赖，预检已中止（未写入任何数据）",
-            data={"missing": missing, "counts": {"units": len(selected_ids)}},
+            "所选单元无法预检（包内不存在该单元，或没有勾选任何单元）",
+            data={"missing": list(fatal), "counts": {"units": len(selected_ids)}},
         )
+    auto_included = set(recommended)
 
     # 6) 三态 / 影响面 / 未触碰正面清单 / 阻碍项 / 确认档
     target_index = _target_index(probe, pack_salt)
@@ -455,12 +468,14 @@ async def plan_site_restore(
     selected_rows: list[dict[str, Any]] = []
     untouched_rows: list[dict[str, Any]] = []
     for row in catalog:
+        uid = row["unit_id"]
         item = {
-            "unit_id": row["unit_id"],
+            "unit_id": uid,
             "name": row["name"],
             "kind": row["kind"],
             "counts": dict(row["counts"]),
-            "auto_included": bool(row.get("auto_included")),
+            # 因依赖自动加入：包 meta 的标记（导出侧自动带进来的）或本次闭包补进来的
+            "auto_included": bool(row.get("auto_included")) or uid in auto_included,
         }
         if row["unit_id"] in selected_set:
             fingerprint = row["owner_fingerprint"]
@@ -477,11 +492,11 @@ async def plan_site_restore(
     # present_units 取**包内全部单元**在目标机是否存在，而不是 selected 子集；
     # 否则 apply 第②道「重算 target_fingerprint」会因选择不同误判 SITE_PLAN_STALE。
     present_units = unit_present_rows(catalog, probe, pack_salt)
-    blockers: list[dict[str, str]] = []
-    if probe["active_jobs"]:
-        blockers.append({"code": "ACTIVE_JOB", "detail": "有 running/pending 作业"})
-    if pack["manifest"].get("schema_version", 0) > probe["schema_version"]:
-        blockers.append({"code": "SCHEMA_NEWER", "detail": "包 schema 高于目标机，请先升级应用"})
+    # 6.1) 阻碍项（R-028-04 ④ 六类）：文件面探测是阻塞 IO，事务/事件循环外跑
+    fs_state = await asyncio.to_thread(_fs_blocker_inputs, settings)
+    blockers: list[dict[str, str]] = _collect_blockers(probe, pack["manifest"], fs_state)
+    # 闭包缺口（老包缺单元）是非阻断提示：与 D8 同精神，不拦整站恢复，但要摆到台面上
+    blockers.extend(dict(item) for item in advisory)
 
     has_admin = any(by_id[uid]["kind"] == KIND_ADMIN for uid in selected_ids if uid in by_id)
     has_creds = any(int(by_id[uid]["counts"].get("creds", 0)) > 0 for uid in selected_ids if uid in by_id)
@@ -624,61 +639,198 @@ def unit_present_rows(
 
 def _closure_from_manifest(
     catalog: list[dict[str, Any]], selection: list[str] | None
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict[str, str], ...], list[dict[str, str]]]:
-    """基于 manifest requires 边的闭包判定（与 W2 的 G3/G5 同语义，但不重建单元模型）。
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[dict[str, str], ...],
+    tuple[dict[str, str], ...],
+    tuple[dict[str, str], ...],
+]:
+    """基于 manifest requires 边的**依赖自动闭包**（R-028-04 ⑤ / R-028-02/14）。
 
-    与**导出侧**的差异是有意的：导出侧对必需依赖做自动闭包（R-028-02/14，见
-    ``site_restore.export_site_pack``），而这里的选择集就是「apply 将要写入的集合」，
-    在用户确认之后自动扩大写集等于「勾了什么 ≠ 动了什么」，故缺依赖仍摊开 422。
+    与导出侧同一条口径：必需依赖**自动加入**并明目标记（``recommended`` → 报告行的
+    ``auto_included``），不再把「用户没勾依赖」当错误——包里带了 global 却只勾了
+    ``repo:default``，用户的本意显然不是「恢复一个缺全局配置的半成品」。
+
+    「勾了什么 = 动了什么」并不因此破：这里返回的 ``selected`` **就是** plan 登记进
+    ``PlanEntry.selected_unit_ids`` 的集合，apply 只按它解密写入，报告里每个自动加入的
+    单元都带 ``auto_included=true``。
 
     Returns:
-        (selected, recommended, edges, missing)。缺依赖一律摊开 422 data.missing，
-        **不自动带入**——「勾了什么 = 动了什么」（R-028-14 由推荐清单供 UI 引导）。
+        (selected, recommended, edges, fatal, advisory)
+        - ``fatal``：选择标识本身不成立（包内没有该单元 / 显式空选择）→ 422；
+        - ``advisory``：依赖目标不在包内（老包缺单元）→ 非阻断提示，与 D8 同精神。
     """
     by_id = {row["unit_id"]: row for row in catalog}
     all_ids = [row["unit_id"] for row in catalog]
     chosen = list(dict.fromkeys(all_ids if selection is None else [str(item) for item in selection]))
     kept: list[str] = []
-    missing: list[dict[str, str]] = []
+    fatal: list[dict[str, str]] = []
     for uid in chosen:
         if uid not in by_id:
-            missing.append(
-                {"code": "UNIT_NOT_IN_PACK", "entry": uid, "detail": "备份包内没有该单元", "hint": "请重新预检"}
+            fatal.append(
+                {
+                    "code": "UNIT_NOT_IN_PACK",
+                    "entry": uid,
+                    "detail": "备份包内没有该单元",
+                    "hint": "请重新预检：勾选只能落在包内已有的单元",
+                }
             )
             continue
         kept.append(uid)
     if selection is not None and not kept:
-        missing.append(
+        fatal.append(
             {
-                "code": "EMPTY_SELECTION", "entry": "selection",
-                "detail": "没有勾选任何恢复单元", "hint": "请至少勾选一个单元",
+                "code": "EMPTY_SELECTION",
+                "entry": "selection",
+                "detail": "没有勾选任何恢复单元",
+                "hint": "请至少勾选一个单元，或使用「全选所有单元（整站接管）」预设",
             }
         )
 
     selected_set = set(kept)
     recommended: list[str] = []
     edges: list[dict[str, str]] = []
-    for uid in kept:
+    advisory: list[dict[str, str]] = []
+    seen_advisory: set[str] = set()
+    frontier = list(kept)
+    while frontier:
+        uid = frontier.pop()
         for target_id in by_id[uid]["requires"]:
             edges.append({"from": uid, "to": target_id, "reason": "G3/G5:dependency"})
             if target_id in selected_set:
                 continue
             if target_id not in by_id:
-                missing.append(
-                    {
-                        "code": "MIRROR_REPO_MISSING", "entry": uid,
-                        "detail": "依赖的单元不在备份包内", "hint": "请用完整包重新导出",
-                    }
-                )
+                code = "CLOSURE_GAP_ADVISORY"
+                if code not in seen_advisory:
+                    seen_advisory.add(code)
+                    advisory.append(
+                        {
+                            "code": code,
+                            "detail": "该单元依赖的恢复单元不在备份包内，无法随本次恢复一并写入",
+                            "action": "请用当前版本重新导出完整包，或在恢复后手工补齐该依赖",
+                        }
+                    )
                 continue
-            missing.append(
-                {
-                    "code": "GLOBAL_REQUIRED",
-                    "entry": uid,
-                    "detail": "该单元存在必需依赖，必须一并勾选",
-                    "hint": "因依赖自动加入：请一并勾选该单元，或取消当前单元",
-                }
-            )
+            selected_set.add(target_id)
+            frontier.append(target_id)
             if target_id not in recommended:
                 recommended.append(target_id)
-    return tuple(kept), tuple(recommended), tuple(edges), missing
+    # 保序按包内顺序输出（集合顺序漂移会改变 selection_fingerprint）
+    selected = [uid for uid in all_ids if uid in selected_set]
+    return tuple(selected), tuple(recommended), tuple(edges), tuple(fatal), tuple(advisory)
+
+
+# ---------------------------------------------------------------- 阻碍项（R-028-04 ④）
+
+
+def _dir_writable(path_like: Any) -> bool:
+    """目录能否落文件（含 ``ENOTDIR`` 形态：父级被造成普通文件）。
+
+    只做**静态判定**：不建目录、不写探测文件（plan 必须零业务写入）。判定顺序：
+    目标存在 → 必须是目录且可写；目标不存在 → 最近的已存在祖先必须是目录且可写。
+    父级是普通文件时，``Path.exists()`` 对子路径返回 False，向上走会撞到那个文件，
+    ``is_dir()`` 为假 → 判定不可写（正是真机上的复现形态）。
+    """
+    raw = str(path_like or "").strip()
+    if not raw:
+        return False
+    candidate = Path(raw)
+    while not candidate.exists() and candidate.parent != candidate:
+        candidate = candidate.parent
+    try:
+        if not candidate.is_dir():
+            return False
+        return os.access(candidate, os.W_OK | os.X_OK)
+    except OSError:  # pragma: no cover - 权限/竞态兜底
+        return False
+
+
+def _target_conf_encrypted(settings: Any) -> bool:
+    """目标机 rclone.conf 是否处于加密态（conf 不存在视为未加密）。"""
+    conf_path = Path(str(resolve_conf_path(settings)))
+    try:
+        if not conf_path.is_file():
+            return False
+        return bool(conf_encrypted(str(conf_path)))
+    except OSError:  # pragma: no cover - 坏挂载兜底
+        return False
+
+
+def _fs_blocker_inputs(settings: Any) -> dict[str, bool]:
+    """阻碍项需要的文件面现状（阻塞 IO：调用方必须 ``asyncio.to_thread``）。"""
+    return {
+        "passfile_dir_writable": _dir_writable(settings.passfile_root),
+        "conf_encrypted": _target_conf_encrypted(settings),
+    }
+
+
+def _kdf_weaker(kdf: Any) -> bool:
+    """包口令的 KDF 参数是否低于当前版本生产值（老包用弱参数 → 提示重导）。"""
+    if not isinstance(kdf, dict):
+        return False
+    try:
+        values = (int(kdf.get("m_kib") or 0), int(kdf.get("t") or 0), int(kdf.get("p") or 0))
+    except (TypeError, ValueError):
+        return False
+    return any(
+        got < floor for got, floor in zip(values, (KDF_M_KIB, KDF_T, KDF_P), strict=True)
+    )
+
+
+def _collect_blockers(
+    probe: dict[str, Any], manifest: dict[str, Any], fs_state: dict[str, bool]
+) -> list[dict[str, str]]:
+    """PRD R-028-04 ④ 的阻碍项（每条都带可操作动作，不做「有问题」这种废话文案）。
+
+    六类：活跃作业 / 依赖不闭合（advisory 形态由闭包给出）/ 密码目录不可写 /
+    conf 加密态不一致 / 包版本（schema 过高）/ 包口令强度（KDF 低于当前版本）。
+    """
+    blockers: list[dict[str, str]] = []
+    if probe["active_jobs"]:
+        blockers.append(
+            {
+                "code": "ACTIVE_JOB",
+                "detail": "有 running/pending 作业",
+                "action": "等作业结束后重新预检（预检不会替你取消作业）",
+            }
+        )
+    if int(manifest.get("schema_version") or 0) > int(probe["schema_version"]):
+        blockers.append(
+            {
+                "code": "SCHEMA_NEWER",
+                "detail": "包的数据结构版本高于目标机",
+                "action": "先把目标机升级到与源机同版本（旧版本写不出新结构）",
+            }
+        )
+    if _kdf_weaker(manifest.get("kdf")):
+        blockers.append(
+            {
+                "code": "PACK_KDF_WEAK",
+                "detail": "包口令的加密强度参数低于当前版本默认值",
+                "action": "用当前版本重新导出该包后再恢复（只影响保护强度，不影响内容）",
+            }
+        )
+    if not fs_state.get("passfile_dir_writable", True):
+        blockers.append(
+            {
+                "code": "PASSFILE_DIR_NOT_WRITABLE",
+                "detail": "目标机密码文件目录不可写（不存在 / 父级不是目录 / 无写权限）",
+                "action": "修正 PASSFILE_ROOT 的挂载与权限后重新预检（否则写入阶段必失败）",
+            }
+        )
+    rclone = manifest.get("rclone") or {}
+    if bool(rclone.get("included")) and bool(rclone.get("conf_encrypted")) != bool(
+        fs_state.get("conf_encrypted")
+    ):
+        blockers.append(
+            {
+                "code": "CONF_ENCRYPTION_MISMATCH",
+                "detail": "包内 rclone 配置的加密态与目标机现有配置不一致",
+                "action": (
+                    "先在目标机把 rclone.conf 调成与源机相同的加密态"
+                    "（加密态需要 rclone.pass 与 conf 配套，否则远端不可用）"
+                ),
+            }
+        )
+    return blockers

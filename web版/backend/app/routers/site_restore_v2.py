@@ -235,6 +235,24 @@ def _safe_run_error(exc: BaseException) -> str:
     return str(getattr(exc, "message", None) or "恢复执行失败")[:300]
 
 
+def _import_audit_detail(applied: Any) -> dict[str, Any]:
+    """site.import 审计 detail（R-028-09 的字段上限口径）。
+
+    记：manifest 短码、单元数、单元**显示名**、每单元计数、确认档、恢复点名、结果。
+    不记：任何条目 ID / config key 名 / 凭据值 / 口令 / 包原文（S3）——所以这里用
+    ``unit_names``（meta 块的显示名）而不是 ``report.units[].unit_id``。
+    """
+    return {
+        "manifest_short": applied.manifest_short,
+        "units": len(applied.units),
+        "unit_names": list(applied.unit_names),
+        "unit_counts": [dict(row.get("counts") or {}) for row in applied.units],
+        "confirm_level": applied.confirm_level,
+        "restore_point_id": applied.restore_point_id,
+        "result": "success",
+    }
+
+
 async def _finalize_run(
     repo: RestoreRepo, run_id: str, *, status: str, error: str
 ) -> None:
@@ -288,12 +306,7 @@ async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteAppl
             if applied.status == "success":
                 await request.app.state.audit.record(
                     AUDIT_SITE_IMPORT, target="site",
-                    detail={
-                        "manifest_short": applied.manifest_short,
-                        "units": len(applied.units),
-                        "restore_point_id": applied.restore_point_id,
-                        "result": "success",
-                    },
+                    detail=_import_audit_detail(applied),
                     result="ok",
                 )
         except asyncio.CancelledError:

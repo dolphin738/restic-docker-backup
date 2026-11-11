@@ -54,6 +54,9 @@ from app.services.crypto import SENSITIVE_PREFIXES, is_sensitive, owner_of
 from app.services.pack_v3 import (
     CIPHER,
     KDF_ALGO,
+    KDF_M_KIB,
+    KDF_P,
+    KDF_T,
     canonical_json,
     manifest_sha256,
     owner_fingerprint,
@@ -65,14 +68,12 @@ from app.services.rclone_crypto import resolve_pass_path
 from app.utils.restore_units import (
     ADMIN_OWNER_ID,
     G4_REASON,
-    GAP_MIRROR_REPO_MISSING,
     GLOBAL_OWNER_ID,
     KIND_ADMIN,
     KIND_GLOBAL,
     KIND_REPO,
     REQ_G3,
     REQ_G5,
-    ClosureGap,
     Unit,
     UnitSet,
     build_units,
@@ -89,10 +90,7 @@ __all__ = [
     "stage_upload",
 ]
 
-# KDF 生产参数（§10.9.2 D3 / §10.9.3）：Argon2id m=64MiB / t=3 / p=1，salt 16B。
-_KDF_M_KIB = 65536
-_KDF_T = 3
-_KDF_P = 1
+# KDF 生产参数在 pack_v3（写侧单一真源）：KDF_M_KIB / KDF_T / KDF_P，此处不再复制一份。
 _PASSWORD_MIN_LENGTH = 10  # 与 pack_crypto.PASSWORD_MIN_LENGTH 同口径（保护全部凭据）
 _SALT_BYTES = 16
 _SHORT_LEN = 12
@@ -139,19 +137,42 @@ def _file_evidence(path: Path) -> tuple[str, str, int]:
 
 
 def _read_passfiles(settings: Any, repo_ids: Iterable[str]) -> tuple[dict[str, bytes], list[dict[str, Any]]]:
-    """读在用仓库口令文件：原始字节只进 envelope，载荷里只留 {repo_id, sha256, mtime_ns}。"""
+    """读在用仓库口令文件：原始字节只进 envelope，载荷里只留 {repo_id, sha256, mtime_ns}。
+
+    Raises:
+        SitePassfileIncompleteError: 口令文件**存在但读不出来**（权限 / IO 错误）。
+            这是 D5 的落点：``_missing_passfiles`` 的 ``is_file()`` 判不出「存在但不可
+            读」，裸 ``OSError`` 会冒成 500；与「缺失」同口径 422，文案必须能区分两者
+            （缺失 → 去补文件；不可读 → 去改权限 / 换挂载），并同样点名仓库。只查调用方
+            传入的仓库（导出侧 = 闭包内被选中的仓库）。
+    """
     passphrases: dict[str, bytes] = {}
     evidence: list[dict[str, Any]] = []
+    unreadable: list[str] = []
     for repo_id in repo_ids:
         path = settings.passfile_path(repo_id)
-        raw = path.read_bytes()
-        passphrases[repo_id] = raw
+        try:
+            raw = path.read_bytes()
+            stat = path.stat()
+        except OSError:
+            unreadable.append(str(repo_id))
+            continue
+        passphrases[str(repo_id)] = raw
         evidence.append(
             {
-                "repo_id": repo_id,
+                "repo_id": str(repo_id),
                 "sha256": hashlib.sha256(raw).hexdigest(),
-                "mtime_ns": path.stat().st_mtime_ns,
+                "mtime_ns": stat.st_mtime_ns,
             }
+        )
+    if unreadable:
+        listed = "、".join(unreadable[:10])
+        raise SitePassfileIncompleteError(
+            repo_ids=tuple(unreadable),
+            message=(
+                f"以下仓库的密码文件存在但无法读取（权限或 IO 错误），导出已中止"
+                f"（包会不完整）：{listed}"
+            ),
         )
     return passphrases, evidence
 
@@ -479,7 +500,7 @@ def build_v3_pack(
         "schema_version": state["schema_version"],
         "salt": base64.b64encode(salt).decode("ascii"),
         "kdf": {
-            "algo": KDF_ALGO, "m_kib": _KDF_M_KIB, "t": _KDF_T, "p": _KDF_P,
+            "algo": KDF_ALGO, "m_kib": KDF_M_KIB, "t": KDF_T, "p": KDF_P,
             "salt": base64.b64encode(kdf_salt).decode("ascii"),
         },
         "cipher": CIPHER,
@@ -656,36 +677,43 @@ def _close_selection(
     return frozenset(closed), reasons
 
 
-def _mirror_target_gaps(
+def _mirror_target_warnings(
     state: Mapping[str, Any], repo_owner_ids: frozenset[str]
-) -> tuple[ClosureGap, ...]:
-    """真结构性断链：所选仓库的任务引用**源机上不存在**的镜像仓（G3 无外键）。
+) -> list[str]:
+    """「任务引用了源机上不存在的镜像仓库」→ **非阻断**提示（D8 / 任务 #9 后半）。
 
-    这是唯一「自动闭包也补不上」的 G3 形态：依赖目标不在源机 → 既不能随包带走，
-    也不能凭空造出来。``backup_tasks.mirror_repo_ids`` 没有外键（运行期静默失效），
-    故必须在导出侧 fail-closed；只查闭包内的仓库（未勾选的仓库不拦导出）。
+    已与 owner 对齐口径：这是源机的历史脏数据（``mirror_repo_ids`` 无外键、运行期本来
+    就容忍），它不构成「导出后用不了」，所以**不再 422 拦整站导出**，改为写进
+    ``manifest.warnings`` 并在 plan 里作为非阻断提示展示。
+
+    文案只写**显示名**（仓库名 / 任务名），不写 repo_id / 任务 id（R-028-02、S3）。
     """
-    known = {str(row.get("id") or "") for row in state["repos"]}
-    details: list[str] = []
-    detail = "所选仓库里有备份任务引用了源机上不存在的镜像仓库，该依赖无法随包带走"
+    by_id = {str(row.get("id") or ""): row for row in state["repos"]}
+    known = set(by_id)
+    warnings: list[str] = []
+    seen: set[str] = set()
     for task in state["tasks"]:
         owner = str(task.get("repo_id") or "")
         if owner not in repo_owner_ids:
             continue
-        for target in mirror_repo_ids(task):
-            if target in known or target == owner:
-                continue
-            if detail not in details:
-                details.append(detail)
-    return tuple(
-        ClosureGap(
-            code=GAP_MIRROR_REPO_MISSING,
-            entry="selection",
-            detail=item,
-            hint="请先在源机解除该镜像关系（或重建被引用的仓库），再用完整包重新导出",
+        missing = [
+            target
+            for target in mirror_repo_ids(task)
+            if target not in known and target != owner
+        ]
+        if not missing:
+            continue
+        repo = by_id.get(owner) or {}
+        repo_name = str(repo.get("name") or "").strip() or "（未命名仓库）"
+        task_name = str(task.get("name") or "").strip() or "备份任务"
+        text = (
+            f"仓库「{repo_name}」的任务「{task_name}」引用了源机上不存在的镜像仓库，"
+            "该镜像依赖未随包导出（导出内容本身完整，恢复后请自行修正该任务的镜像设置）"
         )
-        for item in details
-    )
+        if text not in seen:
+            seen.add(text)
+            warnings.append(text)
+    return warnings
 
 
 def _filter_state_to_selection(
@@ -753,8 +781,10 @@ async def export_site_pack(
        ``repo:default`` → global / G4 rclone 远端需要 conf 随包），必需依赖
        **自动加入**导出集合，被加入的单元在 meta 块带 ``auto_included: true`` 与一句
        可展示的加入理由（只含显示名，不含 unit_id / repo_id 句柄）；
-    3. 只有三类 422：未知 / 歧义的选择标识、真正取不到数据的结构性断链（所选仓库的
-       任务引用源机上不存在的镜像仓）、显式空集合。**「用户没勾依赖」不是 422。**
+    3. 只有三类 422：未知 / 歧义的选择标识、真正取不到数据的结构性断链（任务属于源机上
+       不存在的仓库）、显式空集合。**「用户没勾依赖」不是 422**；**「任务引用了源机上
+       不存在的镜像仓库」也不再 422**（D8：源机历史脏数据 → ``manifest.warnings``
+       里明示，不拦整站导出）。
 
     fail-closed 只查**闭包内**仓库的口令文件（未勾选的仓库缺文件不该拦住导出）；
     只有闭包含 global 时才去采 rclone 文件面（否则 conf 口令不可读会拦住一个本来
@@ -774,7 +804,7 @@ async def export_site_pack(
         ValidationError: 口令过短 / 空选择 / 未知或歧义单元 / 包超限。
         SitePassfileIncompleteError: 闭包内的在用仓库缺口令文件，或闭包含 global 且
             conf 加密态下口令不可读。
-        SitePackInvalidError: 结构性断链（G1 任务属未知仓库 / G3 镜像仓在源机不存在）。
+        SitePackInvalidError: 结构性断链（G1：任务属于源机上不存在的仓库）。
     """
     # fail-closed ① 口令长度
     if len(password) < _PASSWORD_MIN_LENGTH:
@@ -819,12 +849,10 @@ async def export_site_pack(
         for uid in closed
         if unit_set.by_id[uid].kind == KIND_REPO
     )
-    gaps = _mirror_target_gaps(state, repo_owners)
-    if gaps:
-        raise SitePackInvalidError(
-            "所选单元存在结构性断链（引用的镜像仓库在源机不存在），导出已中止",
-            data={"reason": "structural_gap", "missing": [gap.as_dict() for gap in gaps]},
-        )
+    mirror_warnings = _mirror_target_warnings(state, repo_owners)
+    if mirror_warnings:
+        # D8：源机历史脏数据不拦导出，只进 manifest.warnings（非阻断提示）
+        state["warnings"].extend(mirror_warnings)
 
     # ④ 文件面：只读闭包内仓库的口令文件；闭包含 global 才采 conf
     await _attach_passfiles(state, app.state.settings, tuple(sorted(repo_owners)))

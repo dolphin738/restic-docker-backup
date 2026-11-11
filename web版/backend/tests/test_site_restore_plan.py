@@ -7,8 +7,9 @@
 4. L0/L1/L2 服务端复核 + **空凭据组不触发 L2**（R-028-05 回归护栏）；
 5. **DEK 到期真丢**（不是打过期标记）：assert_plan_fresh 过期 409 + stale:["expired"]，
    PlanEntry.drop_dek 后 has_dek False、口令与已解 meta 一并清空；
-6. 暂存失联 404 + data{reason,action:"reupload"}、闭包缺口 422 data.missing、
-   活跃作业 409、错口令 401（错误码仍 34，W8 才立新码）；
+6. 暂存失联 404 + data{reason,action:"reupload"}、旧包/未知单元 422 data.missing、
+   活跃作业 409、错口令 401（错误码仍 35）；依赖缺**自动闭包**（R-028-04 ⑤）；
+   阻碍项覆盖 R-028-04 ④ 六类；
 7. S3：PlanReport 响应 / 审计 detail 不含凭据值 / 条目 ID / config key 名 / 口令 / 包原文。
 """
 
@@ -504,28 +505,151 @@ async def test_plan_wrong_password_is_401(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_plan_closure_gap_is_422_with_missing(tmp_path):
-    """勾 default 而不勾 global（G5）→ 422 data.missing，不静默自动带入。"""
+async def test_plan_auto_closes_dependency_and_marks_auto_included(tmp_path):
+    """R-028-04 ⑤：只勾 repo:default 而不勾 global（G5）→ 自动闭包，不 422。
+
+    报告里自动加入的单元带 ``auto_included=true``，且登记进 plan 的写集就是闭包后的集合
+    （「勾了什么 = 动了什么」由报告如实交代，而不是靠报错让用户自己补勾）。
+    """
     app, _s, stage, pack, _db = await _export_and_stage(tmp_path)
     default_uid = next(
-        u["unit_id"] for u in pack["manifest"]["units"]
-        if u["kind"] == "repo"
+        u["unit_id"] for u in pack["manifest"]["units"] if u["kind"] == "repo"
     )
     table = site_restore_plan.PlanTable()
 
-    with pytest.raises(SitePackInvalidError) as excinfo:
-        await site_restore_plan.plan_site_restore(
-            app, stage.pack_id, PASSWORD, units=[default_uid], table=table
-        )
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, units=[default_uid], table=table
+    )
 
-    assert excinfo.value.status == 422
-    assert excinfo.value.data["missing"]
-    assert any(item["code"] == "GLOBAL_REQUIRED" for item in excinfo.value.data["missing"])
-    assert len(table) == 0  # 缺口时绝不登记 plan（DEK 不驻留）
+    rows = {row["kind"]: row for row in plan.selected}
+    assert set(rows) == {"repo", "global"}          # admin 未勾选 → 不触碰
+    assert rows["global"]["auto_included"] is True
+    assert rows["repo"]["auto_included"] is False
+    assert plan.recommended and plan.recommended[0] == rows["global"]["unit_id"]
+    entry = table.get(plan.plan_fingerprint)
+    assert entry is not None and len(entry.selected_unit_ids) == 2
+
+
+def _catalog_row(uid: str, *, requires: tuple[str, ...] = ()) -> dict[str, object]:
+    """测试用的最小单元目录行（只保留闭包判定用到的键）。"""
+    return {
+        "unit_id": uid,
+        "kind": "repo",
+        "owner_fingerprint": "f" * 12,
+        "name": f"显示名-{uid}",
+        "counts": {},
+        "requires": requires,
+        "remote": None,
+        "auto_included": False,
+    }
+
+
+def test_closure_unknown_selection_is_fatal():
+    """选择标识本身不成立（包里没有该单元）→ fatal（调用方 422），不静默忽略。"""
+    catalog = [_catalog_row("u1")]
+
+    _selected, _recommended, _edges, fatal, _advisory = (
+        site_restore_plan._closure_from_manifest(catalog, ["no-such-unit"])
+    )
+
+    assert fatal and fatal[0]["code"] == "UNIT_NOT_IN_PACK"
+
+
+def test_closure_advisory_when_dependency_missing_from_pack():
+    """依赖目标不在包内（老包缺单元）→ 非阻断提示（advisory），不是 422（与 D8 同精神）。"""
+    catalog = [_catalog_row("u1", requires=("u2",))]
+
+    selected, recommended, edges, fatal, advisory = (
+        site_restore_plan._closure_from_manifest(catalog, ["u1"])
+    )
+
+    assert selected == ("u1",)
+    assert recommended == ()
+    assert fatal == ()
+    assert edges and edges[0]["to"] == "u2"
+    assert advisory and advisory[0]["code"] == "CLOSURE_GAP_ADVISORY"
+    assert advisory[0]["action"]          # 必须给可操作动作
+
+
+# ---------------------------------------------------------------- 8 阻碍项（R-028-04 ④）
+
+
+def test_collect_blockers_covers_prd_categories():
+    """六类阻碍项逐条可产出，且每条都带**可操作动作**（不许只写「有问题」）。"""
+    probe = {"active_jobs": [{"id": "j1"}], "schema_version": 10}
+    manifest = {
+        "schema_version": 11,
+        "kdf": {"m_kib": 1024, "t": 1, "p": 1},   # 低于当前版本生产值
+        "rclone": {"included": True, "conf_encrypted": True},
+    }
+    fs_state = {"passfile_dir_writable": False, "conf_encrypted": False}
+
+    blockers = site_restore_plan._collect_blockers(probe, manifest, fs_state)
+
+    assert {item["code"] for item in blockers} == {
+        "ACTIVE_JOB",
+        "SCHEMA_NEWER",
+        "PACK_KDF_WEAK",
+        "PASSFILE_DIR_NOT_WRITABLE",
+        "CONF_ENCRYPTION_MISMATCH",
+    }
+    assert all(item.get("action") for item in blockers)
+
+
+def test_kdf_weaker_flags_old_packs():
+    """包口令强度判据：低于当前版本生产值才提示（正常包不刷噪音）。"""
+    assert site_restore_plan._kdf_weaker({"m_kib": 65536, "t": 3, "p": 1}) is False
+    assert site_restore_plan._kdf_weaker({"m_kib": 1024, "t": 3, "p": 1}) is True
+    assert site_restore_plan._kdf_weaker({"m_kib": 65536, "t": 1, "p": 1}) is True
+    assert site_restore_plan._kdf_weaker(None) is False
+
+
+@pytest.mark.asyncio
+async def test_plan_blocks_when_passfile_dir_not_writable(tmp_path):
+    """真机可复现场景（D6）：PASSFILE_ROOT 父级被造成普通文件 → plan 必须报阻碍。
+
+    旧实现 blockers 只有两类，这种「到 apply 才炸」的环境问题预检完全看不见。
+    """
+    import shutil
+
+    app, settings, stage, _pack, _db = await _export_and_stage(tmp_path)
+    root = Path(settings.passfile_root)
+    shutil.rmtree(root)
+    root.write_text("not a directory")          # ENOTDIR 形态
+
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, table=site_restore_plan.PlanTable()
+    )
+
+    codes = {item["code"] for item in plan.blockers}
+    assert "PASSFILE_DIR_NOT_WRITABLE" in codes
+    assert all(item.get("action") for item in plan.blockers)
+
+
+@pytest.mark.asyncio
+async def test_plan_blocks_on_conf_encryption_mismatch(tmp_path):
+    """真机可复现场景（D6）：包内 conf 明文、目标机 conf 加密 → 阻碍项 + 动作。"""
+    (tmp_path / "rclone.conf").write_bytes(b"[remote-x]\ntype = s3\n")
+    app, settings, stage, pack, _db = await _export_and_stage(tmp_path)
+    assert pack["manifest"]["rclone"]["included"] is True
+    assert pack["manifest"]["rclone"]["conf_encrypted"] is False
+    # 目标机现状：conf 被换成加密态（另一套 rclone.pass 语境）
+    Path(settings.rclone_config).write_bytes(
+        b"# Encrypted rclone configuration File\nRCLONE_ENCRYPT_V0:\nAAAA\n"
+    )
+
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, table=site_restore_plan.PlanTable()
+    )
+
+    codes = {item["code"] for item in plan.blockers}
+    assert "CONF_ENCRYPTION_MISMATCH" in codes
+    assert all(item.get("action") for item in plan.blockers)
 
 
 @pytest.mark.asyncio
 async def test_plan_active_jobs_conflict_is_409(tmp_path):
+    """有 running/pending 作业 → 409 JOB_CONFLICT（比阻碍项更硬：直接拒预检）。"""
     app, _s, stage, _pack, _db = await _export_and_stage(tmp_path)
     app.state.db.active_jobs = [
         {"id": "j1", "type": "backup", "status": "running", "created_at": "2026-01-01T00:00:00Z"}

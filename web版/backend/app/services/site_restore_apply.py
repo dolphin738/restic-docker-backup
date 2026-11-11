@@ -56,10 +56,13 @@ from app.constants import (
 )
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import (
+    CredentialDecryptError,
+    CredentialKeyUnavailableError,
     InternalError,
     JobConflictError,
     NotFoundError,
     SitePackInvalidError,
+    SitePassfileIncompleteError,
     SitePlanStaleError,
 )
 from app.services import restore_fs, site_restore_plan
@@ -113,6 +116,10 @@ class ApplyReport:
     write_counts: dict[str, int] = field(default_factory=dict)
     untouched_ok: bool = True
     error: str | None = None
+    # R-028-09 审计 detail 的原料（只含显示名 / 计数 / 确认档，不含任何 id 与凭据）：
+    # 在 plan 条目 drop 之前采集好，路由层的 site.import 审计直接取用。
+    unit_names: list[str] = field(default_factory=list)
+    confirm_level: str = ""
 
     def as_response(self) -> dict[str, Any]:
         return {
@@ -181,13 +188,25 @@ def _normalize_outcome(outcome: Any) -> tuple[bool, str]:
     return False, probe_failure_reason(FAILURE_KIND_UNKNOWN)
 
 
-def normalize_rows_digest(rows: list[dict[str, Any]] | None, *, sort_key: str) -> str:
-    """规范化 sha256（行按主键排序、键排序、忽略运行期列），与 W3 同口径。"""
+def normalize_rows_digest(
+    rows: list[dict[str, Any]] | None, *, sort_key: str | tuple[str, ...]
+) -> str:
+    """规范化 sha256（行按给定主键排序、键排序、忽略运行期列），与 W3 同口径。
+
+    Args:
+        rows: 待摘要的行（可为 None）。
+        sort_key: 排序键；复合唯一键（如 forms 的 ``("remote", "field")``）必须全给，
+            只按首列排序会让同 remote 的多行顺序不定，产生假「不相等」。
+    """
     import hashlib
 
+    keys = (sort_key,) if isinstance(sort_key, str) else tuple(sort_key)
     normalized = [
         {key: value for key, value in sorted((row or {}).items()) if key not in _VOLATILE}
-        for row in sorted(rows or [], key=lambda row: str(row.get(sort_key, "")))
+        for row in sorted(
+            rows or [],
+            key=lambda row: tuple(str((row or {}).get(key, "")) for key in keys),
+        )
     ]
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -372,6 +391,71 @@ def snapshot_restore_files(settings: Any, repo_ids: tuple[str, ...]) -> dict[str
 
 def _load_block(blocks: dict[str, bytes]) -> dict[str, Any]:
     """把单元 data 块解成 dict（坏块按空处理，由 verify 兜住）。"""
+
+
+def _unit_counts_from_meta(entry: PlanEntry, unit_id: str) -> dict[str, int]:
+    """从单元 meta 块读条目计数（R-028-09「每单元计数」的原料；坏块按空处理）。"""
+    raw = (entry.unit_blocks.get(unit_id) or {}).get("meta", b"") or b""
+    try:
+        meta = json.loads(raw.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    counts = meta.get("counts") if isinstance(meta, dict) else None
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        str(key): int(value)
+        for key, value in counts.items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+
+
+def _encode_config_rows_for_storage(
+    app_state: Any, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """整批把 config 行转成**存储形态**（阻塞 IO：调用方必须 ``asyncio.to_thread``）。
+
+    D8：这是 W11 删旧面时丢掉的 ``_encode_config_rows``——唯一入口是
+    ``ConfigRepo.encode_for_storage``（与 ``decode_for_compare`` 同一套编解码真源），
+    绝不在这里另写 ``enc:`` 拼装或加密判定。非敏感键 ``encode_for_storage`` 原样返回
+    （不搞一刀切全表加密）。
+
+    Raises:
+        SitePassfileIncompleteError: 口令文件不可用导致无法加密——在任何写之前
+            fail-closed（沿用既有错误码，不新增），文案给可操作原因。
+        InternalError: 装配缺失（没有 ConfigRepo / 没有 encode 入口）——宁可拒绝
+            也不把明文凭据静默写进库。
+    """
+    config_repo = getattr(app_state, "config_repo", None)
+    encode = getattr(config_repo, "encode_for_storage", None)
+    if not callable(encode):
+        raise InternalError(
+            "服务端装配缺少凭据加密组件（ConfigRepo.encode_for_storage），"
+            "拒绝把包内凭据以明文写库",
+            data={"reason": "config_encoder_missing"},
+        )
+    encoded: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        key = str(item.get("key") or "")
+        if not key:
+            encoded.append(item)
+            continue
+        try:
+            item["value"] = encode(key, item.get("value"))
+        except (CredentialDecryptError, CredentialKeyUnavailableError) as exc:
+            raise SitePassfileIncompleteError(
+                message=(
+                    "该凭据所属仓库的密码文件不可用，无法把包内凭据加密落库；"
+                    "恢复已中止（未写入任何数据）"
+                )
+            ) from exc
+        encoded.append(item)
+    return encoded
+
+
+def _load_block(blocks: dict[str, bytes]) -> dict[str, Any]:
+    """把单元 data 块解成 dict（坏块按空处理，由 verify 兜住）。"""
     raw = blocks.get("data", b"")
     if not raw:
         return {}
@@ -542,6 +626,17 @@ async def apply_site_restore(
     data_blocks = entry.opened.decrypt_blocks(selected_ids, roles=("data",))
     write_set = _rebuild_write_set(entry, data_blocks)
     state = _merge_data_blocks(data_blocks)
+    # D8（W11 删旧面时丢掉的步骤）：包内 config 是**明文**，而 ``replace_unit`` 收到什么
+    # 就写什么——不做这一步，``cred.<repo_id>.*`` 等敏感值会以明文落盘，直到下次启动
+    # 迁移才补加密。写库前必须在**事务外**整批转成存储形态（encode 要读仓库口令文件 =
+    # 阻塞 IO，C4：绝不放进 BEGIN IMMEDIATE）；入口只允许 ``ConfigRepo.encode_for_storage``
+    # （与收敛比对的 ``decode_for_compare`` 是同一套编解码真源，不许出现第二份判定）。
+    # 编码失败（口令文件不可用）在任何写之前 fail-closed。
+    plain_config = [dict(row) for row in state["config"]]
+    state["config"] = await asyncio.to_thread(
+        _encode_config_rows_for_storage, app.state, plain_config
+    )
+
 
     # 恢复点：抄集 = 写集（同一份 write_set 驱动旧行抄录与后续按域重写）
     old_rows = await repo.snapshot_write_set(write_set)
@@ -562,6 +657,10 @@ async def apply_site_restore(
     report = ApplyReport(
         run_id=run_id, status="running", manifest_short=manifest_short, restore_point_id=None
     )
+    # R-028-09：审计要单元**显示名**与确认档——必须在 plan 条目 drop 之前采集
+    unit_names = _unit_display_names(entry, selected_ids)
+    report.unit_names = unit_names
+    report.confirm_level = str(entry.confirm_level or "")
 
     point_id: str | None = None
     try:
@@ -572,17 +671,23 @@ async def apply_site_restore(
             restore_fs.create_restore_point,
             settings,
             kind="restore",
-            unit_names=_unit_display_names(entry, selected_ids),
+            unit_names=unit_names,
             plan_fingerprint=plan_fingerprint,
             manifest_short=manifest_short,
             write_set=json.loads(write_set.as_json()),
             tables=old_rows,
             target={"repos": state["repos"], "backup_tasks": state["backup_tasks"],
-                    "config": state["config"],
+                    "config": plain_config,
                     "admin_account": [state["admin_account"]] if state["admin_account"] else []},
             files=files,
         )
         report.restore_point_id = point_id
+        # D4：建完恢复点**立刻**把连线写进 run 行（不是等到终态）。崩在下一步时，
+        # 启动期收敛要靠这条连线把结论落回这条 run；否则它只剩「未留下恢复点」的
+        # 兜底文案，而事实是恢复点存在且已判定。
+        await repo.update_run_report(
+            run_id, report.as_run_report(), restore_point_id=point_id
+        )
 
         # 单事务按域替换（写集白名单断言在 replace_unit 内每次写前执行）
         async with app.state.db.transaction() as tx:
@@ -610,10 +715,20 @@ async def apply_site_restore(
         admin_hash = await repo.admin_password_hash() if write_set.admin else None
         for unit_id in selected_ids:
             unit_data = _load_block(data_blocks.get(unit_id, {}))
-            ok, reason = await _verify_unit(
+            status, reason = await _verify_unit(
                 unit_id, unit_data, restic_probe, admin_hash=admin_hash
             )
-            report.units.append({"unit_id": unit_id, "ok": ok, "reason": reason})
+            report.units.append(
+                {
+                    "unit_id": unit_id,
+                    "status": status,
+                    # 一版兼容字段：语义改为 status == "ok"（skipped 不再被写成成功）
+                    "ok": status == _VERIFY_OK,
+                    "reason": reason,
+                    # R-028-09：每单元计数（来自 meta 块，导出时写好的用户可见口径）
+                    "counts": _unit_counts_from_meta(entry, unit_id),
+                }
+            )
 
         # 成功 → 纯标记修复 committed + 淘汰第 4 代
         await asyncio.to_thread(
@@ -632,7 +747,7 @@ async def apply_site_restore(
         # 数据已按单元写入、恢复点已 committed（可整体回滚），所以「run failed 但恢复点
         # 可回滚」是自洽的：失败的是「这台机器能不能用起来」，不是「写了半截」。
         # 文案只写分类结果与计数，绝不带哈希 / 凭据 / 口令（S3）。
-        failed_units = [unit for unit in report.units if not unit["ok"]]
+        failed_units = [unit for unit in report.units if unit["status"] == _VERIFY_FAILED]
         if failed_units:
             report.status = "failed"
             report.error = _verify_failed_error(failed_units, len(report.units))
@@ -704,47 +819,68 @@ def _verify_failed_error(failed: list[dict[str, Any]], total: int) -> str:
     return f"{text}。数据已写入且恢复点可用，可整体回滚到恢复前。"[:300]
 
 
+# 逐单元自检三态（R-028-07）：成功 / 跳过 / 失败——跳过必须能与成功区分
+_VERIFY_OK = "ok"
+_VERIFY_SKIPPED = "skipped"
+_VERIFY_FAILED = "failed"
+
+
 async def _verify_unit(
     unit_id: str,
     unit_data: dict[str, Any],
     restic_probe: Any,
     *,
     admin_hash: str | None = None,
-) -> tuple[bool, str]:
-    """逐单元自检：repo 单元含「能连上仓库」；admin 只比 password_hash 字符串。
+) -> tuple[str, str]:
+    """逐单元自检：返回 ``(status, reason)``，status ∈ {ok, skipped, failed}（R-028-07）。
+
+    **第三态是必须的**（D7）：global 单元既无仓库行也无管理员行，没有可比对象——把它
+    记成 ``ok:true`` 等于「把跳过写成成功」，报告读者会以为它被验证过。
+
+    - ``ok``：确实比过且都对（仓库能连上 / admin 哈希一致）；
+    - ``skipped``：没有可比对象，或调用方没提供探测能力（如实说明原因，不算失败）；
+    - ``failed``：比了且不对（口令 / 凭据 / 仓库不存在 / 超时 / 管理员哈希不一致）。
 
     unit_id 是不透明句柄（与真实 repo_id 无字面关系），故按**该单元自己的 data 块**
     里的 repos 行（id + url）做探测，不用 unit_id 去猜 repo_id。
 
     Args:
         restic_probe: ``(repo_id, repo_url) -> ProbeOutcome | bool``；None 表示调用方
-            没有提供探测能力（测试专用），此时不做连通性判定。
+            没有提供探测能力（此时仓库单元落 skipped，不谎报成功）。
         admin_hash: 恢复后从 DB 读回的管理员口令哈希；包内行与它不等即判失败
             （恢复出「登录不了的管理员」比失败更糟）。永不比对明文。
     """
-    if restic_probe is not None:
-        for row in unit_data.get("repos") or ():
-            if not isinstance(row, dict):
-                continue
-            rid = str(row.get("id") or "")
-            if not rid:
-                continue
-            url = str(row.get("url") or "")
-            if asyncio.iscoroutinefunction(restic_probe):
-                outcome = await restic_probe(rid, url)
-            else:
-                outcome = restic_probe(rid, url)
-            ok, reason = _normalize_outcome(outcome)
-            if not ok:
-                return False, reason
+    checked = 0
+    skipped_reason = ""
+    repos = [row for row in (unit_data.get("repos") or ()) if isinstance(row, dict)]
+    for row in repos:
+        rid = str(row.get("id") or "")
+        if not rid:
+            continue
+        if restic_probe is None:
+            skipped_reason = "调用方未提供仓库连通性探测，本单元未做连通性自检"
+            continue
+        url = str(row.get("url") or "")
+        if asyncio.iscoroutinefunction(restic_probe):
+            outcome = await restic_probe(rid, url)
+        else:
+            outcome = restic_probe(rid, url)
+        ok, reason = _normalize_outcome(outcome)
+        if not ok:
+            return _VERIFY_FAILED, reason
+        checked += 1
 
     admin_row = unit_data.get("admin_account")
     if isinstance(admin_row, dict) and admin_row.get("password_hash"):
         if admin_hash is None:
-            return False, "管理员账号未落库（恢复后无法登录）"
+            return _VERIFY_FAILED, "管理员账号未落库（恢复后无法登录）"
         if str(admin_row["password_hash"]) != str(admin_hash):
-            return False, "管理员口令哈希与包内不一致"
-    return True, "ok"
+            return _VERIFY_FAILED, "管理员口令哈希与包内不一致"
+        checked += 1
+
+    if checked == 0:
+        return _VERIFY_SKIPPED, skipped_reason or "该单元没有可自检的对象（例如全局配置单元）"
+    return _VERIFY_OK, "ok"
 
 
 async def _hot_reload(app: Any, write_set: WriteSet) -> None:
@@ -777,16 +913,45 @@ async def _hot_reload(app: Any, write_set: WriteSet) -> None:
 # ---------------------------------------------------------------- 崩溃收敛（启动期）
 
 
+class SnapshotUndecodable(Exception):
+    """快照 / 现场里有解不开的 config 值（密钥源失效、缺解密组件）。
+
+    收敛**必须**把它当「判不了」而不是「不等」：判不了就落 manual 并说明原因，
+    既不自动写回、也不谎称已收敛。
+    """
+
+
+# 各表的比对排序键（复合键要全给，否则同前缀多行的顺序不定 → 假「不相等」）
+_SNAPSHOT_SORT_KEYS: dict[str, tuple[str, ...]] = {
+    "repos": ("id",),
+    "backup_tasks": ("id",),
+    "config": ("key",),
+    "admin_account": ("password_hash",),
+    "rclone_credential_forms": ("remote", "field"),
+    "jobs": ("id",),
+}
+
+# 只比这些列的表（admin 只比 hash：明文禁令不变，旁证列不参与判定）
+_COMPARE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "admin_account": ("password_hash",),
+}
+
+
 def converge_on_startup(
-    settings: Any, db_state: dict[str, list[dict[str, Any]]] | None = None
+    settings: Any,
+    db_state: dict[str, list[dict[str, Any]]] | None = None,
+    *,
+    decode: Any = None,
 ) -> list[ConvergenceResult]:
-    """启动期扫 phase!=committed 的恢复点，按 db.json 两份快照确定性判定（§10.9.7）。
+    """启动期扫未收敛的恢复点，按 db.json 两份快照确定性判定（§10.9.7）。
 
     Args:
         settings: 运行期配置。
         db_state: 当前 DB 写集行（测试注入；生产走 :func:`converge_on_startup_async`，
             由它按**每个恢复点自己的 write_set** 从 RestoreRepo 读）。
             为 None 时只做「现场判定」——返回需人工处置，不自动执行任何写。
+        decode: config 值解码入口 ``(key, value) -> plaintext``（生产注入
+            ``ConfigRepo.decode_for_compare``）；缺省按明文直读、遇密文报「解不开」。
 
     Returns:
         每个未收敛恢复点一条结果；三种结果都写 detail（不允许静默）。
@@ -796,9 +961,11 @@ def converge_on_startup(
         pid = str(summary["point_id"])
         point = restore_fs.read_restore_point(settings, pid)
         if point is None:
-            results.append(ConvergenceResult(pid, CONV_MANUAL, "恢复点内容损坏，需人工处置"))
+            results.append(
+                ConvergenceResult(pid, CONV_MANUAL, "恢复点内容损坏，需人工处置")
+            )
             continue
-        results.append(_decide_convergence(settings, pid, point, db_state))
+        results.append(_decide_convergence(settings, pid, point, db_state, decode=decode))
     return results
 
 
@@ -807,41 +974,79 @@ def _decide_convergence(
     point_id: str,
     point: dict[str, Any],
     db_state: dict[str, list[dict[str, Any]]] | None,
+    *,
+    decode: Any = None,
 ) -> ConvergenceResult:
-    """单条恢复点的三态判定 + 落盘动作（纯决策，读 DB 的事由调用方负责）。"""
+    """单条恢复点的三态判定 + 落盘动作（纯决策，读 DB 的事由调用方负责）。
+
+    三种结论都会把 ``phase`` 写死成对应常量（D3）：``committed`` / ``interrupted`` /
+    ``manual``。**manual 以前只 return 不落盘**，导致恢复点永远停在 ``pending``：
+    UI 只能说「不可回滚」而说不出「需人工处置」，而且每次启动都重复判定。
+    """
     snapshot = point["db"]
     target = snapshot.get("target") or {}
     old = snapshot.get("tables") or {}
     if db_state is None:
-        return ConvergenceResult(
-            point_id, CONV_MANUAL, "无法读取 DB 现场，需人工处置", point
+        return _mark_manual(
+            settings, point_id, point, "无法读取 DB 现场（数据库当前不可用），需人工处置"
         )
 
-    if _db_matches(db_state, target):
-        restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_COMMITTED)
-        return ConvergenceResult(
-            point_id, CONV_COMMITTED, "已提交、只是没改成 committed；补写标记，不动数据", point
-        )
-    if _db_matches(db_state, old):
-        # 未提交：自动从恢复点还原文件字节（DB 原样）
-        _restore_point_files(settings, point)
-        restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_INTERRUPTED)
-        return ConvergenceResult(
-            point_id, CONV_RESTORED, "未提交，已自动收敛到操作前（DB 原样）", point
-        )
-    return ConvergenceResult(
-        point_id, CONV_MANUAL,
-        "DB 现场与两份快照都不等，需人工处置（不自动执行任何写）", point,
+    try:
+        if _db_matches(db_state, target, decode=decode):
+            restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_COMMITTED)
+            return ConvergenceResult(
+                point_id, CONV_COMMITTED,
+                "已提交、只是没改成 committed；补写标记，不动数据", point,
+            )
+        if _db_matches(db_state, old, decode=decode):
+            # 未提交：自动从恢复点还原文件字节（DB 原样）
+            _restore_point_files(settings, point)
+            restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_INTERRUPTED)
+            return ConvergenceResult(
+                point_id, CONV_RESTORED,
+                "未提交，已自动收敛到操作前（DB 原样、文件字节已还原）", point,
+            )
+    except SnapshotUndecodable as exc:
+        return _mark_manual(settings, point_id, point, f"{exc}，无法判定现场，需人工处置")
+
+    return _mark_manual(
+        settings, point_id, point,
+        "DB 现场与两份快照都不等，需人工处置（不自动执行任何写）",
     )
 
 
-# 收敛后 run 行的终态映射（P0-6：对应 run 不得残留 pending/running）
+def _mark_manual(
+    settings: Any, point_id: str, point: dict[str, Any], detail: str
+) -> ConvergenceResult:
+    """把恢复点写成人工处置态（幂等：同 phase 重写是幂等的，且不再被启动期重扫）。"""
+    restore_fs.mark_restore_point(
+        settings, point_id, phase=restore_fs.PHASE_MANUAL, status="manual"
+    )
+    return ConvergenceResult(point_id, CONV_MANUAL, detail, point)
+
+
+# 收敛结论 → run 终态 / run.error 文案（D4②：文案必须与事实一致，不能含糊）
 _CONV_RUN_STATUS: dict[str, str] = {
     CONV_COMMITTED: "success",
     CONV_RESTORED: "interrupted",
     CONV_MANUAL: "failed",
 }
-_ORPHAN_RUN_ERROR = "启动期收敛：上次进程已退出，作业未留下恢复点（未执行任何写）"
+_CONV_RUN_ERROR: dict[str, str] = {
+    CONV_RESTORED: "启动期收敛：未提交，已自动收敛到操作前（DB 原样、文件字节已还原）",
+    CONV_MANUAL: "启动期收敛：DB 现场与恢复点快照不等，需人工处置",
+}
+_ORPHAN_RUN_ERROR = "启动期收敛：上次进程已退出，该作业没有留下恢复点（未执行任何写）"
+
+
+def _config_decoder(app: Any) -> Any:
+    """取 config 值的解码入口（生产 = ``ConfigRepo.decode_for_compare``）。
+
+    收敛要按语义比 config（D2），而唯一允许的编解码入口是 ConfigRepo；拿不到组件时
+    退回「密文即解不开」的保守解码——绝不退回「比字节」。
+    """
+    repo = getattr(getattr(app, "state", None), "config_repo", None)
+    decoder = getattr(repo, "decode_for_compare", None)
+    return decoder if callable(decoder) else _plaintext_decode
 
 
 def _write_set_of(point: dict[str, Any]) -> WriteSet:
@@ -856,21 +1061,40 @@ def _write_set_of(point: dict[str, Any]) -> WriteSet:
 
 
 async def _settle_run(
-    repo: RestoreRepo, point_id: str, verdict: str, detail: str
+    repo: RestoreRepo,
+    point_id: str,
+    verdict: str,
+    detail: str,
+    plan_fingerprint: str = "",
 ) -> None:
-    """把该恢复点对应的 run 落终态（写失败不阻断启动：只记日志，不静默吞掉结论）。"""
+    """把该恢复点对应的 run 落终态（写失败不阻断启动：只记日志，不静默吞掉结论）。
+
+    D4②：``committed`` → success；自动收敛 → interrupted 且文案写明「已自动收敛到操作前」；
+    manual → failed 且文案写明「需人工处置」。三类都带上判定 detail，运维不必猜。
+
+    关联两级（D4）：主关联是 ``restore_point_id``；崩溃若发生在「建点之后、连线回写
+    之前」，run 行还没绑上 point——此时按 ``plan_fingerprint`` 二级关联接管（run 行与
+    恢复点 ``state.json`` 都有该列），并顺带补上连线。两级都落空才是孤儿（由
+    ``interrupt_stale_runs`` 兜底，其「未留下恢复点」文案只对真无恢复点的 run 成立）。
+    """
     status = _CONV_RUN_STATUS.get(verdict, "failed")
+    error = None if status == "success" else f"{_CONV_RUN_ERROR.get(verdict, '')}（{detail}）"
     report = json.dumps(
         {"run_id": None, "status": status, "converged": verdict, "detail": detail},
         ensure_ascii=False,
     )
     with contextlib.suppress(Exception):
-        await repo.finish_run_for_point(
-            point_id,
-            status=status,
-            report_json=report,
-            error=None if status == "success" else detail,
+        settled = await repo.finish_run_for_point(
+            point_id, status=status, report_json=report, error=error
         )
+        if not settled and plan_fingerprint:
+            await repo.finish_runs_for_fingerprint(
+                plan_fingerprint,
+                status=status,
+                report_json=report,
+                error=error,
+                restore_point_id=point_id,
+            )
 
 
 async def converge_on_startup_async(app: Any) -> list[ConvergenceResult]:
@@ -883,15 +1107,19 @@ async def converge_on_startup_async(app: Any) -> list[ConvergenceResult]:
 
     另外兜底：崩溃发生在「建 run 之后、建恢复点之前」时，那条 run 没有任何恢复点可
     对应，启动期一律置 interrupted，否则它会永久占住互斥位（P0-2 的同源后果）。
+    **兜底 SQL 只动 ``restore_point_id`` 为空的 run**（D4）：有连线的 run 由
+    :func:`_settle_run` 按恢复点的判决落终态，不能再被「未留下恢复点」的文案覆盖——
+    否则「恢复点确实存在且已判定」会被写成「未执行任何写」，运维照着这句话处置会搞错。
 
     Args:
-        app: FastAPI 实例（app.state.settings / db）。
+        app: FastAPI 实例（app.state.settings / db / config_repo）。
 
     Returns:
         每个未收敛恢复点一条结果（三种判决都带 detail）。
     """
     settings = app.state.settings
     repo = RestoreRepo(app.state.db)
+    decode = _config_decoder(app)
     results: list[ConvergenceResult] = []
     for summary in restore_fs.pending_restore_points(settings):
         pid = str(summary["point_id"])
@@ -910,8 +1138,9 @@ async def converge_on_startup_async(app: Any) -> list[ConvergenceResult]:
                 "恢复点 %s 读不到 DB 写集现状（%s），转人工处置", pid, type(exc).__name__
             )
             db_state = None
-        result = _decide_convergence(settings, pid, point, db_state)
-        await _settle_run(repo, pid, result.verdict, result.detail)
+        result = _decide_convergence(settings, pid, point, db_state, decode=decode)
+        plan_fp = str((point.get("state") or {}).get("plan_fingerprint") or "")
+        await _settle_run(repo, pid, result.verdict, result.detail, plan_fp)
         results.append(result)
     with contextlib.suppress(Exception):
         await repo.interrupt_stale_runs(
@@ -923,22 +1152,81 @@ async def converge_on_startup_async(app: Any) -> list[ConvergenceResult]:
     return results
 
 
-def _db_matches(current: dict[str, list[dict[str, Any]]], snapshot: dict[str, Any]) -> bool:
-    """按规范化 sha256 比对写集行（忽略运行期列、按主键排序）。"""
+def _db_matches(
+    current: dict[str, list[dict[str, Any]]],
+    snapshot: dict[str, Any],
+    *,
+    decode: Any = None,
+) -> bool:
+    """比对写集行与快照（**语义**比对，D2）。
+
+    三方形态不同，字节比对注定失效：
+    ``db.json.tables`` 是**旧密文**、``target`` 是包内**明文**、DB 现场是回写时换了
+    nonce 的**新密文**。所以 config 表两侧都先经 ``ConfigRepo.decode_for_compare``
+    归一到明文（与写入侧同一个编解码入口，不另写一份判定），再按 key 摘要比。
+
+    Raises:
+        SnapshotUndecodable: 有 config 值解不开（密钥源失效 / 缺解密组件）。调用方必须
+            落 manual 并说明原因——绝不把「解不开」当成「不等」或「相等」静默处理。
+    """
+    decode = decode or _plaintext_decode
     for table, rows in (snapshot or {}).items():
-        if table == "admin_account":
-            key = "password_hash"
-        elif table == "config":
-            key = "key"
-        elif table == "rclone_credential_forms":
-            key = "remote"
-        else:
-            key = "id"
-        expected = normalize_rows_digest(list(rows or []), sort_key=key)
-        actual = normalize_rows_digest(current.get(table), sort_key=key)
+        sort_key = _SNAPSHOT_SORT_KEYS.get(table, ("id",))
+        expected_rows = list(rows or ())
+        actual_rows = list(current.get(table) or ())
+        if table == "config":
+            expected_rows = _config_rows_in_plaintext(expected_rows, decode)
+            actual_rows = _config_rows_in_plaintext(actual_rows, decode)
+        columns = _COMPARE_COLUMNS.get(table)
+        if columns is not None:  # admin 只比 password_hash（明文永不入比对）
+            expected_rows = [_project(row, columns) for row in expected_rows]
+            actual_rows = [_project(row, columns) for row in actual_rows]
+        expected = normalize_rows_digest(expected_rows, sort_key=sort_key)
+        actual = normalize_rows_digest(actual_rows, sort_key=sort_key)
         if expected != actual:
             return False
     return True
+
+
+def _project(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]:
+    """只保留参与比对的列（admin 只比 hash，不掺 must_change 等旁证）。"""
+    return {key: value for key, value in (row or {}).items() if key in columns}
+
+
+def _config_rows_in_plaintext(rows: list[dict[str, Any]], decode: Any) -> list[dict[str, Any]]:
+    """把 config 行统一成明文形态；解不开就抛 SnapshotUndecodable（不静默）。
+
+    ``decode`` 是 ``ConfigRepo.decode_for_compare``：密钥源失效时它会抛
+    ``CredentialDecryptError`` / ``CredentialKeyUnavailableError``——这里统一翻成
+    「判不了」，让上层落 manual 并给原因，**绝不**降级成「不相等」。
+    """
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row or {})
+        if "value" in item:
+            try:
+                item["value"] = decode(str(item.get("key") or ""), item.get("value"))
+            except SnapshotUndecodable:
+                raise
+            except Exception as exc:  # 解密失败 / 密钥源失效（S3：不带键名与密文）
+                raise SnapshotUndecodable(
+                    "有配置值无法解密（密钥源口令文件可能已被更换），无法按语义判定现场"
+                ) from exc
+        out.append(item)
+    return out
+
+
+def _plaintext_decode(key: str, value: str | None) -> str | None:
+    """缺解密组件时的默认解码：密文一律报「解不开」，绝不假装相等。"""
+    from app.services.crypto import CredentialCrypto
+
+    if value is None:
+        return None
+    if CredentialCrypto.is_encrypted(value):
+        raise SnapshotUndecodable(
+            "配置值仍是密文，但当前进程没有可用的解密组件（无法判断是否已恢复）"
+        )
+    return value
 
 
 def _restore_point_files(settings: Any, point: dict[str, Any]) -> None:

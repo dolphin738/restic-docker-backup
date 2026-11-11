@@ -8,7 +8,9 @@
   每个文件一个事务、幂等可重复执行；
 - 多语句原子性只经 :meth:`Database.transaction`（候选 1）：单写连接是全局排他的，
   事务内**不得** await 任何 IO/子进程；事务中调用 :meth:`Database.write` 会抛
-  ``RuntimeError``（那会把事务静默腰斩），须改用 :meth:`Tx.execute` 或给仓储方法传 ``tx``。
+  ``WriteBusyError``（``RuntimeError`` 子类，那会把事务静默腰斩），须改用
+  :meth:`Tx.execute` 或给仓储方法传 ``tx``；「尽力而为」的写（会话滑动续期）可以
+  捕获它跳过本次写，业务写不许吞。
 """
 
 from __future__ import annotations
@@ -30,6 +32,17 @@ logger = logging.getLogger(__name__)
 _MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 _DB_INSTANCE: Database | None = None
+
+
+class WriteBusyError(RuntimeError):
+    """事务窗口内禁止 ``write()``（**受控**的“写不进去”，可以被调用方跳过）。
+
+    与裸 ``RuntimeError`` 分开的理由（D1）：**尽力而为**的写（会话滑动续期、过期会话
+    行清理）撞上事务窗口时应当“跳过本次写、请求照常放行”，而不是把一次带鉴权的读请求
+    变成 500。守卫本身一个字都不放松：该抛还是抛，只是抛得可识别。
+
+    注意：业务写（建会话、审计、业务数据）**不得**吞掉本异常——那等于静默丢写。
+    """
 
 
 class Database:
@@ -55,6 +68,9 @@ class Database:
         self._busy_timeout_ms = busy_timeout_ms
         self._conn: aiosqlite.Connection | None = None
         self._in_transaction = False
+        # 事务归属任务：区分「同任务嵌套」（必须拒绝）与「跨任务并发」（按锁串行）。
+        # asyncio.Lock 不可重入且无 owner，单靠标志会把并发事务误判成嵌套（D9 回归发现）。
+        self._tx_owner: asyncio.Task | None = None
         # 事务入口互斥：单写连接上并发 BEGIN 会直接 OperationalError
         # （实测：两条并发事务的第二条报 "cannot start a transaction within a transaction"）。
         # 与 A5 同精神——写本来就串行，事务更不允许重叠。
@@ -162,23 +178,34 @@ class Database:
         """多语句原子写（候选 1 批次 0）：``BEGIN IMMEDIATE`` … ``COMMIT`` / ``ROLLBACK``。
 
         单写连接是**全局排他**的，故事务必须短：事务内禁止 await 任何 IO/子进程，
-        只允许连续发 SQL。事务期间 :meth:`write` 抛 ``RuntimeError``（防静默腰斩），
+        只允许连续发 SQL。事务期间 :meth:`write` 抛 ``WriteBusyError``（防静默腰斩），
         仓储方法须走 :meth:`Tx.execute` 或接收 ``tx`` 参数。
+
+        D9：``_in_transaction`` 在 ``BEGIN IMMEDIATE`` **之前**置位。旧实现先
+        ``await conn.execute("BEGIN IMMEDIATE")`` 再置标志，这个 await 窗口里并发的
+        ``write()`` 能通过标志检查——轻则 BEGIN 撞 "cannot start a transaction within
+        a transaction"（apply 被打死），重则 write 的 ``commit()`` 把事务提前提交
+        （静默腰斩）。置位提前 + write 持锁重查（见下）把「检查-执行」整体原子化。
 
         Yields:
             :class:`Tx`：事务内的执行句柄（只执行，不提交）。
 
         Raises:
-            RuntimeError: 已有事务在进行（不支持嵌套）。
+            RuntimeError: 同一任务内嵌套调用（跨任务并发事务按锁串行，不在此列）。
         """
-        if self._in_transaction:
-            # 先查标志再抢锁：嵌套会死锁（asyncio.Lock 不可重入），必须显式报错
+        current = asyncio.current_task()
+        if self._in_transaction and self._tx_owner is current:
+            # 先查标志再抢锁：嵌套会死锁（asyncio.Lock 不可重入），必须显式报错。
+            # owner 判定（D9 回归发现）：跨任务的并发事务是合法排队，不得误判成嵌套。
             raise RuntimeError("已有事务在进行中，不支持嵌套事务")
         async with self._tx_lock:
             conn = self.conn
-            await conn.execute("BEGIN IMMEDIATE")
             self._in_transaction = True
+            self._tx_owner = current
             try:
+                # BEGIN 若本身失败（外部干扰），finally 仍会把标志复位；rollback 对
+                # 无活动事务的连接是 no-op，不会误伤
+                await conn.execute("BEGIN IMMEDIATE")
                 yield Tx(conn)
             except BaseException:
                 await conn.rollback()
@@ -187,24 +214,44 @@ class Database:
                 await conn.commit()
             finally:
                 self._in_transaction = False
+                self._tx_owner = None
 
     async def write(self, sql: str, params: tuple[Any, ...] = ()) -> None:
         """执行写语句并提交（全部写经此方法串行化）。
 
-        事务进行中调用本方法会抛 ``RuntimeError``——它会立即 ``commit()`` 把事务腰斩，
-        且**不报错**，属于只在生产才暴露的隐性 bug（候选 1 决策 2）。
+        事务进行中调用本方法抛 ``WriteBusyError``——write 的 ``commit()`` 会把事务
+        静默腰斩，且**不报错**，属于只在生产才暴露的隐性 bug（候选 1 决策 2）。
+
+        D9：检查-执行必须原子。旧实现「查标志（不持锁）→ execute → commit」与
+        ``transaction()`` 的 BEGIN/置位存在两种致命交错：①write 的隐式 BEGIN 先落，
+        事务的 ``BEGIN IMMEDIATE`` 报错；②事务 BEGIN 完成但标志未置位的窗口里 write
+        通过检查，其 ``commit()`` 把事务提前提交。修法：**快路径**（事务体内直接拒，
+        不拿锁——asyncio.Lock 不可重入，先拿锁会把「事务内误用 write」变成死锁）
+        + **持锁后重查**（真正的检查-执行原子化）。守卫语义不变：该拦的照拦。
 
         Args:
             sql: 带 ``?`` 占位符的 SQL。
             params: 绑定参数。
 
         Raises:
-            RuntimeError: 处于 :meth:`transaction` 之中。
+            WriteBusyError: 处于 :meth:`transaction` 之中（``RuntimeError`` 子类；
+                **尽力而为**的写可以捕获它跳过本次写，业务写不许吞）。
         """
         if self._in_transaction:
-            raise RuntimeError("事务进行中禁止调用 write()（会把事务静默腰斩），请用 Tx.execute")
-        await self.conn.execute(sql, params)
-        await self.conn.commit()
+            # 快路径：事务体内必拒。不拿锁（不可重入），否则这里会死锁而不是报错。
+            raise WriteBusyError(
+                "事务进行中禁止调用 write()（会把事务静默腰斩），请用 Tx.execute"
+            )
+        async with self._tx_lock:
+            # 持锁后重查（D9）：拿到锁只说明没有并发事务「正在 BEGIN」，还要排除
+            # 「检查之后、拿锁之前」标志被置位的交错——重查让检查-执行整体原子。
+            if self._in_transaction:
+                raise WriteBusyError(
+                    "事务进行中禁止调用 write()（会把事务静默腰斩），请用 Tx.execute"
+                )
+            conn = self.conn
+            await conn.execute(sql, params)
+            await conn.commit()
 
     async def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         """执行查询并返回全部行（无匹配时返回空列表）。"""

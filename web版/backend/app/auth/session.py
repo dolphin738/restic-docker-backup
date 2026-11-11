@@ -5,16 +5,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
+import logging
 import secrets
 from dataclasses import dataclass
 
 from fastapi import Request
 
-from app.db.database import Database
+from app.db.database import Database, WriteBusyError
 from app.settings import Settings
 from app.utils.time import add_seconds, now_utc, utc_iso
+
+logger = logging.getLogger(__name__)
 
 TOKEN_BYTES = 32
 
@@ -91,6 +95,11 @@ class SessionService:
     async def get_valid(self, token: str | None) -> SessionContext | None:
         """校验 token 并执行滑动续期。
 
+        **续期是尽力而为**（D1）：DB 事务窗口内不可写时跳过本次续期并照常放行——
+        否则一次 apply/rollback 的事务窗口会让所有带鉴权的请求（``GET /api/auth/me``、
+        ``GET /runs/{id}``…）500。**判定逻辑一点没放宽**：token 不存在 / 已过期一律
+        仍然返回 None（401）；只是「刷新 last_seen_at/expires_at」这一步允许失败。
+
         Args:
             token: cookie 中的明文 token。
 
@@ -109,15 +118,29 @@ class SessionService:
         now = now_utc()
         expires_at = row["expires_at"]
         if expires_at and str(expires_at) <= utc_iso(now):
-            await self._db.write("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            # 过期行清理同样是尽力而为：清不掉也要正常判 401（不能因为清不掉就 500）
+            with contextlib.suppress(WriteBusyError):
+                await self._db.write("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
             return None
         # 滑动续期：每次认证请求刷新 last_seen_at 与 expires_at（§8）
         last_seen = utc_iso(now)
         new_expires = utc_iso(add_seconds(now, self.ttl_seconds))
-        await self._db.write(
-            "UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?",
-            (last_seen, new_expires, token_hash),
-        )
+        try:
+            await self._db.write(
+                "UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?",
+                (last_seen, new_expires, token_hash),
+            )
+        except WriteBusyError:
+            # 事务窗口内不可写：跳过本次续期。debug 级（这是预期内的瞬时情况，不是故障），
+            # 返回的上下文用**库里现有**的时间戳——绝不因为续期失败而拒绝请求。
+            logger.debug("会话滑动续期跳过：数据库事务窗口内不可写（本次不续期）")
+            return SessionContext(
+                token=token,
+                token_hash=str(row["token_hash"]),
+                created_at=str(row["created_at"]),
+                last_seen_at=str(row["last_seen_at"] or last_seen),
+                expires_at=str(expires_at or new_expires),
+            )
         return SessionContext(
             token=token,
             token_hash=str(row["token_hash"]),

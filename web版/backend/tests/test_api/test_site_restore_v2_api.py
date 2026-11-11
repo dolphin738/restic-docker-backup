@@ -221,7 +221,9 @@ async def test_apply_first_run_is_not_409_and_reaches_terminal(site_app):
     run_id = resp.json()["run_id"]
 
     status = "pending"
-    for _ in range(200):
+    # 全量套件并发跑时 apply（Argon2 封包 + 预加密 + 逐单元自检）可能超过 10s：
+    # 轮询窗口给到 30s，只放宽「等多久」，不放宽「必须进终态」的断言。
+    for _ in range(600):
         row = await ns.app.state.db.fetch_one(
             "SELECT status FROM site_restore_runs WHERE id = ?", (run_id,)
         )

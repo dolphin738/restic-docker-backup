@@ -58,6 +58,11 @@ KEY_BYTES = 32
 TAG_BYTES = 16
 SALT_BYTES = 16
 UNIT_ID_HEX_LEN = 12
+# 生产 KDF 参数：**写侧唯一真源**（导出用它封印），同时也是读取侧判断「包口令强度是否
+# 低于当前版本」的下界——两处共用一个常量，避免预检与导出各写一套数字漂移。
+KDF_M_KIB = 65536
+KDF_T = 3
+KDF_P = 1
 KDF_MAX_M_KIB = 262144
 KDF_MAX_T = 10
 KDF_MAX_P = 4
@@ -527,6 +532,9 @@ class OpenedPack:
 __all__ = [
     "CIPHER",
     "KDF_ALGO",
+    "KDF_M_KIB",
+    "KDF_P",
+    "KDF_T",
     "PACK_FORMAT",
     "PACK_VERSION",
     "ROLES",

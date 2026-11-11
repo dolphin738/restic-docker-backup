@@ -236,6 +236,19 @@ class ConfigRepo:
             (key, value, source, now or utc_iso()),
         )
 
+    def decode_for_compare(self, key: str, value: str | None) -> str | None:
+        """读侧的**公开**入口：把存储形态（密文 / 原文）还原成业务明文。
+
+        崩溃收敛比对要用它（D2）：恢复点 ``db.json.tables``（旧密文）、``target``（包内
+        明文）、DB 现场（重写后换了 nonce 的新密文）三种形态必须先归一到明文再比语义，
+        否则「语义相等但字节不同」会让两个分支都永远不成立，恒判 manual。
+
+        实测纪律：**解密失败向上抛**（``CredentialDecryptError`` /
+        ``CredentialKeyUnavailableError``），由调用方落 manual 并给原因——绝不在这里把
+        “解不开”静默当成“不相等”或“相等”。判定逻辑只有一份：委托 ``_maybe_decrypt``。
+        """
+        return self._maybe_decrypt(value, key)
+
     def encode_for_storage(self, key: str, value: str | None) -> str | None:
         """写侧加密的**公开**入口：返回该键落库时应写入的形态（密文或原文）。
 

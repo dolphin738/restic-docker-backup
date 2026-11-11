@@ -407,8 +407,13 @@ def list_restore_points(settings: Any) -> list[dict[str, Any]]:
 
 
 def pending_restore_points(settings: Any) -> list[dict[str, Any]]:
-    """启动期扫 phase != committed 的恢复点（§10.9.7；**判定与动作由 W6 做**，本层只列现场）。"""
-    return [point for point in list_restore_points(settings) if point["phase"] != PHASE_COMMITTED]
+    """启动期扫**未判定**的恢复点（§10.9.7；判定与动作由 W6 做，本层只列现场）。
+
+    ``committed`` 与 ``manual`` 都是**终态**，不再进扫描：manual 是「已判定需人工处置」
+    而不是「还没判」，反复重扫只会重复判定、重复启动日志（D3 的幂等要求）。
+    """
+    settled = (PHASE_COMMITTED, PHASE_MANUAL)
+    return [point for point in list_restore_points(settings) if point["phase"] not in settled]
 
 
 def evict_restore_points(settings: Any, keep: int | None = None) -> list[str]:

@@ -592,30 +592,88 @@ class RestoreRepo:
         status: str,
         report_json: str,
         error: str | None = None,
-    ) -> None:
+    ) -> int:
         """把绑定到该恢复点的活跃 run 置终态（崩溃收敛 P0-6：不许残留 pending/running）。
 
         只动 ``status IN RUN_ACTIVE`` 的行：已经是终态的行（例如 apply 成功后的
         success）不被启动期收敛改写。
+
+        Returns:
+            受影响行数（0 = 没有活跃 run 绑定该恢复点，调用方可走二级关联）。
         """
         placeholders = ", ".join("?" * len(RUN_ACTIVE))
+        row = await self._db.fetch_one(
+            f"SELECT COUNT(*) AS n FROM site_restore_runs "
+            f"WHERE restore_point_id = ? AND status IN ({placeholders})",
+            (restore_point_id, *RUN_ACTIVE),
+        )
+        if not row or not int(row["n"]):
+            return 0
         await self._db.write(
             "UPDATE site_restore_runs SET status = ?, report_json = ?, error = ?, "
             f"finished_at = ? WHERE restore_point_id = ? AND status IN ({placeholders})",
             (status, report_json, error, utc_iso(), restore_point_id, *RUN_ACTIVE),
         )
+        return int(row["n"])
+
+    async def finish_runs_for_fingerprint(
+        self,
+        plan_fingerprint: str,
+        *,
+        status: str,
+        report_json: str,
+        error: str | None = None,
+        restore_point_id: str | None = None,
+    ) -> int:
+        """按 ``plan_fingerprint`` 把活跃 run 置终态（崩溃收敛的**二级关联**，D4）。
+
+        为什么需要它：主关联是 ``restore_point_id``，但真机取证出现过「恢复点已落盘、
+        run 行还没绑上 point」的窗口（连线回写晚于建点）。run 行与恢复点 ``state.json``
+        都有 ``plan_fingerprint``，崩溃后按它接管这条 run；顺带把连线补上（调用方传
+        ``restore_point_id`` 时回写），让 UI 能从 run 跳到恢复点。
+
+        互斥保证归因正确：同一 plan 同一时刻只有一个 apply，故「存在该指纹的恢复点」时，
+        同指纹的活跃 run 只可能是创建该点的那条，不会被张冠李戴。
+
+        Returns:
+            受影响行数（0 = 没有需要接管的 run）。
+        """
+        placeholders = ", ".join("?" * len(RUN_ACTIVE))
+        row = await self._db.fetch_one(
+            f"SELECT COUNT(*) AS n FROM site_restore_runs "
+            f"WHERE plan_fingerprint = ? AND status IN ({placeholders})",
+            (plan_fingerprint, *RUN_ACTIVE),
+        )
+        if not row or not int(row["n"]):
+            return 0
+        assignments = "status = ?, report_json = ?, error = ?, finished_at = ?"
+        params: list[Any] = [status, report_json, error, utc_iso()]
+        if restore_point_id:
+            assignments += ", restore_point_id = ?"
+            params.append(restore_point_id)
+        await self._db.write(
+            f"UPDATE site_restore_runs SET {assignments} "
+            f"WHERE plan_fingerprint = ? AND status IN ({placeholders})",
+            (*params, plan_fingerprint, *RUN_ACTIVE),
+        )
+        return int(row["n"])
 
     async def interrupt_stale_runs(self, *, report_json: str, error: str) -> None:
-        """启动期把所有活跃 run 置 interrupted（P0-6 兜底：崩溃在恢复点创建之前）。
+        """启动期把**没有恢复点可对应**的活跃 run 置 interrupted（P0-6 兜底）。
 
         plan 表与后台任务都在进程内存里，进程退出即无存活执行者 —— 启动期看到的
         pending/running 行必然是上一次进程的残留，若不清掉会永久阻塞后续 apply
         （P0-2 的同源后果）。
+
+        D4：只动 ``restore_point_id`` 为空的 run。有连线的 run 必须由收敛按恢复点的判决
+        落终态（committed→success / 自动收敛→interrupted / manual→failed），否则
+        「恢复点确实存在且已判定」会被写成「未执行任何写」，运维据此处置必错。
         """
         placeholders = ", ".join("?" * len(RUN_ACTIVE))
         await self._db.write(
             "UPDATE site_restore_runs SET status = 'interrupted', report_json = ?, "
-            f"error = ?, finished_at = ? WHERE status IN ({placeholders})",
+            f"error = ?, finished_at = ? WHERE status IN ({placeholders}) "
+            "AND (restore_point_id IS NULL OR restore_point_id = '')",
             (report_json, error, utc_iso(), *RUN_ACTIVE),
         )
 

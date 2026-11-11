@@ -147,6 +147,11 @@ class _ConfigRepo:
                             source="ui", degraded=False, degraded_reason=None),
         ]
 
+    @staticmethod
+    def encode_for_storage(key: str, value: str | None) -> str | None:
+        """测试替身：无加密组件，存储形态 = 原文（与「无 EncryptionState 即明文」同口径）。"""
+        return value
+
 
 class _Scheduler:
     async def reload(self):
@@ -353,11 +358,16 @@ async def test_apply_with_failed_verify_unit_marks_run_failed_but_keeps_rollback
     assert "failed" in db.run_statuses()
     stored = db.last_run_report()
     assert stored["status"] == "failed"
-    assert any(not unit["ok"] for unit in stored["units"])
+    assert any(unit["status"] == "failed" for unit in stored["units"])
     # ② 失败原因是分类文案，不是笼统「校验失败」
-    failed = [unit for unit in applied.units if not unit["ok"]]
+    failed = [unit for unit in applied.units if unit["status"] == "failed"]
     assert failed and "口令" in failed[0]["reason"]
     assert applied.error and "自检未通过" in applied.error
+    # ②b D7 三态：global 单元没有可比对象 → skipped（不再写成成功），ok 兼容字段为 False
+    skipped = [unit for unit in applied.units if unit["status"] == "skipped"]
+    assert skipped and skipped[0]["ok"] is False
+    assert "可自检的对象" in skipped[0]["reason"]
+    assert all(set(unit) >= {"unit_id", "status", "ok", "reason"} for unit in applied.units)
     # ③ 恢复点仍 committed / available（可整体回滚）
     point = restore_fs.list_restore_points(settings)[0]
     assert point["phase"] == "committed"
@@ -426,7 +436,7 @@ def test_converge_restores_files_when_db_is_old(tmp_path):
 
 
 def test_converge_manual_does_not_auto_write(tmp_path):
-    """两份快照都不等 → 需人工处置，不自动执行任何写。"""
+    """两份快照都不等 → manual：落人工处置态、不自动执行任何写、重扫不再重复判定（D3）。"""
     _app, settings, _db = _make_app(tmp_path)
     pid = _make_point(settings, phase="pending")
     before = settings.passfile_path("default").read_bytes()
@@ -438,7 +448,11 @@ def test_converge_manual_does_not_auto_write(tmp_path):
     assert "人工处置" in results[0].detail
     # 不自动写：口令文件字节不变
     assert settings.passfile_path("default").read_bytes() == before
-    assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "pending"
+    # D3：manual 是**终态**——必须落盘，否则恢复点永远 pending（UI 说不出「需人工处置」）
+    state = restore_fs.read_restore_point(settings, pid)["state"]
+    assert state["phase"] == restore_fs.PHASE_MANUAL
+    # 幂等：再启动一次不再把它当「未判定」重扫（不产生重复判定 / 重复日志噪音）
+    assert site_restore_apply.converge_on_startup(settings, current) == []
 
 
 def test_converge_without_db_state_is_manual(tmp_path):
@@ -577,7 +591,7 @@ async def test_converge_async_interrupts_run_without_restore_point(tmp_path):
 
 @pytest.mark.asyncio
 async def test_converge_async_keeps_manual_and_reports_reason(tmp_path):
-    """两份快照都不等 → manual，且 run 落 failed 并写明需人工处置（不静默）。"""
+    """两份快照都不等 → manual：恢复点落人工处置态、run 落 failed 并写明需人工处置。"""
     app, settings, db = await _converge_app(tmp_path)
     pid, run_id = await _seed_point(settings, db, committed=True)
     # 把 DB 改成与 target / tables 都不同的第三种现场
@@ -587,10 +601,13 @@ async def test_converge_async_keeps_manual_and_reports_reason(tmp_path):
 
         assert results[0].verdict == site_restore_apply.CONV_MANUAL
         assert "人工处置" in results[0].detail
-        assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "pending"
+        state = restore_fs.read_restore_point(settings, pid)["state"]
+        assert state["phase"] == restore_fs.PHASE_MANUAL
         run = await RestoreRepo(db).get_run(run_id)
         assert run["status"] == "failed"
-        assert "人工处置" in (run["error"] or "")
+        assert "需人工处置" in (run["error"] or "")
+        # D3 幂等：第二次启动不再重复判定（manual 已是终态）
+        assert await site_restore_apply.converge_on_startup_async(app) == []
     finally:
         await db.close()
 
@@ -651,8 +668,9 @@ async def test_admin_hash_mismatch_flags_admin_unit(tmp_path):
 
     applied = await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
 
-    admin_unit = next(unit for unit in applied.units if not unit["ok"])
-    assert "管理员口令哈希" in admin_unit["reason"]
+    # D7：只挑**失败**的单元（skipped 的 ok 也是 False，但它不是失败）
+    failed = [unit for unit in applied.units if unit["status"] == "failed"]
+    assert failed and "管理员口令哈希" in failed[0]["reason"]
     # 只比哈希：报告里不得出现任何一个哈希值
     assert "argon2id" not in json.dumps(applied.as_response(), ensure_ascii=False)
 

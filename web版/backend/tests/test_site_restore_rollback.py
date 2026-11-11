@@ -55,6 +55,11 @@ class _ConfigRepo:
                             degraded=False, degraded_reason=None),
         ]
 
+    @staticmethod
+    def encode_for_storage(key: str, value: str | None) -> str | None:
+        """测试替身：无加密组件，存储形态 = 原文（D8 要求 apply 写库前必须过这个入口）。"""
+        return value
+
 
 class _Audit:
     def __init__(self):

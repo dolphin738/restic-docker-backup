@@ -362,21 +362,26 @@ async def test_export_selection_auto_includes_required_units(tmp_path):
         await app.state.db.close()
 
 
-async def test_export_selection_structural_mirror_gap_is_422(tmp_path):
-    """真结构性断链（任务引用的镜像仓在源机不存在）→ 422，自动闭包补不上也不静默放行。"""
-    from app.errors import SitePackInvalidError
+async def test_export_mirror_gap_is_warning_not_422(tmp_path):
+    """D8（任务 #9 后半）：任务引用的镜像仓在源机不存在 → 只写 ``manifest.warnings``。
 
+    口径已与 owner 对齐：这是源机历史脏数据（``mirror_repo_ids`` 无外键、运行期本来就
+    容忍），不构成「导出后用不了」，不该拦整站导出。文案只指名仓库**显示名**与任务名，
+    不写 repo_id / 任务 id。
+    """
     app = await _new_app(tmp_path)
     try:
         await app.state.db.write(
             "UPDATE backup_tasks SET mirror_repo_ids = ? WHERE id = 3", ('["ghost"]',)
         )
-        with pytest.raises(SitePackInvalidError) as excinfo:
-            await site_restore.export_site_pack(app, PASSWORD, units=["default"])
-        assert excinfo.value.status == 422
-        assert any(
-            item["code"] == "MIRROR_REPO_MISSING" for item in excinfo.value.data["missing"]
-        )
+        report = await site_restore.export_site_pack(app, PASSWORD, units=["default"])
+
+        warnings = report.pack["manifest"]["warnings"]
+        assert any("镜像仓库" in text for text in warnings)
+        joined = "".join(warnings)
+        assert "ghost" not in joined             # 不写 repo_id 句柄
+        assert "task-3" not in joined            # 不写任务 tag / id
+        validate_structure(report.pack)          # 包本身完整可校验（导出没被拦）
     finally:
         await app.state.db.close()
 
