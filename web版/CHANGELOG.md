@@ -4,6 +4,48 @@
 
 ## 未发布（2026-11-10）
 
+**文档：批次 4 追加 `S1-4/5/6`「依赖可见性三件套」（2026-11-12 01:45，零代码改动）**
+
+> owner 实测「只选 555 或只选全局都没有自动选上依赖」，并追问「只选全局、没有默认仓库口令文件能否解开」。用真实代码实跑取证后，**原 B 方案（只在恢复侧渲染 edges）被推翻**——两边都没明示，不是只有恢复侧缺。
+
+- **取证 ①**：`build_units` + `_close_selection` 实跑，`repo:default -> [('555','G3:mirror'),('global','G5:default_global')]`；`select default only → closed=[default,555,global]`（**闭包生效**）、`select 555 only → [555]`、`select global only → [global]`（两条单向边均正确）。
+- **取证 ②**：前端导出侧无依赖数据源——批次 3 的 `api/siteUnits.ts` 用 `repos`/`config`/`backup-tasks` 三端点自拼、无 `requires`；导出后也读不到，因为 `auto_included` 在**加密 meta 块**（`pack_v3.py:148`），导出端点是文件流（`site_restore_v2.py:149-157`），`utils/sitePackSummary.ts` 只解析明文 manifest。
+- **取证 ③**：只选全局**能解开**——包内 global 敏感值为**明文**（`_load_db_state:225` 用已解密的 `config_repo.list_all()`），导入由 `_encode_config_rows_for_storage`（`site_restore_apply.py:528-550`）用**目标机**密钥重加密（`crypto.py:339` 全局键恒落 `DEFAULT_REPO_ID`）；**但**目标机无 `default/password` 时 `CredentialCrypto.encrypt()` 抛 `CredentialKeyUnavailableError`（`crypto.py:166-173`，空 `passfile_root` 实测），而 plan 只查 `PASSFILE_DIR_NOT_WRITABLE`（`site_restore_plan.py:843-848`）→ **预检全绿、apply 才炸**。
+- **新增范围**：`S1-4` 只读 `GET /api/site-backup/unit-graph`（owner 级依赖图，**契约 `paths` 81→82**，纯新增零破坏；禁返 `unit_id`，`edges` 必须由 `build_units().requires` 派生）；`S1-5` 导出侧闭包预览 +「将自动加入」置灰不可取消 + 反向镜像 advisory（前端闭包**只用于显示**，不进 `payload.units`）；`S1-6` 预检补 `DEFAULT_PASSFILE_MISSING` blocker（含全局敏感键 + 目标机无口令文件，无全局敏感键时不得误报）。
+- **判据/门禁**：核查报告 §9.6 判据补 13–20（端点与闭包同源、两条单向边不得被前端臆造、预检双向）；门禁由「零 diff」改为「81→82 且旧端点零 diff」；风险补 ⑥⑦⑧（新端点挂 `_PROTECTED` + 401 用例、禁前端重写 G3/G5 判定、`S1-6` 不扩到未授权口径）。
+
+**文档：存储清理与保留策略设计（2026-11-12，零代码改动）**
+
+> owner 2026-11-12 三问：①恢复点的记录会一直累计吗 ②恢复点的备份文件一直留在磁盘里吗 ③三代恢复点目录里的凭据是明文保存的，这样合理吗。答复与设计定稿入 `docs/存储清理与保留策略设计.md`（方案层，状态「待排期实施」），本批**只落文档、零代码改动**。
+
+- **清查结论**：12 张表 + 9 类磁盘落点 + 内存态全量盘点后，**真正缺的只有 2 个清理缺口 + 1 个安全项**，其余已实现但分散在 5 套机制（每日 `maintenance-retention` / 启动 lifespan / TTL / 各服务 `finally` / 删除前置守卫）。
+- **缺口 ①**：`site_restore_runs` 是全仓**唯一没有任何清理入口**的表（`0011_site_restore_runs.sql` 建表、全仓无 `DELETE FROM`），每次 apply / 回滚各留一行且 `report_json` 随单元数增长；建议 `retention.site_restore_runs_days`=90（对齐 `jobs`），`running/pending` 永不删。
+- **缺口 ②**：`restore_fs.evict_restore_points`（`:431-446`）只按「代数」淘汰（`SITE_RESTORE_KEEP_COUNT`=3）——**不看 `phase`，`manual`（待人工处置）的现场会被第 4 代挤掉**；不看时间、不留墓碑。建议改「代数 + 时间」并集保留、`manual` 豁免代数淘汰、淘汰前写墓碑供 UI 显示「已淘汰」。
+- **安全项**：恢复点 `files/` 存**凭据明文**（`site_restore_apply.py:471-504` 抄口令文件 / `rclone.conf` / `rclone.pass`，`restore_fs.py:294-362` `atomic_write_bytes` 不加密；权限 0700/0600 但内容为原始字节）。这**击穿 compose 明写的「密钥与数据分离」**（`docker-compose.yml:43-47,105-112`「单独拷走 `/data` 不再等于锁 + 钥匙一起丢」），属安全回归。设计定为独立 `<passfile_root>/site-restore.key`（AES-256-GCM、AAD=`point_id`、回滚**零输入**、旧明文点走兼容读），并说明包口令（PBKDF2）与仓库口令文件（HKDF）为何都不能直接用（前者毁回滚承诺、后者在 apply 改写口令后自锁）。
+- **框架**：建议 `services/maintenance.py` 收成「注册表 + 单一入口 + 存储总览页（dry-run 预览）」，现有 5 套机制原样迁入、行为零变化；三条硬约束（不删唯一可回滚现场 / DELETE 只走仓储受控出口 / `<=0` 不启用）。
+- **计划**：M0 框架迁移 → M1 两个缺口 → M2 凭据加密 → M3 前端总览 + 契约；每批含反向断言（`/data` 内 grep 原始口令零命中、manual 点第 4 代后仍在、旧明文点仍可回滚）。
+- **同步**：`docs/文档管理规范.md` v1.115 → **v1.116**（修订记录 + §6 登记表新增该文档行）。
+
+**批次 3：前端 12 条（2026-11-11 代码 + 门禁；2026-11-12 补真机 UI 取证 47/47 PASS）**
+
+> 按《代码核查-v2实施落地-2026-11-11.md》§9 统一批次表执行；批次 0/1/2 已收口，本批**纯前端、后端零改动、契约零漂移**。owner 22:10 曾指示暂缓真机取证，2026-11-12 01:55 改令补齐 → **完成判据现已全部勾选**。
+>
+> **真机取证（2026-11-12 02:05）**：新增 `e2e/p23-site-restore-batch3.cjs`（经 `harness.cjs`，三个独立 context 覆盖主流程、到期/环境类反向、401 抑制反向），**47/47 PASS**、pageerror=0、1440/390 无横向溢出；证据 `D:\agent\tmp\batch3-e2e-evidence\`（7 张截图 + `report.json`）。探针造数按后端真实契约（`state` 中文「覆盖」、`existing` 字段、`progress.label`「单元 x/y」）；首轮 44/46 的两条 FAIL 是探针造数问题，按后端事实改数后全绿，**产品代码零改动**。
+
+- **1. §12.6 #1 单元勾选列表**：新增 `api/siteUnits.ts`（`GET /api/repos` + `GET /api/config` + 每仓 `GET /api/repos/{id}/backup-tasks?limit=1` 的 `Page.total` 组装 owner 口径单元；`cred.<repo_id>.*` 三段键计数与后端 `crypto.owner_of` 同源，legacy 两段归全局）；`PanelExport.vue` 默认全选、未配口令仓置灰给原因、`[全选所有单元]`、依赖提示。导出请求从硬编码 `units: null` 改为 `selectedUnitsToPayload()`：全选且无置灰才传 `null`（整站预设），否则显式数组，**置灰项永不进包**（反向断言）。
+- **2. #2/#3 影响面**：`PanelPlan.vue` 单元/目标机现状/结果三列；覆盖项明细消费 `SiteUnitRow.existing`（tasks/jobs/creds/passfile，global 的 config_rows/forms/rclone_conf）；admin 行「恢复后当前会话将失效」；`auto_included` 行标「因依赖自动加入」（只显标记、不回显 `unit_id`，R-028-02）。
+- **3. #4 倒计时**：watch `props.plan` **数据本身**（避开 watch 真空初态坑），只按服务端 `ttl_seconds` 递减；≤120 s 预警，归零即 `planExpired` → `canApply=false` + 预检过期文案（重输口令、通常不必重传）。
+- **4. #5 环境类 ✓**：按六类 blocker 的 `code` 反推 `PASSFILE_DIR_NOT_WRITABLE` / `CONF_ENCRYPTION_MISMATCH`，缺席即 ✓、命中即 ✗。
+- **5. #6 包摘要 7 项**：新增 `utils/sitePackSummary.ts`，只读明文 manifest。指纹复刻 `pack_v3.manifest_sha256` 同源算法（`canonical_json` + 剥离 `units[].blocks[].ct_sha256`），单测对拍后端值 `44a3bf0c8a70`、未剥离对照 `3143cd3c4479`；Web Crypto 不可用时降级「整包」指纹，不伪造。
+- **6. #7 进度区**：消费批次 1 `progress` 字段（单元 x/y / 进度条 / 正在写入 / 已完成 ✓）；新增 `composables/useSiteRunStream.ts` 接 E77 `event: progress` / `report` / `done` 帧（cookie 鉴权、URL 无 token、断链不重连交回轮询——GET /runs 仍是唯一真源）。
+- **7. #8–#11 报告区**：逐单元表格（写入 counts / 自检 `ok|skipped|failed`）、未触碰「字节未变」、包指纹 + 恢复点名、`logged_out` 会话警告 + `[前往登录]`、报告区 `[回滚到本次之前]`（E79）+ 边界三句移到按钮旁；报告 alert 按 `report.status` 三态，pending 不再误报「恢复失败」。
+- **8. #12 401 抑制位**：apply 期间 `setSuppressAuthRedirect(true)`；终态且未登出 / 点前往登录 / 组件卸载三处复位；401 轮询异常停轮询但**不清空报告**。
+- **顺带关闭**：P0-7 前端两码文案（`NOT_FOUND` 按 `data.reason` 分流 `staged_cleared` / `staged_expired`，暂存过期与预检过期不再错位）、P1-17 清除后「请重新上传包」状态位；i18n 中英键集同步（`i18n-parity` 3/3）。
+- **测试（+29 条，均含反向断言）**：新增 `api/__tests__/siteUnits.spec.ts`(6)、`utils/__tests__/sitePackSummary.spec.ts`(4)、`composables/__tests__/useSiteRunStream.spec.ts`(4)；扩充 export spec 4→11、plan-points spec 9→17，container spec 隔离单元取数避免真实请求。反向断言：置灰项不入包、未剥离短码 ≠ 后端短码、SSE 裸连接错误不重连、无 admin 行不显警告、终态未登出复位抑制位、两码文案互斥、倒计时归零禁用执行。
+- **门禁（本会话实测）**：WSL 全量 pytest **1565 passed**（后端零改动）；`ruff check app tests` 全绿；`bash scripts/verify_redlines.sh` **20/20**；契约重生 `paths=81 / schemas=124`，`openapi.json` / `schema.d.ts` **零 diff**；`vue-tsc --noEmit` exit 0；Windows 侧 `vitest run` **673 passed / 72 文件**（基线 644/69，+29）；`git diff --check` 干净。
+- **本批两个坑**：① 红线 S7 是 `overwrite` **字面量**扫描——UI 命名统一改 `replace*`（红线不放宽、豁免不扩），首次跑门禁曾因此 19/20，改名后 20/20；② Windows 侧 vitest 多文件并行触发沙箱 `EPERM`，全量跑加 `--no-file-parallelism`。全量 vitest 在最终命名前启动、串行读取各文件；命名后另复跑关键 33 用例（plan-points 17 / siteRestore 13 / i18n-parity 3）全绿，终态报告文案调整后再跑 17/17。
+- **未做（如实登记）**：批次 4（六项，规格见核查报告 §9.6）与批次 5（§10 十一歩回归 + 落账提交）未开工；`git tag pre-v2-rewrite` 未打。真机 UI 取证项已于 2026-11-12 02:05 补齐并闭合。
+
 **批次 2：后端正确性与安全 7 项（2026-11-11，代码 + 门禁 + 真机 11/11 PASS 全部收口）**
 
 > 按《代码核查-v2实施落地-2026-11-11.md》§9 统一批次表执行（编号命名空间 §1.1）；批次 1 = `6cb9c35`。本批**未提交**（工作区约定 §4：git 写命令须负责人授权）。
