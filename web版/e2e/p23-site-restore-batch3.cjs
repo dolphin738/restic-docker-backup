@@ -288,6 +288,39 @@ async function gotoCard(ctx, errors) {
   check('S1-3 再点展开全部后行数复原', (await page.locator('[data-testid="export-unit"]').count()) === 4);
   check('S1-2 口令保存提示常驻', (await page.locator('[data-testid="password-save-hint"]').count()) === 1);
 
+  // 批次 4 S1-6 追加（owner 2026-11-12 实测反馈）：状态位必须紧跟标题文案、且按语义分色。
+  // 位置用结构化断言（nextElementSibling + 不在工具条内），颜色用暖色判据（防「又变回灰」）。
+  const slotPos = await page.evaluate(() => {
+    const title = document.querySelector('[data-testid="units-title"]');
+    const slot = document.querySelector('[data-testid="units-status"]');
+    if (!title || !slot) return null;
+    return {
+      next: title.nextElementSibling === slot,
+      inTools: !!slot.closest('.site-restore__tools'),
+      height: Math.round(slot.getBoundingClientRect().height),
+    };
+  });
+  check('S1-6 状态位紧跟标题文案（不在工具条末端）',
+    !!slotPos && slotPos.next && slotPos.inTools === false, JSON.stringify(slotPos));
+  check('S1-6 状态位行高固定 22px（勾选时不改高度）', !!slotPos && slotPos.height === 22, JSON.stringify(slotPos));
+
+  // 清空勾选 → 状态位切「未选择任何单元」，取语义色；随后恢复全选，后续断言仍按 3/4 可选项
+  await page.locator('[data-testid="units-clear"]').click();
+  await page.waitForTimeout(150);
+  const slotColour = await page.evaluate(() => {
+    const rgb = (el) => getComputedStyle(el).color.match(/[\d.]+/g).map(Number);
+    const none = document.querySelector('[data-testid="units-none"]');
+    const meta = document.querySelector('[data-testid="units-selected"]');
+    if (!none || !meta) return null;
+    return { none: rgb(none), meta: rgb(meta) };
+  });
+  check('S1-6 未选提示为警示暖色（语义色生效，非灰）',
+    !!slotColour && slotColour.none[0] > slotColour.none[2] + 60, JSON.stringify(slotColour));
+  check('S1-6 状态位颜色与普通次要文本不同',
+    !!slotColour && slotColour.none.join(',') !== slotColour.meta.join(','), JSON.stringify(slotColour));
+  await page.locator('[data-testid="units-all"]').click();
+  await page.waitForTimeout(150);
+
   const selectedBefore = await page.locator('[data-testid="units-selected"]').innerText().catch(() => '');
 
   // 取消一个可选项 → 计数变化；再点「全选所有单元」→ 复原
