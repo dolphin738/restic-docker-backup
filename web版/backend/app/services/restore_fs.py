@@ -31,7 +31,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -303,6 +303,8 @@ def create_restore_point(
     target: Mapping[str, Any],
     files: Mapping[str, bytes | None],
     point_id: str | None = None,
+    unit_write_sets: Sequence[Mapping[str, Any]] | None = None,
+    file_faces: Mapping[str, Any] | None = None,
 ) -> str:
     """建一代恢复点，返回 point_id（目录名 <ts>-<rand6>）。
 
@@ -313,6 +315,10 @@ def create_restore_point(
 
     files 的 value 为 None = 该路径原先不存在（回滚时删除目标文件）；字节为空串属合法
     存在文件，不能与 None 混同。db.json 中 jobs 旧行由调用方抄入（ADR 0004 D8）。
+
+    ``unit_write_sets``（P1-1）与 ``file_faces``（P1-6）是可选的新代元数据：前者供
+    启动期按单元判定「部分单元已写」的中间态，后者限定文件还原面，防止未选 global
+    时误写 rclone.conf。两者缺省表示老一代恢复点，读侧一律走兼容分支。
     """
     pid = point_id or (now_utc().strftime("%Y%m%dT%H%M%S%fZ") + "-" + new_ulid()[-6:].lower())
     root = points_root(settings) / pid
@@ -334,19 +340,25 @@ def create_restore_point(
 
     atomic_write_json(root / _FILE_MANIFEST_FILENAME, {"files": manifest_entries})
     atomic_write_json(root / _DB_FILENAME, {"tables": dict(tables), "target": dict(target)})
-    atomic_write_json(
-        root / _STATE_FILENAME,
-        {
-            "phase": PHASE_PENDING,
-            "kind": kind,
-            "unit_names": list(unit_names),
-            "plan_fingerprint": plan_fingerprint,
-            "manifest_short": manifest_short,
-            "write_set": dict(write_set),
-            "point_id": pid,
-            "created_at": utc_iso(),
-        },
-    )
+    state_payload: dict[str, Any] = {
+        "phase": PHASE_PENDING,
+        "kind": kind,
+        "unit_names": list(unit_names),
+        "plan_fingerprint": plan_fingerprint,
+        "manifest_short": manifest_short,
+        "write_set": dict(write_set),
+        "point_id": pid,
+        "created_at": utc_iso(),
+    }
+    # P1-1：逐单元事务的写集分段（按 selected 顺序，只含写集 dict，不含任何单元
+    # 标识 / 凭据）。启动期崩溃收敛据此把「部分单元已写」的混合现场按单元判定。
+    if unit_write_sets is not None:
+        state_payload["unit_write_sets"] = [dict(item) for item in unit_write_sets]
+    # P1-6：本次写集包含哪些文件面（conf / rclone.pass 只在 global 被选中时才动）。
+    # 老恢复点没有这两个键 → 收敛与文件还原走兼容分支（全量），不误删域外文件。
+    if file_faces is not None:
+        state_payload["file_faces"] = dict(file_faces)
+    atomic_write_json(root / _STATE_FILENAME, state_payload)
     return pid
 
 

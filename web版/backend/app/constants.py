@@ -596,7 +596,9 @@ SITE_RESTORE_KEEP_COUNT = 3
 # 四个阈值只作默认值单一真源，运行期一律走 settings（可调阈值不裸写在业务逻辑里）。
 # W1 只登记：SITE_PACK_STAGE_TTL_SECONDS / SITE_PLAN_TTL_SECONDS 两项本波不使用（W4/W5 接线）。
 # 暂存包落系统临时目录、不落 /data；恢复点落 /data（要跨重启存活的敏感物才落 /data）。
-SITE_PACK_STAGE_TTL_SECONDS = 1800        # 30 min：暂存包未使用自动清除
-SITE_PLAN_TTL_SECONDS = 900               # 15 min：plan 有效期 = DEK 驻内存生命期，到期即真丢 DEK
+# 时长一律由 settings 的可调阈值表达，注释 / 文案不写死分钟数（R-028-11〔v1.4〕：
+# 「源码文案里数字与分钟的组合出现次数 = 0」——TTL 可配，写死必然漂移）。
+SITE_PACK_STAGE_TTL_SECONDS = 1800        # 暂存包未使用自动清除（默认阈值，可调整）
+SITE_PLAN_TTL_SECONDS = 900               # plan 有效期 = DEK 驻内存生命期，到期即真丢 DEK（默认阈值，可调整）
 SITE_PACK_MAX_BYTES = 64 * 1024 * 1024   # 64 MiB：单包硬上限
 SITE_PACK_BLOCK_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB：单块明文切分阈值

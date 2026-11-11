@@ -216,8 +216,13 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
     #    真正要写回 DB 的是被用掉那一代的 db.json.tables（apply 之前的现场）。
     before_digest = await repo.untouched_digest(write_set)
     before_rows = await repo.snapshot_write_set(write_set)
+    # P1-6：新代必须继承被用代的「文件面写集」，否则「滚错了再滚回来」会把未选
+    # global 的 conf / rclone.pass 也抄进来、下次还原时写域外文件（R-028-06）。
+    # 老恢复点没有该键 → None = 兼容全量抄录。
+    faces = state.get("file_faces")
     files = await asyncio.to_thread(
-        site_restore_apply.snapshot_restore_files, settings, tuple(write_set.repo_ids)
+        site_restore_apply.snapshot_restore_files, settings, tuple(write_set.repo_ids),
+        file_faces=faces,
     )
     new_snapshot = _state_from_tables(tables)
     # 新代的 db.json：tables = 回滚前现场（before_rows，供「滚错了再滚回来」），
@@ -242,6 +247,7 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
         tables=before_rows,
         target=new_target,
         files=files,
+        file_faces=faces,
     )
     report.new_point_id = new_point_id
 

@@ -58,6 +58,7 @@ __all__ = [
     "G4_REASON",
     "GAP_EMPTY_SELECTION",
     "GAP_GLOBAL_REQUIRED",
+    "GAP_MIRROR_REPO_ABSENT",
     "GAP_MIRROR_REPO_MISSING",
     "GAP_RCLONE_REMOTE_UNREACHABLE",
     "GAP_TASK_REPO_UNKNOWN",
@@ -69,6 +70,7 @@ __all__ = [
     "REQ_G5",
     "ClosureGap",
     "Unit",
+    "UnitAdvisory",
     "UnitEdge",
     "UnitPlan",
     "UnitRequire",
@@ -103,9 +105,13 @@ G4_REASON = "G4:rclone"        # rclone 远端需要随包配置或目标机已�
 GAP_UNIT_NOT_IN_PACK = "UNIT_NOT_IN_PACK"              # 导入 ⊆ 导出：勾选越界
 GAP_EMPTY_SELECTION = "EMPTY_SELECTION"                # 勾选为空（R-028-03 导出侧拒绝）
 GAP_TASK_REPO_UNKNOWN = "TASK_REPO_UNKNOWN"            # G1 结构性：任务引用仓不在包内
-GAP_MIRROR_REPO_MISSING = "MIRROR_REPO_MISSING"        # G3：镜像仓单元未选 / 不在包内
+GAP_MIRROR_REPO_MISSING = "MIRROR_REPO_MISSING"        # G3：镜像仓单元未选/不在包内（fatal）
 GAP_GLOBAL_REQUIRED = "GLOBAL_REQUIRED"                # G5：default 未连带 global
 GAP_RCLONE_REMOTE_UNREACHABLE = "RCLONE_REMOTE_UNREACHABLE"  # G4：远端不可达
+# G3「镜像仓缺包」是**非阻断**缺口（P1-10 / owner 裁决 D8）：源机历史脏数据不构成
+# 「导出后用不了」，故降 manifest.warnings 而不是 422。它与 GAP_MIRROR_REPO_MISSING
+# 的区别很关键：后者是「镜像单元在包内但用户没勾」，属可修补的选择缺口（fatal）。
+GAP_MIRROR_REPO_ABSENT = "MIRROR_REPO_ABSENT"          # G3：镜像仓根本没随包导出（advisory）
 
 _HINT_RECHECK = "请重新预检：勾选只能落在包内已有的单元"
 _HINT_AUTO = "因依赖自动加入"
@@ -123,6 +129,27 @@ class ClosureGap:
     def as_dict(self) -> dict[str, str]:
         """摊平为 API data.missing[] 的元素（与 B 级同形状，前端逐条渲染可操作提示）。"""
         return {"code": self.code, "entry": self.entry, "detail": self.detail, "hint": self.hint}
+
+
+@dataclass(frozen=True)
+class UnitAdvisory:
+    """一条**非阻断**结构性缺口（P1-10：W2 模型的可判定缺口对象）。
+
+    与 :class:`ClosureGap` 的区别：``ClosureGap`` 进 ``data.missing[]`` 并让调用方
+    抛 422；本对象只作提示，不拦导出、不进 ``UnitPlan.gaps``。
+
+    ``owner_id`` 是**内部归属**（repo_id），只供调用方按选择集过滤，绝不进任何
+    UI 文案 / manifest / 审计（R-028-02：标识对用户不可见、S3 零句柄泄漏）。
+    ``detail`` / ``hint`` 只含显示名与可操作建议，调用方可以直接展示。
+
+    W2 是这类缺口的**单一事实源**：导出侧 ``manifest.warnings`` 与 plan 侧的
+    诊断都消费本对象，不再各自解析 ``mirror_repo_ids`` 写第二份判定。
+    """
+
+    code: str
+    owner_id: str
+    detail: str
+    hint: str
 
 
 @dataclass(frozen=True)
@@ -168,6 +195,8 @@ class UnitSet:
     units: tuple[Unit, ...]
     by_id: dict[str, Unit] = field(default_factory=dict)
     gaps: tuple[ClosureGap, ...] = ()  # 结构性缺口（G1）：与选择无关，构建时即摊开
+    # 非阻断缺口（G3 镜像仓缺包）：P1-10 起不再静默丢边，产出可判定对象供下游消费。
+    advisories: tuple[UnitAdvisory, ...] = ()
 
     @property
     def unit_ids(self) -> tuple[str, ...]:
@@ -202,6 +231,7 @@ class UnitPlan:
     edges: tuple[UnitEdge, ...] = ()
     gaps: tuple[ClosureGap, ...] = ()
     units: tuple[Unit, ...] = ()
+    advisories: tuple[UnitAdvisory, ...] = ()  # 非阻断提示；不参与 ok 判定
 
     @property
     def ok(self) -> bool:
@@ -281,6 +311,7 @@ def build_units(state: Mapping[str, Any], pack_salt: bytes | str) -> UnitSet:
                 )
 
     units: list[Unit] = []
+    advisories: list[UnitAdvisory] = []
     for repo_id in sorted(repos):
         repo = repos[repo_id]
         repo_tasks = tasks_by_repo.get(repo_id, [])
@@ -288,13 +319,39 @@ def build_units(state: Mapping[str, Any], pack_salt: bytes | str) -> UnitSet:
 
         requires: list[UnitRequire] = []
         seen: set[str] = set()
+        seen_absent: set[tuple[str, str]] = set()
+        repo_name = str(repo.get("name") or "").strip() or "（未命名仓库）"
         for task in repo_tasks:
+            task_name = str(task.get("name") or "").strip() or "备份任务"
             for mirror_id in _mirror_ids(task):
-                if mirror_id in repos and mirror_id != repo_id:
-                    target = unit_id_for(pack_salt, KIND_REPO, mirror_id)
-                    if target not in seen:
-                        seen.add(target)
-                        requires.append(UnitRequire(unit_id=target, reason=REQ_G3))
+                if mirror_id == repo_id:
+                    continue
+                if mirror_id not in repos:
+                    # G3 缺包（P1-10）：旧实现用 `if mirror_id in repos` 把这条边
+                    # **静默丢掉**，导出侧只好另写一份 mirror_repo_ids 判定。这里改为
+                    # 产出可判定缺口对象，让 W2 成为该缺口的单一事实源。
+                    # 不生成 requires：否则导出侧第⑤步 resolve_units 的防御性复核会
+                    # 把源机历史脏数据判成 422（owner 裁决 D8：降 warnings 非阻断）。
+                    dedup_key = (repo_name, task_name)
+                    if dedup_key in seen_absent:
+                        continue
+                    seen_absent.add(dedup_key)
+                    advisories.append(
+                        UnitAdvisory(
+                            code=GAP_MIRROR_REPO_ABSENT,
+                            owner_id=repo_id,
+                            detail=(
+                                f"仓库「{repo_name}」的任务「{task_name}」引用了源机上不存在的镜像仓库，"
+                                "该镜像依赖未随包导出（导出内容本身完整，恢复后请自行修正该任务的镜像设置）"
+                            ),
+                            hint="恢复后请自行修正该任务的镜像设置（导出内容本身完整）",
+                        )
+                    )
+                    continue
+                target = unit_id_for(pack_salt, KIND_REPO, mirror_id)
+                if target not in seen:
+                    seen.add(target)
+                    requires.append(UnitRequire(unit_id=target, reason=REQ_G3))
         # G5：单向 requires global（反向不成立：全局敏感键在目标机用目标机 default
         # 口令文件重新加密，不依赖包内 default 口令）。
         if repo_id == DEFAULT_REPO_ID:
@@ -347,6 +404,7 @@ def build_units(state: Mapping[str, Any], pack_salt: bytes | str) -> UnitSet:
         units=tuple(units),
         by_id={unit.unit_id: unit for unit in units},
         gaps=tuple(structural),
+        advisories=tuple(advisories),
     )
 
 
@@ -466,6 +524,8 @@ def resolve_units(
         edges=tuple(edges),
         gaps=tuple(gaps),
         units=unit_set.units,
+        # 非阻断缺口（G3 镜像仓缺包）：W2 单一事实源透传给调用方，不进 gaps / 不阻导出。
+        advisories=unit_set.advisories,
     )
 
 

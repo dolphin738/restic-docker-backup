@@ -34,7 +34,7 @@ from fastapi.responses import StreamingResponse
 from app.auth.dependencies import require_bootstrap_done, require_session
 from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT, REPO_PROBE_TIMEOUT_SECONDS
 from app.db.repositories.restore_repo import RUN_TERMINAL, RestoreRepo
-from app.errors import NotFoundError, SitePackLegacyError, ValidationError
+from app.errors import JobConflictError, NotFoundError, SitePackLegacyError, ValidationError
 from app.schemas.api_schemas import (
     SiteApplyReport,
     SiteApplyRequest,
@@ -67,6 +67,12 @@ _PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
 # 故轮询 run 记录而非复用 SseChannel 的日志文件底座（A4/A6 不动）。
 # 心跳值不裸写（可调阈值单一真源）：取 settings.sse_heartbeat_seconds。
 _SSE_POLL_SECONDS = 1.0
+
+# P1-5：apply 进程内互斥锁（设计 §5「进程内锁 + 表内 status='running' 双保险」）。
+# 覆盖**整段后台作业**而非只覆盖请求：路由在建 run 之前 acquire，后台任务在
+# finally 里 release；请求中途异常则由路由 finally 兜底释放。表内 running 仍是
+# 跨进程/跨重启的第二道保险（启动期收敛会中断孤儿 run），两者缺一不可。
+_APPLY_LOCK = asyncio.Lock()
 
 
 def _plan_table(request: Request) -> site_restore_plan.PlanTable:
@@ -182,7 +188,10 @@ async def upload_pack(payload: SitePackUploadRequest, request: Request) -> SiteP
 )
 async def clear_pack(pack_id: str, request: Request) -> SitePackClearReport:
     cleared = await asyncio.to_thread(restore_fs.clear_staged, request.app.state.settings, pack_id)
-    _plan_table(request).drop(pack_id)  # DEK 真丢
+    table = _plan_table(request)
+    # P0-7：登记「显式清除」——TTL 到期与被用户清除是两种 404 原因（R-028-04〔v1.4〕）。
+    table.mark_cleared(pack_id)
+    table.drop(pack_id)  # DEK 真丢
     return SitePackClearReport(pack_id=pack_id, cleared=cleared)
 
 
@@ -272,55 +281,78 @@ async def _finalize_run(
     dependencies=_PROTECTED,
 )
 async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteApplyReport:
-    """异步作业：分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
+    """异步作业：进程锁 → 分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
 
     **复核必须先于建 run**：先建 pending 再复核会命中自己那行（P0-2），首次恢复即
     409 并留下永远 pending 的幽灵行。
+
+    **P1-5 进程内互斥**：并发第二个请求在建 run **之前**被结构化拒绝（409
+    ``JOB_CONFLICT`` + ``data.reason=apply_in_progress``，不新增错误码）。锁覆盖整段
+    后台作业：这里 acquire、后台任务 finally release；请求中途任何异常由本层 finally
+    兜底释放，绝不留下永久占用的互斥位。
     """
-    table = _plan_table(request)
-    entry = site_restore_plan.assert_plan_fresh(table, payload.plan_fingerprint)
-    _assert_confirm(payload, entry)
-    await site_restore_apply.preflight_restore(request.app, entry, table)
-
-    repo = _run_repo(request)
-    run_id = await repo.create_run(
-        kind="restore", plan_fingerprint=payload.plan_fingerprint,
-        write_set=entry.write_set,
-    )
-    try:
-        await repo.update_run_report(
-            run_id, json.dumps({"run_id": run_id, "status": "pending"}, ensure_ascii=False),
-            status="pending",
+    # locked() 与 acquire() 之间没有 await：未上锁时 acquire 立即返回、不让出事件循环，
+    # 故这段「检查 + 获取」在单线程 asyncio 下是原子的（不会两个请求同时拿到锁）。
+    if _APPLY_LOCK.locked():
+        raise JobConflictError(
+            "已有全站恢复作业进行中，请等待当前作业结束后重试",
+            data={"reason": "apply_in_progress"},
         )
-    except Exception as exc:  # run 已建但没被后台任务接手 → 必须落终态（P0-2）
-        logger.exception("恢复作业登记失败")
-        await _finalize_run(repo, run_id, status="failed", error=_safe_run_error(exc))
-        raise
+    await _APPLY_LOCK.acquire()
+    handed_off = False
+    try:
+        table = _plan_table(request)
+        entry = site_restore_plan.assert_plan_fresh(table, payload.plan_fingerprint)
+        _assert_confirm(payload, entry)
+        await site_restore_apply.preflight_restore(request.app, entry, table)
 
-    async def _run() -> None:
+        repo = _run_repo(request)
+        run_id = await repo.create_run(
+            kind="restore", plan_fingerprint=payload.plan_fingerprint,
+            write_set=entry.write_set,
+        )
         try:
-            applied = await site_restore_apply.apply_site_restore(
-                request.app, payload.plan_fingerprint, table=table, run_id=run_id,
-                restic_probe=_restic_probe(request),
+            await repo.update_run_report(
+                run_id, json.dumps({"run_id": run_id, "status": "pending"}, ensure_ascii=False),
+                status="pending",
             )
-            if applied.status == "success":
-                await request.app.state.audit.record(
-                    AUDIT_SITE_IMPORT, target="site",
-                    detail=_import_audit_detail(applied),
-                    result="ok",
-                )
-        except asyncio.CancelledError:
-            await _finalize_run(repo, run_id, status="interrupted", error="恢复作业被中断")
-            raise
-        except Exception as exc:
-            logger.exception("全站恢复后台作业失败：%s", payload.plan_fingerprint[:12])
+        except Exception as exc:  # run 已建但没被后台任务接手 → 必须落终态（P0-2）
+            logger.exception("恢复作业登记失败")
             await _finalize_run(repo, run_id, status="failed", error=_safe_run_error(exc))
+            raise
 
-    asyncio.create_task(_run())
-    return SiteApplyReport(
-        run_id=run_id, status="pending", manifest_short="", restore_point_id=None,
-        units=[], write_counts={}, untouched_ok=True, error=None,
-    )
+        async def _run() -> None:
+            try:
+                applied = await site_restore_apply.apply_site_restore(
+                    request.app, payload.plan_fingerprint, table=table, run_id=run_id,
+                    restic_probe=_restic_probe(request),
+                )
+                if applied.status == "success":
+                    await request.app.state.audit.record(
+                        AUDIT_SITE_IMPORT, target="site",
+                        detail=_import_audit_detail(applied),
+                        result="ok",
+                    )
+            except asyncio.CancelledError:
+                await _finalize_run(repo, run_id, status="interrupted", error="恢复作业被中断")
+                raise
+            except Exception as exc:
+                logger.exception("全站恢复后台作业失败：%s", payload.plan_fingerprint[:12])
+                await _finalize_run(repo, run_id, status="failed", error=_safe_run_error(exc))
+            finally:
+                # 与表内 status='running' 双保险：后台作业一结束就放开进程锁。
+                if _APPLY_LOCK.locked():
+                    _APPLY_LOCK.release()
+
+        asyncio.create_task(_run())
+        handed_off = True
+        return SiteApplyReport(
+            run_id=run_id, status="pending", manifest_short="", restore_point_id=None,
+            units=[], write_counts={}, untouched_ok=True, error=None,
+        )
+    finally:
+        if not handed_off and _APPLY_LOCK.locked():
+            _APPLY_LOCK.release()
 
 
 @router.get(

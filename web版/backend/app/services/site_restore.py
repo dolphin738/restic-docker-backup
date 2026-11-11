@@ -77,7 +77,6 @@ from app.utils.restore_units import (
     Unit,
     UnitSet,
     build_units,
-    mirror_repo_ids,
     resolve_units,
 )
 from app.utils.time import utc_iso
@@ -678,42 +677,23 @@ def _close_selection(
 
 
 def _mirror_target_warnings(
-    state: Mapping[str, Any], repo_owner_ids: frozenset[str]
+    unit_set: UnitSet, repo_owner_ids: frozenset[str]
 ) -> list[str]:
-    """「任务引用了源机上不存在的镜像仓库」→ **非阻断**提示（D8 / 任务 #9 后半）。
+    """「任务引用了源机上不存在的镜像仓库」→ **非阻断**提示（D8 / P1-10）。
+
+    **单一事实源（P1-10）**：判定只发生在 W2 ``build_units``——G3 镜像仓缺包不再
+    静默丢边，而是摊成 ``UnitSet.advisories`` 的可判定缺口对象。本函数只按本次选择集
+    过滤并取可展示文案，不再自己解析 ``mirror_repo_ids`` 写第二份判定。
 
     已与 owner 对齐口径：这是源机的历史脏数据（``mirror_repo_ids`` 无外键、运行期本来
-    就容忍），它不构成「导出后用不了」，所以**不再 422 拦整站导出**，改为写进
-    ``manifest.warnings`` 并在 plan 里作为非阻断提示展示。
-
-    文案只写**显示名**（仓库名 / 任务名），不写 repo_id / 任务 id（R-028-02、S3）。
+    就容忍），它不构成「导出后用不了」，所以**不 422 拦整站导出**，只写进
+    ``manifest.warnings``。文案只含显示名，不写 repo_id / 任务 id（R-028-02、S3）。
     """
-    by_id = {str(row.get("id") or ""): row for row in state["repos"]}
-    known = set(by_id)
-    warnings: list[str] = []
-    seen: set[str] = set()
-    for task in state["tasks"]:
-        owner = str(task.get("repo_id") or "")
-        if owner not in repo_owner_ids:
-            continue
-        missing = [
-            target
-            for target in mirror_repo_ids(task)
-            if target not in known and target != owner
-        ]
-        if not missing:
-            continue
-        repo = by_id.get(owner) or {}
-        repo_name = str(repo.get("name") or "").strip() or "（未命名仓库）"
-        task_name = str(task.get("name") or "").strip() or "备份任务"
-        text = (
-            f"仓库「{repo_name}」的任务「{task_name}」引用了源机上不存在的镜像仓库，"
-            "该镜像依赖未随包导出（导出内容本身完整，恢复后请自行修正该任务的镜像设置）"
-        )
-        if text not in seen:
-            seen.add(text)
-            warnings.append(text)
-    return warnings
+    return [
+        advisory.detail
+        for advisory in unit_set.advisories
+        if advisory.owner_id in repo_owner_ids
+    ]
 
 
 def _filter_state_to_selection(
@@ -849,7 +829,7 @@ async def export_site_pack(
         for uid in closed
         if unit_set.by_id[uid].kind == KIND_REPO
     )
-    mirror_warnings = _mirror_target_warnings(state, repo_owners)
+    mirror_warnings = _mirror_target_warnings(unit_set, repo_owners)
     if mirror_warnings:
         # D8：源机历史脏数据不拦导出，只进 manifest.warnings（非阻断提示）
         state["warnings"].extend(mirror_warnings)

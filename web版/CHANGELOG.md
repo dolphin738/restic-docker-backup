@@ -4,6 +4,26 @@
 
 ## 未发布（2026-11-10）
 
+**批次 2：后端正确性与安全 7 项（2026-11-11，代码 + 门禁 + 真机 11/11 PASS 全部收口）**
+
+> 按《代码核查-v2实施落地-2026-11-11.md》§9 统一批次表执行（编号命名空间 §1.1）；批次 1 = `6cb9c35`。本批**未提交**（工作区约定 §4：git 写命令须负责人授权）。
+> **环境/验收边界（如实登记）**：Windows 侧全量 pytest 的 18 条失败均为平台差异（chmod 0600 在 Windows 恒 0666、`/proc`、HOME 路径、rclone 密码脚本），与本批改动无关；owner 放行 WSL 后已在 Linux 侧按 §10 完成真机复跑（见下）。
+
+- **1. §5 `P1-1` 单单元失败隔离**（最高风险）：`apply_site_restore` 从「单事务整批 `replace_unit`」改为**逐单元独立事务**——新增 `_unit_plans()` 按单元拆写集/state、`_assert_unit_write_sets()` 断言各份并集 == 整批写集（抄集 = 写集不变）；单元写失败只回退该单元并继续后续单元，报告 `units[]` 记 `failed` + 固定可操作文案（异常原文含 config key 名，绝不进报告/审计/日志，S3）。批次 1 的每单元进度落库仍在事务窗口外（不碰 D9）。`write_restored_files()` 增 `unit_ids` 只落该单元文件面；P0-1 的口令映射 fail-closed 提前到任何事务之前整批校验。`tests/test_restore_repo.py` 的「全量回滚」断言按新语义校准为「本单元事务回滚」，跨单元隔离由新用例守护。
+- **1b. 崩溃收敛仍成立（硬约束）**：恢复点 `state.json` 新增 `unit_write_sets`（逐单元写集分段）与 `file_faces`；`_unit_convergence()` 按分段调用同一套 `_db_matches()` 语义比对，**能判「部分单元已写」中间态** → 生产侧 `converge_on_startup_async()` 经 `_auto_restore_partial()` 复用 W7 回滚路径（`replace_unit` + `restore_jobs` + 写集内文件字节）确定性收敛到操作前，不落人工处置；老恢复点无分段字段 → 兼容整批三态。**两难未出现，无需上报 owner**。
+- **2. §5 `P1-2` 失败也删暂存/plan**：清理从成功分支移到 `finally`，覆盖成功 / 自检失败 / 单元写失败 / 取消 / 异常所有终态；`clear_staged` + `PlanTable.drop()` 真丢 DEK；清理异常不覆盖原异常。
+- **3. §5 `P1-4` 热生效四钩子**：`_hot_reload()` 补齐日志级别（`apply_log_level`）、`db.busy_timeout_ms`（`apply_busy_timeout`）、时区（`restic.set_timezone`）、rclone conf 加密态通道（按 conf 头 set/clear `RCLONE_PASSWORD_COMMAND`），连同既有 scheduler reload 与缓存失效共 6 个独立容错钩子；`HOT_RELOAD_HOOKS` 单一清单可断言。只重建进程内通道、不写 conf 本身。
+- **4. §5 `P1-5` apply 进程内互斥锁**：`site_restore_v2.py` 模块级 `asyncio.Lock`，路由在建 run 之前 `locked()`+`acquire()` 原子检查，并发第二请求 409 `JOB_CONFLICT` + `data.reason=apply_in_progress`（不新增错误码）；锁覆盖整段后台作业，后台任务 finally / 路由 finally 双重释放，与表内 `status='running'` 双保险。
+- **5. §5 `P1-6` conf 按写集过滤**：`snapshot_restore_files()` 增 `file_faces`，未选 global 时 conf / rclone.pass **抄都不抄**；`_restore_point_files()` 按 `state.json.file_faces` 二次过滤（老恢复点兼容全量）；回滚新代继承被用代 `file_faces`。新增**反向 sha256 断言**（未选 global 时 conf 字节前后全等），把 R-028-07 第三句钉到断言上。
+- **6. §5 `P1-10` W2 可判定缺口对象**：`restore_units.py` 新增 `UnitAdvisory` / `UnitSet.advisories` / `UnitPlan.advisories` / `GAP_MIRROR_REPO_ABSENT`；G3「镜像仓缺包」不再静默丢边，而是产出可判定对象（非阻断、不进 `gaps`、不拦导出，owner 裁决 D8）；导出侧 `_mirror_target_warnings()` 改为消费该对象、删掉自己的第二份 `mirror_repo_ids` 判定 → 单一事实源。
+- **7. P0-7 后端两码文案拆分**：`PlanTable.mark_cleared/was_cleared` + `site_restore_plan.staged_loss()`（单一事实源）把 404 拆成 `staged_cleared`（E80 / apply 结束）与 `staged_expired`（TTL / 重启清空），去掉 404 里误混的 `stale[]`；`SitePlanStaleError(stale=["expired"])` 文案补全「重新输入包口令 + 通常不必重新上传文件」；删 `constants.py` 的 `# 15 min`（R-028-11〔v1.4〕数字不写死，附源码检索断言）。
+- **测试**：新增 14 条回归（逐单元隔离 / 取消清理 / conf 反向 sha256 / 四钩子 / 两码分流 / plan 过期文案 / 源码时长检索 / `_unit_convergence` 四态 / 真库 partial 自动收敛 / 进程锁 409 / E80 与 TTL 端到端 / W2 advisory ×2）。
+- **门禁（本会话，Windows 侧）**：v2 相关 6 个测试文件 **170 passed / 3 skipped**（另 2 条 0600 权限断言在 Windows 恒 0666，平台差异）；全量 pytest **1544 passed / 3 skipped / 18 failed**（18 条全为平台差异，非本批回归）；`ruff check app tests` 全绿；`verify_redlines.sh` **20/20**；契约重生 `paths=81 / schemas=124`（仅 E75 description 随锁说明更新，结构零漂移）；**vitest 644/644（69 文件）、vue-tsc exit 0**。
+- **变异验证（强制，一次性完成）**：关闭单单元失败隔离 → `test_apply_isolates_failed_unit_and_continues` **红（exit 1）** → 字节级还原 → **绿（exit 0）**，源码零残留；脚本为临时产物，落在 `D:\agent\tmp` 不入库。
+- **真机复跑（WSL，2026-11-11 21:13）**：`rsync` 同步到 WSL 原生 ext4 工作树 → `.venv-linux` + `restic 0.19.1` 自检 → `.e2e/site_e2e.py` 完整 11 步（退出码 0）。**步 5 / 10 / 11 全部 PASS，连同其余 8 步 11/11 PASS**：步 5 apply 200 → `pending → running → success`、轮询 500 次数 0、`write_counts={repos:2, tasks:2, config:5}`、`untouched_ok=True`；步 10 `SIGKILL` → 重启 → `phase=committed` + `run=success`；步 11 到期 apply 409 `SITE_PLAN_STALE` + `stale:["expired"]`，**P0-7 新文案真机可见**（「预检已过期，请重新输入包口令并重新预检（通常不必重新上传文件）」），DEK 真丢后二次 apply 仍 409。步 8 补 `run.report.logged_out=True` 取证（B1-4：会话确实被清）。证据：`D:\agent\tmp\batch2-e2e-evidence\v2\report.md` / `report.json`（沙箱 `/tmp/e2e-site-20261111T131327Z`）。
+- **验收脚本两处判据校准（`.e2e/`，gitignore 不入库，如实留痕）**：首轮复跑 9/11 PASS，步 6/8 的 FAIL 经沙箱 DB 取证确认**非本批回归**——①步 6 旧判据 `all(u.ok)` 写于 D7 三态之前，把 global 单元合法的 `skipped/ok=False` 当失败；改为「无 failed 单元且至少一个 ok」。②步 8 旧判据要求 `POST /apply` 返回后旧 cookie **立即** 401，与 P0-2 起的异步作业模型冲突（清会话发生在后台任务 `_hot_reload`）；改为等旧 cookie 真的失效（≤30s）再重登，并补 `logged_out` 取证。首轮 DB 证据：主 apply `logged_out=False`、units 仅 global `skipped`；admin apply `logged_out=True`。校准后复跑 **11/11 PASS**。脚本尾部 `[缺陷]` 段是核查期内嵌的**静态历史归因文本**（`print(f"[缺陷] ...")`，行号指向旧代码），不是实时检测，勿误读为当前缺陷。
+- **待办**：按 §9 串行开批次 3（前端 12 条）、批次 4（十一歩落账收口）；经负责人授权后提交（工作区约定 §4）。
+
 **批次 1：后端 UI 数据源前置 B1-4/5/6 + §5 P1-9（2026-11-11，提交 `6cb9c35`）**
 
 > 按《代码核查-v2实施落地-2026-11-11.md》§9 统一批次表执行（编号命名空间 §1.1）。批次 0（编号勘误 + 批次整合）= 提交 `5d00ba9`。

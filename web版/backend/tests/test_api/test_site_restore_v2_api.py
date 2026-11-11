@@ -360,3 +360,77 @@ async def test_export_endpoint_is_v3_and_audits(site_app):
         "SELECT action FROM audit_logs WHERE action = ?", ("site.export",)
     )
     assert len(rows) >= 1
+
+
+# ---------------------------------------------------------------- 9 批次 2：进程锁 / 两码拆分
+
+
+@pytest.mark.asyncio
+async def test_apply_rejects_concurrent_request_with_structured_409(site_app, monkeypatch):
+    """P1-5：进程内互斥锁让并发第二个 apply 在建 run **之前**结构化拒绝。"""
+    from app.routers import site_restore_v2
+
+    ns = site_app
+    await finish_bootstrap(ns)
+    lock = asyncio.Lock()
+    monkeypatch.setattr(site_restore_v2, "_APPLY_LOCK", lock)
+    await lock.acquire()
+    try:
+        resp = await ns.client.post(
+            "/api/site-backup/apply",
+            json={"plan_fingerprint": "any", "confirm_short": "", "ack_snapshots": False},
+            headers=ORIGIN,
+        )
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "JOB_CONFLICT"
+        assert resp.json()["data"]["reason"] == "apply_in_progress"
+    finally:
+        lock.release()
+
+
+@pytest.mark.asyncio
+async def test_cleared_staging_returns_staged_cleared(site_app):
+    """P0-7：E80 显式清除 → 404 + staged_cleared（复用既有码，不新增）。"""
+    from app.services import site_restore
+
+    ns = site_app
+    await finish_bootstrap(ns)
+    report = await site_restore.export_site_pack(ns.app, PASSWORD)
+    staged = await ns.client.post(
+        "/api/site-backup/packs", json={"pack": report.pack}, headers=ORIGIN
+    )
+    assert staged.status_code == 200, staged.text
+    pack_id = staged.json()["pack_id"]
+    cleared = await ns.client.delete(
+        f"/api/site-backup/packs/{pack_id}", headers=ORIGIN
+    )
+    assert cleared.status_code == 200
+
+    resp = await ns.client.post(
+        "/api/site-backup/plan",
+        json={"pack_id": pack_id, "password": PASSWORD}, headers=ORIGIN,
+    )
+    assert resp.status_code == 404
+    assert resp.json()["data"]["reason"] == "staged_cleared"
+    assert resp.json()["data"]["action"] == "reupload"
+
+
+@pytest.mark.asyncio
+async def test_expired_staging_returns_staged_expired(site_app):
+    """P0-7：TTL 到期（非显式清除）→ 404 + staged_expired，两种原因可区分。"""
+    from app.services import restore_fs, site_restore
+
+    ns = site_app
+    await finish_bootstrap(ns)
+    report = await site_restore.export_site_pack(ns.app, PASSWORD)
+    blob = json.dumps(
+        report.pack, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    info = restore_fs.stage_pack(ns.app.state.settings, blob, ttl_seconds=0)
+
+    resp = await ns.client.post(
+        "/api/site-backup/plan",
+        json={"pack_id": info.pack_id, "password": PASSWORD}, headers=ORIGIN,
+    )
+    assert resp.status_code == 404
+    assert resp.json()["data"]["reason"] == "staged_expired"

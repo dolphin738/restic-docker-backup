@@ -590,7 +590,14 @@ class SitePlanStaleError(AppError):
             data["changed_units"] = list(changed_units)
         if plan_fingerprint:
             data["plan_fingerprint"] = plan_fingerprint
-        super().__init__(data=data)
+        # P0-7 / R-028-04〔v1.4〕：plan **过期**的文案不能只说「请重新预检」——
+        # 口令既不留页面也不留服务端，用户会以为点一下就回来；同时告知通常不必
+        # 重新上传文件（暂存 TTL > plan TTL）。文案不含任何写死的时长数字
+        # （R-028-11〔v1.4〕，阈值可配）。换包 / 目标机变动仍用通用失效文案。
+        message = None
+        if list(stale) == ["expired"]:
+            message = "预检已过期，请重新输入包口令并重新预检（通常不必重新上传文件）"
+        super().__init__(message, data=data)
 
 
 class SitePassfileIncompleteError(ValidationError):

@@ -340,7 +340,12 @@ def test_write_set_assert_target_rejects_out_of_scope():
 
 
 async def test_replace_unit_refuses_out_of_scope_row_and_rolls_back(tmp_path):
-    """state 里混入未勾选仓库 → assert_target 抛错 → 事务回滚，一条都不写。"""
+    """state 里混入未勾选仓库 → assert_target 抛错 → **该单元**事务回滚，一条都不写。
+
+    批次 2（P1-1）起 apply 是「逐单元独立事务」，整批不再共用一个事务：这里的
+    「无任何半状态」只对本单元事务成立；单元之间的失败隔离（失败单元回滚、其余单元
+    继续执行）由 test_apply_isolates_failed_unit_and_continues 覆盖。
+    """
     db = await _new_db(tmp_path)
     repo = RestoreRepo(db)
     state = _state()
@@ -352,7 +357,7 @@ async def test_replace_unit_refuses_out_of_scope_row_and_rolls_back(tmp_path):
             await repo.replace_unit(tx, _codes_for_default(), state)
 
     after = await repo.untouched_digest(WriteSet())
-    assert before == after  # 事务整体回滚，无任何半状态
+    assert before == after  # 本单元事务整体回滚，无任何半状态
     assert (await db.fetch_one("SELECT name FROM repos WHERE id = 'default'"))["name"] != "搬来的仓库"
     await db.close()
 

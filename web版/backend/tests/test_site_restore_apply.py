@@ -832,3 +832,288 @@ def test_normalize_rows_digest_ignores_runtime_columns():
     da = site_restore_apply.normalize_rows_digest(a, sort_key="id")
     assert da == site_restore_apply.normalize_rows_digest(b, sort_key="id")
     assert da != site_restore_apply.normalize_rows_digest(c, sort_key="id")
+
+
+# ---------------------------------------------------------------- 6 批次 2：正确性与安全
+# P1-1 逐单元失败隔离 / P1-2 失败也清理 / P1-4 热生效四钩子 / P1-6 conf 按写集
+# 过滤 / P0-7 两码文案拆分 / 崩溃收敛「部分单元已写」中间态。
+
+
+@pytest.mark.asyncio
+async def test_apply_isolates_failed_unit_and_continues(tmp_path, monkeypatch):
+    """P1-1：一个单元写入失败只回退该单元，其余单元继续执行、报告逐单元留痕。
+
+    变异验证的目标用例：把逐单元事务改回「单事务整批」或让失败直接中止，
+    本用例必须跑红（见 CHANGELOG 的批次 2 变异验证记录）。
+    """
+    from app.db.repositories import restore_repo as rr
+
+    app, settings, _db = _make_app(tmp_path, repo_ids=("default", "r2"))
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    stage, table, plan = await _plan(app, report.pack)
+    entry = table.get(plan.plan_fingerprint)
+    total_units = len(entry.selected_unit_ids)
+    assert total_units >= 4  # 2 个 repo 单元 + global + admin
+
+    original = rr.RestoreRepo.replace_unit
+    calls: list[WriteSet] = []
+
+    async def _flaky(self, tx, ws, state):
+        calls.append(ws)
+        if len(calls) == 2:
+            # 异常原文故意带 config key 名：S3 要求它绝不进报告 / 审计 / 日志。
+            raise ValueError("写集越界：config:secret_key 不在本次选中单元内")
+        return await original(self, tx, ws, state)
+
+    monkeypatch.setattr(rr.RestoreRepo, "replace_unit", _flaky)
+
+    applied = await site_restore_apply.apply_site_restore(
+        app, plan.plan_fingerprint, table=table
+    )
+
+    assert len(calls) == total_units              # 失败之后仍把剩余单元跑完
+    assert applied.status == "failed"
+    assert len(applied.units) == total_units      # 逐单元报告齐全（含失败单元）
+    failed = [unit for unit in applied.units if unit["status"] == "failed"]
+    assert len(failed) == 1
+    assert "写入失败" in failed[0]["reason"]
+    blob = json.dumps(applied.as_response(), ensure_ascii=False)
+    assert "secret_key" not in blob and "写集越界" not in blob   # S3 零泄漏
+    # owner 裁决：写入已按单元原子完成 → 恢复点仍可整体回滚
+    assert restore_fs.list_restore_points(settings)[0]["phase"] == "committed"
+    # P1-2：失败也删暂存 / plan（DEK 真丢），P0-7：登记为「已清除」
+    assert len(table) == 0
+    assert restore_fs.staged_pack_ids(settings) == ()
+    assert table.was_cleared(stage.pack_id)
+
+
+@pytest.mark.asyncio
+async def test_apply_cancellation_also_clears_staging_and_plan(tmp_path, monkeypatch):
+    """P1-2：取消也是终态，CancelledError 原样抛出且暂存 / plan 不留 DEK。"""
+    app, _settings, _db = _make_app(tmp_path)
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    stage, table, plan = await _plan(app, report.pack)
+
+    from app.db.repositories import restore_repo as rr
+
+    async def _cancel(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    # CancelledError 是 BaseException，不会被逐单元循环的 except Exception 吞掉，
+    # 会一路传到 apply 的取消分支 → finally 仍必须完成清理。
+    monkeypatch.setattr(rr.RestoreRepo, "replace_unit", _cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
+    assert len(table) == 0
+    assert restore_fs.staged_pack_ids(app.state.settings) == ()
+    assert table.was_cleared(stage.pack_id)
+
+
+def test_restore_point_files_does_not_touch_conf_when_global_not_selected(tmp_path):
+    """P1-6 反向 sha256 断言：未选 global 时 conf 字节前后全等（R-028-06）。"""
+    import hashlib
+
+    _app, settings, _db = _make_app(tmp_path)
+    conf = Path(settings.rclone_config)
+    conf.write_bytes(b"[target]\ntype = s3\n")
+    before = hashlib.sha256(conf.read_bytes()).hexdigest()
+    point = {
+        "state": {
+            "file_faces": {
+                "passfiles": ["default"], "conf": False, "rclone_pass": False,
+            }
+        },
+        "files": {
+            "rclone.conf": b"[from-pack]\ntype = local\n",
+            "rclone.pass": b"pack-secret",
+            "passfiles/default/password": b"old-secret",
+        },
+    }
+
+    site_restore_apply._restore_point_files(settings, point)
+
+    assert hashlib.sha256(conf.read_bytes()).hexdigest() == before
+    # 写集内的口令文件仍照常还原
+    assert settings.passfile_path("default").read_bytes() == b"old-secret"
+
+
+@pytest.mark.asyncio
+async def test_hot_reload_rebuilds_all_runtime_channels(tmp_path, monkeypatch):
+    """P1-4：日志级别 / busy_timeout / 时区 / conf 加密态四通道全部重建。"""
+    from app.services import log_control, rclone_crypto
+    from app.services import rclone as rclone_mod
+
+    app, settings, _db = _make_app(tmp_path)
+    state = app.state
+    calls: dict[str, object] = {}
+    values = {
+        "timezone": "Asia/Shanghai",
+        "log.level": "DEBUG",
+        "db.busy_timeout_ms": "4321",
+    }
+
+    async def _get(key):
+        return values.get(key)
+
+    async def _busy(value):
+        calls["busy_timeout"] = value
+
+    state.config_repo.get_value = _get
+    state.db.apply_busy_timeout = _busy
+    state.restic.set_timezone = lambda value: calls.__setitem__("timezone", value)
+    monkeypatch.setattr(
+        log_control, "apply_log_level", lambda value: calls.__setitem__("log_level", value)
+    )
+    monkeypatch.setattr(rclone_mod, "conf_encrypted", lambda _path: True)
+    pass_path = tmp_path / "rclone.pass"
+    pass_path.write_bytes(b"pass")
+    monkeypatch.setattr(rclone_crypto, "resolve_pass_path", lambda _s: pass_path)
+    monkeypatch.setattr(
+        rclone_crypto, "set_password_command_env",
+        lambda path: calls.__setitem__("conf_channel", str(path)),
+    )
+    monkeypatch.setattr(
+        rclone_crypto, "clear_password_command_env",
+        lambda: calls.__setitem__("conf_channel", "cleared"),
+    )
+
+    assert {
+        "scheduler", "timezone", "log_level", "busy_timeout", "rclone_conf", "caches",
+    } == set(site_restore_apply.HOT_RELOAD_HOOKS)
+    await site_restore_apply._hot_reload(app, WriteSet())
+
+    assert calls["timezone"] == "Asia/Shanghai"
+    assert calls["log_level"] == "DEBUG"
+    assert calls["busy_timeout"] == 4321
+    assert calls["conf_channel"] == str(pass_path)
+
+    # conf 回到明文态 → 通道必须清掉，不能沿用旧口令命令
+    monkeypatch.setattr(rclone_mod, "conf_encrypted", lambda _path: False)
+    await site_restore_apply._hot_reload(app, WriteSet())
+    assert calls["conf_channel"] == "cleared"
+
+
+def test_staged_loss_splits_cleared_and_expired():
+    """P0-7：TTL 到期 / 显式清除两个 404 原因可区分（不新增错误码）。"""
+    table = site_restore_plan.PlanTable()
+    message, reason = site_restore_plan.staged_loss(table, "pack-1")
+    assert reason == "staged_expired" and "重新上传" in message
+
+    table.mark_cleared("pack-1")
+    message, reason = site_restore_plan.staged_loss(table, "pack-1")
+    assert reason == "staged_cleared" and "重新上传" in message
+    # 未登记清除的其它包仍是「过期」，不因全局状态被串味
+    assert site_restore_plan.staged_loss(table, "pack-2")[1] == "staged_expired"
+
+
+def test_plan_expiry_message_asks_for_password_again():
+    """P0-7：plan 过期文案补全「重输包口令 + 通常不必重新上传文件」。"""
+    expired = SitePlanStaleError(stale=["expired"])
+    assert "重新输入包口令" in expired.message
+    assert "通常不必重新上传文件" in expired.message
+    assert expired.data["stale"] == ["expired"]
+    swapped = SitePlanStaleError(stale=["pack"])
+    assert "重新输入包口令" not in swapped.message
+
+
+def test_source_text_has_no_hardcoded_plan_minutes():
+    """R-028-11〔v1.4〕：源码文案里「15 + 分钟」组合出现次数 = 0。"""
+    import re
+
+    from app import constants
+
+    text = Path(constants.__file__).read_text(encoding="utf-8")
+    assert re.search(r"15\s*(?:min|分钟)", text, re.IGNORECASE) is None
+
+
+def test_unit_convergence_detects_partial_state():
+    """P1-1 硬约束：_db_matches 语义比对能判「部分单元已写」中间态。"""
+    unit_write_sets = [
+        {"repo_ids": ["default"], "config_keys": [], "admin": False, "forms": False},
+        {"repo_ids": ["r2"], "config_keys": [], "admin": False, "forms": False},
+    ]
+    target = {"repos": [
+        {"id": "default", "name": "新-default"}, {"id": "r2", "name": "新-r2"},
+    ]}
+    tables = {"repos": [
+        {"id": "default", "name": "旧-default"}, {"id": "r2", "name": "旧-r2"},
+    ]}
+    snapshot = {"target": target, "tables": tables}
+
+    assert site_restore_apply._unit_convergence(
+        {"repos": list(target["repos"])}, snapshot, unit_write_sets
+    ) == "committed"
+    assert site_restore_apply._unit_convergence(
+        {"repos": list(tables["repos"])}, snapshot, unit_write_sets
+    ) == "restored"
+    # 混合态必须判 partial（旧整批比对会误判成 manual → 退回人工处置）
+    mixed = {"repos": [
+        {"id": "default", "name": "新-default"}, {"id": "r2", "name": "旧-r2"},
+    ]}
+    assert site_restore_apply._unit_convergence(
+        mixed, snapshot, unit_write_sets
+    ) == "partial"
+    tampered = {"repos": [
+        {"id": "default", "name": "被外部改过"}, {"id": "r2", "name": "旧-r2"},
+    ]}
+    assert site_restore_apply._unit_convergence(
+        tampered, snapshot, unit_write_sets
+    ) == "manual"
+
+
+@pytest.mark.asyncio
+async def test_converge_async_auto_restores_partial(tmp_path):
+    """P1-1：崩在逐单元事务之间 → 启动期确定性收敛到操作前（不落人工处置）。"""
+    app, settings, db = await _converge_app(tmp_path)
+    try:
+        repo = RestoreRepo(db)
+        ws = WriteSet(repo_ids=("default",), admin=True)
+        await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("旧",))
+        await db.write("UPDATE admin_account SET password_hash = ? WHERE id = 1", ("old-hash",))
+        old_rows = await repo.snapshot_write_set(ws)
+        await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("新",))
+        await db.write("UPDATE admin_account SET password_hash = ? WHERE id = 1", ("new-hash",))
+        target_rows = await repo.snapshot_write_set(ws)
+        # 混合现场：repo 单元已写、admin 单元还没写
+        await db.write("UPDATE admin_account SET password_hash = ? WHERE id = 1", ("old-hash",))
+
+        target = {
+            "repos": target_rows["repos"],
+            "admin_account": target_rows["admin_account"],
+        }
+        pid = restore_fs.create_restore_point(
+            settings, kind="restore", unit_names=["默认仓库", "管理员账户"],
+            plan_fingerprint="fp-partial", manifest_short="abc123def456",
+            write_set=json.loads(ws.as_json()), tables=old_rows, target=target,
+            files={},
+            unit_write_sets=[
+                json.loads(WriteSet(repo_ids=("default",)).as_json()),
+                json.loads(WriteSet(admin=True).as_json()),
+            ],
+            file_faces={"passfiles": [], "conf": False, "rclone_pass": False},
+        )
+        run_id = await repo.create_run(
+            kind="restore", plan_fingerprint="fp-partial", write_set=ws,
+            restore_point_id=pid,
+        )
+        await repo.update_run_report(
+            run_id, json.dumps({"run_id": run_id, "status": "running"}),
+            status="running", restore_point_id=pid,
+        )
+
+        results = await site_restore_apply.converge_on_startup_async(app)
+
+        assert results[0].verdict == site_restore_apply.CONV_RESTORED
+        assert "部分单元已写入" in results[0].detail
+        assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "interrupted"
+        row = await db.fetch_one("SELECT name FROM repos WHERE id = 'default'")
+        assert row["name"] == "旧"
+        admin = await db.fetch_one("SELECT password_hash FROM admin_account WHERE id = 1")
+        assert admin["password_hash"] == "old-hash"
+        run = await repo.get_run(run_id)
+        assert run["status"] == "interrupted"
+        assert run["finished_at"]
+        # _unit_convergence 的输入确实被写进恢复点（不是靠测试注入的临时状态）
+        assert len(restore_fs.read_restore_point(settings, pid)["state"]["unit_write_sets"]) == 2
+    finally:
+        await db.close()

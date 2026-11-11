@@ -24,6 +24,7 @@ from app.utils.restore_units import (
     G4_REASON,
     GAP_EMPTY_SELECTION,
     GAP_GLOBAL_REQUIRED,
+    GAP_MIRROR_REPO_ABSENT,
     GAP_MIRROR_REPO_MISSING,
     GAP_RCLONE_REMOTE_UNREACHABLE,
     GAP_TASK_REPO_UNKNOWN,
@@ -464,3 +465,47 @@ def test_pack_salt_accepts_base64_form():
     b64 = build_units(_pack(), base64.b64encode(SALT).decode("ascii"))
 
     assert raw.unit_ids == b64.unit_ids
+
+
+# ---------------------------------------------------------------- 10 P1-10 可判定缺口对象
+
+
+def test_g3_absent_mirror_repo_produces_decidable_advisory():
+    """P1-10：镜像仓缺包不再静默丢边，产出**可判定**的缺口对象（非阻断）。
+
+    旧实现用 ``if mirror_id in repos`` 直接跳过，导出侧只好另写一份判定；现在 W2
+    是单一事实源，且该缺口不进 ``gaps``（不拦整站导出，owner 裁决 D8）。
+    """
+    pack = _pack(tasks=[
+        {"id": 1, "repo_id": "default", "name": "默认任务", "mirror_repo_ids": "[]"},
+        {"id": 2, "repo_id": "r1", "name": "镜像任务", "mirror_repo_ids": '["ghost"]'},
+    ])
+    unit_set = build_units(pack, SALT)
+
+    assert [adv.code for adv in unit_set.advisories] == [GAP_MIRROR_REPO_ABSENT]
+    adv = unit_set.advisories[0]
+    assert adv.owner_id == "r1"                    # 内部归属，不进任何 UI 文案
+    assert "ghost" not in adv.detail               # 不写 repo_id 句柄（R-028-02 / S3）
+    assert "NAS 备份" in adv.detail and "镜像任务" in adv.detail
+    assert unit_set.gaps == ()                     # 非阻断
+
+    plan = resolve_units(pack, None, pack_salt=SALT)
+    assert plan.ok                                 # 导出侧防御性复核不会被 422 拦
+    assert plan.advisories == unit_set.advisories  # 单一事实源透传
+
+
+def test_mirror_warnings_consume_w2_advisories():
+    """P1-10：导出侧 warnings 直接消费 W2 缺口对象，不再另写一份 mirror 判定。"""
+    from app.services.site_restore import _mirror_target_warnings
+
+    pack = _pack(tasks=[
+        {"id": 2, "repo_id": "r1", "name": "镜像任务", "mirror_repo_ids": '["ghost"]'},
+    ])
+    unit_set = build_units(pack, SALT)
+
+    warnings = _mirror_target_warnings(unit_set, frozenset({"r1"}))
+    assert len(warnings) == 1
+    assert "镜像仓库" in warnings[0]
+    assert "ghost" not in warnings[0]
+    # 未选中的仓库不进本次 warnings（按选择集过滤）
+    assert _mirror_target_warnings(unit_set, frozenset({"default"})) == []

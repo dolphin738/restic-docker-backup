@@ -1594,10 +1594,15 @@ export interface paths {
         put?: never;
         /**
          * E75 执行（异步作业；四道复核 + 分级确认 + run 记录）
-         * @description 异步作业：分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
+         * @description 异步作业：进程锁 → 分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
          *
          *     **复核必须先于建 run**：先建 pending 再复核会命中自己那行（P0-2），首次恢复即
          *     409 并留下永远 pending 的幽灵行。
+         *
+         *     **P1-5 进程内互斥**：并发第二个请求在建 run **之前**被结构化拒绝（409
+         *     ``JOB_CONFLICT`` + ``data.reason=apply_in_progress``，不新增错误码）。锁覆盖整段
+         *     后台作业：这里 acquire、后台任务 finally release；请求中途任何异常由本层 finally
+         *     兜底释放，绝不留下永久占用的互斥位。
          */
         post: operations["apply_restore_api_site_backup_apply_post"];
         delete?: never;

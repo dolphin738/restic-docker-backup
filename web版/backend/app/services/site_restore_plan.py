@@ -203,12 +203,28 @@ class PlanTable:
 
     def __init__(self) -> None:
         self._entries: dict[str, PlanEntry] = {}
+        # P0-7：登记「被显式清除」的 pack_id（E80 / apply 结束即删）。TTL 到期与
+        # 「被用户清除」是两种不同原因，404 的 data.reason 必须能分开
+        # （R-028-04〔v1.4〕：两处过期两个语义，复用既有码、不新增）。重启即空：
+        # 启动会清空整个暂存区，此时退回 staged_expired 语义正确。
+        self._cleared: set[str] = set()
 
     def put(self, entry: PlanEntry) -> None:
         old = self._entries.get(entry.pack_id)
         if old is not None:
             old.drop_dek()
         self._entries[entry.pack_id] = entry
+        # 同一个包重新预检＝包还在，旧的「已清除」标记不该再生效。
+        self._cleared.discard(entry.pack_id)
+
+    def mark_cleared(self, pack_id: str) -> None:
+        """登记一次**显式清除**（不是 TTL 到期）：供 404 分流 staged_cleared。"""
+        if len(self._cleared) >= 1024:  # 进程内存不无限增长；最坏退回 expired 语义
+            self._cleared.clear()
+        self._cleared.add(pack_id)
+
+    def was_cleared(self, pack_id: str) -> bool:
+        return pack_id in self._cleared
 
     def get(self, plan_fingerprint: str) -> PlanEntry | None:
         """按指纹取条目；已过期则**主动丢 DEK**并从表中删除，返回 None。"""
@@ -249,6 +265,21 @@ _default_table = PlanTable()
 def get_plan_table() -> PlanTable:
     """返回进程内 plan 表单例（W8 路由层共用同一实例）。"""
     return _default_table
+
+
+def staged_loss(table: PlanTable | None, pack_id: str) -> tuple[str, str]:
+    """暂存失联 404 的**两码拆分**（P0-7 / R-028-04〔v1.4〕，单一事实源）。
+
+    「TTL 到期 / 重启清空」与「用户点了立即清除 / apply 执行完即删」是两种不同原因，
+    PRD 要求 404 带可区分的结构化原因，前端才能把用户导回正确下一步。两处都**复用**
+    既有 404 ``NOT_FOUND``，不新增错误码；plan 失效走另一条 409 ``SITE_PLAN_STALE``。
+
+    Returns:
+        ``(message, reason)``，reason ∈ ``{"staged_cleared", "staged_expired"}``。
+    """
+    if table is not None and table.was_cleared(pack_id):
+        return "暂存包已被清除，请重新上传包（重新选择文件后上传）", "staged_cleared"
+    return "暂存包已过期或不存在，请重新上传包", "staged_expired"
 
 
 # ---------------------------------------------------------------- 内部工具
@@ -422,10 +453,8 @@ async def plan_site_restore(
     # 1) 读暂存包（不落 /data；访问懒清扫；sha256 对齐 pack_sha256）
     staged = restore_fs.read_staged(settings, pack_id)
     if staged is None:
-        raise NotFoundError(
-            "暂存包已过期或已被清除，请重新上传包",
-            data={"reason": "staged_expired", "action": "reupload"},
-        )
+        message, reason = staged_loss(plan_table, pack_id)
+        raise NotFoundError(message, data={"reason": reason, "action": "reupload"})
     raw, stage_info = staged
     try:
         pack = json.loads(raw.decode("utf-8"))
