@@ -63,6 +63,16 @@ async function onRollback(point: SiteRestorePointOut): Promise<void> {
   }
 }
 
+/** 打磨 #9：恢复点时间按**本地时区**显示（MM-DD HH:mm），原始 ISO 放 title 备查。
+ * 解析失败原样返回——显示不了不该比显示错更糟。 */
+function formatPointTime(iso: string | null): string {
+  if (!iso) return '—'
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return iso
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
 function statusLabel(status: string): string {
   if (status === '可回滚') return t('settings.siteRestore.pointStatus.available')
   if (status === '已被使用') return t('settings.siteRestore.pointStatus.used')
@@ -89,7 +99,7 @@ watch(() => props.version, () => { void refresh() })
     </n-text>
 
     <div v-for="point in points" :key="point.point_id" class="site-restore__point" data-testid="point-row">
-      <n-text depth="3">{{ point.created_at }}</n-text>
+      <n-text depth="3" :title="point.created_at" data-testid="point-time">{{ formatPointTime(point.created_at) }}</n-text>
       <n-text>{{ point.unit_names.join('、') }}</n-text>
       <n-text depth="3">{{ point.manifest_short }}</n-text>
       <n-tag :type="statusType(point.status)" size="small">{{ statusLabel(point.status) }}</n-tag>
