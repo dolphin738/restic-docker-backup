@@ -4278,6 +4278,10 @@ export interface components {
         /**
          * SiteUnitRow
          * @description plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。
+         *
+         *     ``state_code`` 是机读三态（打磨 #10）：接口不再回中文字面量，展示文案由前端
+         *     i18n 决定；未选中的单元为 ``untouched``。旧字段 ``state`` 已移除（无外部消费方，
+         *     双写会留两套真相）。
          */
         SiteUnitRow: {
             /**
@@ -4297,8 +4301,8 @@ export interface components {
             kind: string;
             /** Name */
             name: string;
-            /** State */
-            state?: string | null;
+            /** State Code */
+            state_code?: ("added" | "overwritten" | "untouched") | null;
             /** Unit Id */
             unit_id: string;
         };

@@ -250,8 +250,8 @@ async def test_plan_decrypts_all_meta_and_reports_three_states(tmp_path):
     assert plan.untouched == ()
     # 逐单元断言（§6 P2-14 的教训：`"新增" in states or "覆盖" in states` 这种宽断言
     # 恰好放过了「三态恒新增」，不许再用）
-    states = {row["kind"]: row["state"] for row in plan.selected}
-    assert states == {"repo": "覆盖", "global": "新增", "admin": "覆盖"}
+    states = {row["kind"]: row["state_code"] for row in plan.selected}
+    assert states == {"repo": "overwritten", "global": "added", "admin": "overwritten"}
     # meta 全部解密后，显示名不是不透明 unit_id
     assert all(row["name"] != row["unit_id"] for row in plan.selected)
 
@@ -285,11 +285,11 @@ async def test_plan_existing_repo_is_overwrite_with_counts_and_L1(tmp_path):
 
     by_kind = {row["kind"]: row for row in plan.selected}
     assert set(by_kind) == {"repo", "global"}
-    assert by_kind["repo"]["state"] == "覆盖"
+    assert by_kind["repo"]["state_code"] == "overwritten"
     assert by_kind["repo"]["existing"]["tasks"] == 3
     assert by_kind["repo"]["existing"]["jobs"] == 2
     assert by_kind["repo"]["existing"]["passfile"]
-    assert by_kind["global"]["state"] == "覆盖"
+    assert by_kind["global"]["state_code"] == "overwritten"
     assert by_kind["global"]["existing"]["config_rows"] == 4
     assert plan.confirm_level == "L1"
     assert plan.untouched == ()
@@ -331,7 +331,7 @@ async def test_plan_untouched_is_positive_list_when_partially_selected(tmp_path)
 
     assert [row["unit_id"] for row in plan.selected] == [admin_uid]
     assert len(plan.untouched) == 2  # 正面清单，不是「其余」的空
-    assert all(row["state"] == "不触碰" for row in plan.untouched)
+    assert all(row["state_code"] == "untouched" for row in plan.untouched)
 
 
 # ---------------------------------------------------------------- 3 指纹
@@ -369,16 +369,16 @@ async def test_plan_fingerprint_stable_for_same_inputs(tmp_path):
 @pytest.mark.asyncio
 async def test_confirm_levels_l0_l1_l2():
     l0 = site_restore_plan.confirm_level(
-        [{"state": "新增", "counts": {}}], has_admin=False, has_creds=False
+        [{"state_code": "added", "counts": {}}], has_admin=False, has_creds=False
     )
     l1 = site_restore_plan.confirm_level(
-        [{"state": "覆盖", "counts": {}}], has_admin=False, has_creds=False
+        [{"state_code": "overwritten", "counts": {}}], has_admin=False, has_creds=False
     )
     l2_admin = site_restore_plan.confirm_level(
-        [{"state": "新增", "counts": {}}], has_admin=True, has_creds=False
+        [{"state_code": "added", "counts": {}}], has_admin=True, has_creds=False
     )
     l2_creds = site_restore_plan.confirm_level(
-        [{"state": "新增", "counts": {"creds": 1}}], has_admin=False, has_creds=True
+        [{"state_code": "added", "counts": {"creds": 1}}], has_admin=False, has_creds=True
     )
 
     assert (l0, l1, l2_admin, l2_creds) == ("L0", "L1", "L2", "L2")
@@ -388,7 +388,7 @@ async def test_confirm_levels_l0_l1_l2():
 async def test_empty_cred_group_does_not_trigger_l2(tmp_path):
     """R-028-05 回归护栏：空凭据组（creds=0）不能让 L2 成为默认档。"""
     level = site_restore_plan.confirm_level(
-        [{"state": "新增", "counts": {"creds": 0}}], has_admin=False, has_creds=False
+        [{"state_code": "added", "counts": {"creds": 0}}], has_admin=False, has_creds=False
     )
     assert level == "L0"
 

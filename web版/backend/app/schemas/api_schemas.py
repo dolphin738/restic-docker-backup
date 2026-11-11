@@ -1574,12 +1574,17 @@ class SitePackUploadReport(_Base):
 
 
 class SiteUnitRow(_Base):
-    """plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。"""
+    """plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。
+
+    ``state_code`` 是机读三态（打磨 #10）：接口不再回中文字面量，展示文案由前端
+    i18n 决定；未选中的单元为 ``untouched``。旧字段 ``state`` 已移除（无外部消费方，
+    双写会留两套真相）。
+    """
 
     unit_id: str
     name: str
     kind: str
-    state: str | None = None
+    state_code: Literal["added", "overwritten", "untouched"] | None = None
     counts: dict[str, int] = Field(default_factory=dict)
     existing: dict[str, Any] = Field(default_factory=dict)
     auto_included: bool = False

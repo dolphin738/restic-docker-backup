@@ -4596,7 +4596,7 @@
       },
       "SiteUnitRow": {
         "additionalProperties": false,
-        "description": "plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。",
+        "description": "plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。\n\n``state_code`` 是机读三态（打磨 #10）：接口不再回中文字面量，展示文案由前端\ni18n 决定；未选中的单元为 ``untouched``。旧字段 ``state`` 已移除（无外部消费方，\n双写会留两套真相）。",
         "properties": {
           "auto_included": {
             "default": false,
@@ -4623,16 +4623,21 @@
             "title": "Name",
             "type": "string"
           },
-          "state": {
+          "state_code": {
             "anyOf": [
               {
+                "enum": [
+                  "added",
+                  "overwritten",
+                  "untouched"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "State"
+            "title": "State Code"
           },
           "unit_id": {
             "title": "Unit Id",

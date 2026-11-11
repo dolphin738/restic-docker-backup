@@ -69,6 +69,9 @@ __all__ = [
     "CONFIRM_L1",
     "CONFIRM_L2",
     "STALE_EXPIRED",
+    "STATE_ADDED",
+    "STATE_OVERWRITTEN",
+    "STATE_UNTOUCHED",
     "PlanEntry",
     "PlanReport",
     "PlanTable",
@@ -83,6 +86,13 @@ __all__ = [
 CONFIRM_L0 = "L0"   # 全为新增 → 单击确认
 CONFIRM_L1 = "L1"   # 存在覆盖 → 输入包指纹短码
 CONFIRM_L2 = "L2"   # 含 admin 或「实际有凭据值」的单元 → L1 + 快照不迁移勾选
+
+# 三态的机读码（打磨 #10）：接口只回码，中文/英文文案由前端 i18n 决定。
+# 之前直接回「新增 / 覆盖 / 不触碰」中文字面量，前端拿它做字符串比较——
+# 改一个字后端内部确认档与前端配色会一起静默失效（覆盖项可能被当纯新增单击确认）。
+STATE_ADDED = "added"
+STATE_OVERWRITTEN = "overwritten"
+STATE_UNTOUCHED = "untouched"
 
 # data.stale 的取值（W8 立 SITE_PLAN_STALE 时按此对齐）
 STALE_EXPIRED = "expired"
@@ -322,14 +332,14 @@ def _target_fingerprint(probe: dict[str, Any], present_units: list[dict[str, Any
 
 
 def _state_for(fingerprint: str, present: frozenset[str]) -> str:
-    """三态：新增 / 覆盖（单元在目标机是否已有对应对象）。
+    """三态机读码：``added`` / ``overwritten``（单元在目标机是否已有对应对象）。
 
     判据是**owner 指纹是否落在目标机已有指纹集合里**（P0-3）：旧实现拿不透明
     ``unit_id`` 去比真实 ``repo_ids``，两边永远不可能相等 → 恒「新增」、L1 永不
     触发、单击确认就能覆写目标机已有仓库。指纹由同一 ``owner_fingerprint(salt, …)``
     在导出侧（写 meta）与 plan 侧（算目标机已有集合）派生，故可比。
     """
-    return "覆盖" if fingerprint in present else "新增"
+    return STATE_OVERWRITTEN if fingerprint in present else STATE_ADDED
 
 
 def _target_index(probe: dict[str, Any], pack_salt: bytes) -> dict[str, dict[str, int]]:
@@ -364,14 +374,14 @@ def _target_index(probe: dict[str, Any], pack_salt: bytes) -> dict[str, dict[str
 
 
 def _existing_objects(
-    kind: str, state: str, stats: dict[str, int] | None, probe: dict[str, Any]
+    kind: str, state_code: str, stats: dict[str, int] | None, probe: dict[str, Any]
 ) -> dict[str, Any]:
     """覆盖项「将被替换的现有对象」（R-028-04；不回任何凭据值 / 条目 ID / key 名）。
 
     覆盖态的计数来自目标机现状（``stats``），**不是**包内计数：用户要看到的是
     「点下去会替掉我现有的什么」，用包内数字回答等于没答（P0-3 的第二个缺口）。
     """
-    if state != "覆盖":
+    if state_code != STATE_OVERWRITTEN:
         return {"hint": "目标机不存在该单元，本次为纯新增"}
     stats = stats or {}
     if kind == KIND_REPO:
@@ -399,7 +409,7 @@ def confirm_level(selected: list[dict[str, Any]], *, has_admin: bool, has_creds:
     """
     if has_admin or has_creds:
         return CONFIRM_L2
-    if any(row["state"] == "覆盖" for row in selected):
+    if any(row["state_code"] == STATE_OVERWRITTEN for row in selected):
         return CONFIRM_L1
     return CONFIRM_L0
 
@@ -509,13 +519,13 @@ async def plan_site_restore(
         }
         if row["unit_id"] in selected_set:
             fingerprint = row["owner_fingerprint"]
-            item["state"] = _state_for(fingerprint, present)
+            item["state_code"] = _state_for(fingerprint, present)
             item["existing"] = _existing_objects(
-                row["kind"], item["state"], target_index.get(fingerprint), probe
+                row["kind"], item["state_code"], target_index.get(fingerprint), probe
             )
             selected_rows.append(item)
         else:
-            item["state"] = "不触碰"
+            item["state_code"] = STATE_UNTOUCHED
             untouched_rows.append(item)
 
     # target_fingerprint 是「目标机现状」摘要，必须与本次勾选无关（§10.9.5）：
@@ -660,7 +670,7 @@ def unit_present_rows(
     return [
         {
             "unit_id": row["unit_id"],
-            "exists": _state_for(row["owner_fingerprint"], present) == "覆盖",
+            "exists": _state_for(row["owner_fingerprint"], present) == STATE_OVERWRITTEN,
             "counts_hash": _sha(row["counts"]),
         }
         for row in catalog
