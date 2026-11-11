@@ -4,6 +4,18 @@
 
 ## 未发布（2026-11-10）
 
+**批次 B1（后端）：三态 / 单元选择 / 崩溃收敛 + 三处口径返工（2026-11-11，提交 `3f69e0a`）**
+
+- **P0-3 plan 三态真值**：新增 `pack_v3.owner_fingerprint(salt, owner_id)`（与 `unit_id_for` 同源同长、独立域分隔），**只写进加密 meta 块、不进明文 manifest**；plan 用**同一派生函数**把 `probe` 的真实 `repo_ids` 预计算成指纹集合再比，不再拿不透明 `unit_id` 比真实 id → 覆盖 / 新增 / 不触碰三态成立、L1 在真实重叠时触发。覆盖项由 `_existing_objects` 给出目标机现状计数（任务 / 历史作业 / 凭据组 / 密码文件将被覆写），原料来自 `plan_probe` 新增的 `repo_stats` 与 `config_keys_with_value`（凭据归属走新增 `crypto.cred_owner_counts()`，不写第二份 prefix 判定）。缺指纹的老包 422（`unit_catalog`），不按「新增」兼容。
+- **P0-4 导出单元级选择 + 依赖自动闭包**（按 PRD R-028-02 / R-028-14，不是「缺依赖报错」）：`_close_selection()` 按 require 边（G3 镜像仓 / G4 rclone→global / G5 repo:default→global）**自动加入**必需依赖，`auto_included` 恒存在（显式勾选 false，自动加入 true）+ `inclusion_reason` 只含显示名（`repos.name` 为空时回退「另一个仓库」，绝不写 unit_id / repo_id）；`include_rclone=False` 时整段 G4 不判；文件面读取**在闭包之后**且只读闭包内仓库（先读文件会把 fail-closed 用在错对象上）；`manifest.units` 恰为闭包后集合。只有未知/歧义标识、真结构性断链（G1 + 镜像仓在源机不存在 `MIRROR_REPO_MISSING`）、显式空集才 422。`restore_units.mirror_repo_ids()` 作为公开出口。
+- **P0-6 崩溃收敛接线**：新增 `converge_on_startup_async(app)` —— 逐恢复点按**它自己的 write_set** 经 `RestoreRepo.read_point_state()` 读现场行 → 三态判定 → `_settle_run()` 落 run 终态（committed→success / restored→interrupted / manual→failed + 原因）；读不到就 manual + `logger.warning`（不静默）；`interrupt_stale_runs()` 兜住「建 run 之后、建恢复点之前」崩掉的活跃 run。`main.py` lifespan 改调 async 版（不再传 `db_state=None`）。
+- **返工 ① verify 失败不再记 success**（owner 裁决）：只要有单元 `ok=false` → run 终态 `failed`，错误文案只含分类 + 计数 + 「可整体回滚」指引；**恢复点仍 committed/available，回滚入口可用**（docstring 写明这层语义）；取消仍 `interrupted`。连带把 API 用例 `test_apply_first_run_is_not_409_and_reaches_terminal` 的 `== "success"` 改为 `failed`（该用例 restic 二进制指向解释器，自检必然失败，旧断言正是「失败也算成功」的恒真式）。
+- **返工 ② 契约 docstring**：`SitePackExportRequest.units` 改为 **owner 口径**（`repo_id` / `"global"` / `"admin"`），并写明「unit_id 由导出时随机 salt 派生、前端不可能预知；响应 manifest 里仍是 unit_id」；契约重生 paths=81 / schemas=124。
+- **顺带修 P1-3**：apply 复核②改为**重探测目标机**（`_recompute_present_units`），不再复用 plan 的 `present_units`（近似恒真）。
+- **测试**：新增/改名 9 条（`test_plan_existing_repo_is_overwrite_with_counts_and_L1`、`test_plan_marks_auto_included_units_from_pack_meta`、`test_export_selection_auto_includes_required_units`、`test_export_selection_structural_mirror_gap_is_422`、`test_export_selection_explicit_unknown_unit_is_422`、`test_export_without_rclone_does_not_gate_on_conf_passphrase`、`test_apply_with_failed_verify_unit_marks_run_failed_but_keeps_rollback`、`test_preflight_reprobes_target_machine_between_plan_and_apply`、`test_converge_async_*` 四例）；删除 §6 P2-14 的宽断言 `"新增" in states or "覆盖" in states`；两条关键用例做过变异验证（把修复回退 → 用例变红）。
+- **门禁**：WSL 全量 pytest **1523 passed**（1500 → +23）、`ruff` 全绿、`verify_redlines.sh` **20/20**、契约 `paths=81 / schemas=124`。
+- **未做**：B2 前端 12 项（单元勾选 UI、目标机现状列、进度区、报告表格、回滚按钮、`suppressAuthRedirect`）、C 批次打磨、§10 十一歩真机验收。
+
 **批次 A：让 v2 恢复真能跑（P0-1 / P0-2 / P0-5 / P0-8 / P1-7，2026-11-11）**
 
 - **P0-1 恢复写入口令文件与 conf**（`site_restore_apply.py`）：新增 `write_restored_files()`，在 DB 事务提交之后、verify 之前落盘——`repo_passphrases`（envelope，键是不透明 `unit_id`）经各单元 data 块 `repos[].id` 还原**真实 repo_id** 后写 `settings.passfile_path()`（0600/目录 0700）；`rclone.conf` 取 global 单元 data 块的 `rclone_conf_b64`；`rclone.pass` 取 `PlanEntry.rclone_pass`（§13.1 裁决）。包内未携带 `rclone.pass` 时**不动**目标文件（「没带」≠「该删」）。旧实现只 `replace_unit` 写 DB 行 → 恢复出「有仓库行、无密码文件」，仓库全连不上。
