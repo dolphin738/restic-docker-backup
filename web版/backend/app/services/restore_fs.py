@@ -37,6 +37,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from app.services import site_restore_key as point_key
 from app.utils.time import now_utc, utc_iso
 from app.utils.ulid import new_ulid
 
@@ -326,19 +327,26 @@ def create_restore_point(
     files_dir = root / _FILES_DIRNAME
     _ensure_dir(files_dir)
 
+    # S1-1：文件面一律密文落盘（口令文件 / rclone.conf / rclone.pass 的旧字节），
+    # 密钥独立在 /repos 卷；索引保留 plain_sha256 供「字节完全一致」断言。
+    key = point_key.load_or_create_key(settings)
     manifest_entries: list[dict[str, Any]] = []
     for rel, content in sorted(files.items()):
         dest = files_dir / rel
         if content is None:
-            existed = False
-            digest = None
-        else:
-            existed = True
-            digest = hashlib.sha256(content).hexdigest()
-            atomic_write_bytes(dest, content)
-        manifest_entries.append({"rel": rel, "existed": existed, "sha256": digest})
+            manifest_entries.append({"rel": rel, "existed": False, "sha256": None})
+            continue
+        digest = hashlib.sha256(content).hexdigest()
+        ciphertext, sealed = point_key.seal(key, content, point_id=pid, rel=rel)
+        atomic_write_bytes(dest, ciphertext)
+        manifest_entries.append(
+            {"rel": rel, "existed": True, "sha256": digest, **sealed}
+        )
 
-    atomic_write_json(root / _FILE_MANIFEST_FILENAME, {"files": manifest_entries})
+    atomic_write_json(
+        root / _FILE_MANIFEST_FILENAME,
+        {"files_enc": point_key.ENC_TAG, "files": manifest_entries},
+    )
     atomic_write_json(root / _DB_FILENAME, {"tables": dict(tables), "target": dict(target)})
     state_payload: dict[str, Any] = {
         "phase": PHASE_PENDING,
@@ -349,6 +357,7 @@ def create_restore_point(
         "write_set": dict(write_set),
         "point_id": pid,
         "created_at": utc_iso(),
+        "files_enc": point_key.ENC_TAG,
     }
     # P1-1：逐单元事务的写集分段（按 selected 顺序，只含写集 dict，不含任何单元
     # 标识 / 凭据）。启动期崩溃收敛据此把「部分单元已写」的混合现场按单元判定。
@@ -372,9 +381,20 @@ def read_restore_point(settings: Any, point_id: str) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     files: dict[str, bytes | None] = {}
+    # 老恢复点（无 files_enc）按明文只读兼容，**不主动迁移**；新点走密文。
+    encrypted = str(state.get("files_enc") or "") == point_key.ENC_TAG
+    key = point_key.load_key(settings) if encrypted else None
     for entry in manifest.get("files") or ():
         rel = str(entry["rel"])
-        files[rel] = (root / _FILES_DIRNAME / rel).read_bytes() if entry.get("existed") else None
+        if not entry.get("existed"):
+            files[rel] = None
+            continue
+        raw = (root / _FILES_DIRNAME / rel).read_bytes()
+        files[rel] = (
+            point_key.open_sealed(key, raw, entry, point_id=point_id, rel=rel)
+            if key is not None
+            else raw
+        )
     return {"state": state, "db": db, "files": files, "point_id": point_id}
 
 
