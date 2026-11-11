@@ -4,6 +4,31 @@
 
 ## 未发布（2026-11-10）
 
+**§10 十一歩真机验收 → 证伪「P0-6 已落地」→ 缺陷修复 D1–D9 + B1 收尾 #6–#9（2026-11-11，提交 `b58bb41`）**
+
+> 教科书级闭环：QA 真机验收 10 步 PASS、**步 10 FAIL**（崩溃收敛恒判 manual），随后三轮修复-复验又抓出 D9（write/transaction 竞态打死 apply）。全部 9 条缺陷均有「真机证据（含同强度红→绿对照）+ 回归用例」双份收口；再次证明**单测注入 ≠ 生产接线**。
+
+**缺陷修复（QA 登记 → 工程师修复 → QA 真机复验）**
+
+| 编号 | 缺陷 | 修复 |
+|---|---|---|
+| D1 高 | apply/rollback 事务窗口内带鉴权请求 500（会话滑动续期写撞 `Database.write()` 守卫） | `get_valid` 两处尽力而为写套 `WriteBusyError` 容错：续期失败用库内现有时间戳返回，**过期/无效 token 判定不放宽** |
+| D2 高 | 崩溃收敛恒判 manual（DB 旧密文 / 包内明文 / 重写后新密文三方比字节，永不相等） | config 两侧经 `decode_for_compare` 归一到明文**按语义比**；解密失败落 manual 并给原因（无键名/密文泄漏） |
+| D3 高 | manual 判定不落盘：恢复点永远 pending、UI 恒「不可回滚」 | `_mark_manual` 写 `phase=manual` 并入终态不再重扫（幂等） |
+| D4 高 | run 与恢复点脱钩：兜底把已建恢复点的 run 盖成 interrupted + 「未执行任何写」假文案 | apply 建点后**立即**回写 `run.restore_point_id`；`_settle_run` 按 point_id + plan_fingerprint 两级关联；孤儿文案只对真无恢复点的 run 成立 |
+| D5 中 | 口令文件「存在但不可读」→ 500 | OSError 收集后统一 422 `SITE_PASSFILE_INCOMPLETE` + `data.repo_ids[]`，文案与「缺失」可区分 |
+| D6 中 | plan 阻碍项只有 2 类（PRD 要 6 类） | 补齐六类（KDF 下界取 `pack_v3` 单一真源）；plan 闭包改**自动闭合**（R-028-04⑤，与导出同口径），依赖目标不在包内降 `CLOSURE_GAP_ADVISORY` |
+| D7 中 | 报告无「跳过」第三态，无探针/无可比对象记成 ok | `_verify_unit` 返回 `status ∈ {ok, skipped, failed}`，跳过给原因（R-028-07） |
+| D8 高 | W11 破立同批丢掉预加密：`encode_for_storage` 全仓零调用点，apply 把**明文凭据直写 config 表**直到重启才补加密 | 恢复 `_encode_config_rows_for_storage`（事务外 to_thread 预编码；编码失败在任何写之前 fail-closed） |
+| D9 高 | `write()` 不持锁 × `transaction()` 标志在 BEGIN 后置位 → 交错即 `OperationalError` 打死 apply，或 write 的 commit 把 apply 事务**静默腰斩** | 标志提前到 BEGIN 前置位 + write 快路径/持锁重查两层判定 + 嵌套判定改 task owner 感知（同任务嵌套仍 RuntimeError，跨任务按锁串行） |
+
+**B1 收尾（对照 PRD 挂账的四处全部关闭）**：①D7 三态补「跳过」；②D6 阻碍项六类；③D5 不可读 422 带 `repo_ids`；④审计 detail 补齐 manifest 短码 / 单元显示名 / 每单元计数 / 确认档 / 恢复点名（用显示名不用 unit_id，S3 零凭据，R-028-09）。另：镜像目标仓库在源机不存在由 422 拦整站导出降为 `manifest.warnings`（该列无外键、运行期本就容忍）。
+
+**测试**：+R1–R6 崩溃回归（真库 + 真 app，无替身）、+11 条 recovery 真库回归、+2 条**确定性**交错回归（GatedBegin 代理挂起 BEGIN 构造交错点，不靠压测碰运气），共 +34 条；关键修复均做变异验证（回退修复 → 用例红）。
+
+**门禁（终态，独立复核）**：全量 pytest **1549 passed**、ruff 全绿、`verify_redlines.sh` **20/20**、契约 `paths=81 / schemas=124`。
+**真机收口**：步 5 三轮 10ms 轮询压测（每轮 200+ 采样）非 2xx = 0；**饱和轮询（≈600 req/s，与修复前失败同强度）**apply 照常 success、竞态签名 0 命中；步 10 两场景（加密写集 → committed + success / 解密失败 → manual + failed + 原因可读）全对。**§10 十一歩正式关闭。**
+
 **批次 B1（后端，**仅前 3 项**：三态 / 单元选择 / 崩溃收敛）+ 三处口径返工（2026-11-11，提交 `3f69e0a`）**
 
 > **范围更正**：B1 原计划 8 项，本轮只做 **P0-3 / P0-4 / P0-6 + 顺带 P1-3**；`P1-4`（阻碍项补密码目录可写 / conf 加密态比对）、`P1-14`（`logged_out`）、`P1-16`（每单元 `UPDATE report_json`）、`P1-18`（报告字段）**未做**，而它们是 B2 前端的数据源前置。
