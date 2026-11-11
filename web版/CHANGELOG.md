@@ -4,6 +4,18 @@
 
 ## 未发布（2026-11-10）
 
+**批次 1：后端 UI 数据源前置 B1-4/5/6 + §5 P1-9（2026-11-11，提交 `6cb9c35`）**
+
+> 按《代码核查-v2实施落地-2026-11-11.md》§9 统一批次表执行（编号命名空间 §1.1）。批次 0（编号勘误 + 批次整合）= 提交 `5d00ba9`。
+
+- **B1-4 `logged_out`**：`SiteApplyReport` 增字段；语义 = 「会话**确实被清**」而非「选中了 admin」——`_hot_reload` 改返回 bool，只有 `clear_sessions()` 真成功才 True（清库失败不谎报）；未触碰 admin 恒 False。真机取证：含 admin → E75 立即回执 false（提交时会话未清）→ 旧 cookie 401 → 重登读报告 true；未含 admin → false 且会话保持。
+- **B1-5 每单元进度落库**：verify 循环每单元开始/结束各落库一次 `report_json`（`progress`：单元 x/y、current_unit 显示名、completed 清单、phase），**位置在 `db.transaction()` 窗口之外**（不碰 D9 的 write/transaction 互斥）；`_run_events` 新增 `event: progress` SSE 帧（旧客户端忽略未知事件）。真机：apply 中间态 3 个快照可见 `{"current":1,"total":4,"label":"单元 1/4",...}`，终态 done + completed 长度==总数。
+- **B1-6 报告字段暴露**：`as_response()` 纳入 `unit_names`（meta 显示名）、`confirm_level`、`progress`、`logged_out`；契约同步（`SiteApplyReport` 新增 4 字段，带默认值兼容旧客户端）。
+- **§5 P1-9 报告行显示名**：内存行保留 `unit_id` 作内部关联键（verify 失败分类 / 审计 / 测试替身仍需），`public_units()` 在响应对外面剥掉；真机整个响应体 grep `"unit_id"` 零命中。取舍已报 owner。
+- **测试**：+2 条真库回归（真 Database + 真 RestoreRepo 挂起探测回调读中间态 + `_run_events` 断言两帧）；变异验证红→绿闭环。
+- **门禁（终态独立复核）**：全量 pytest **1551 passed**（1549+2）、ruff 全绿、`verify_redlines.sh` **20/20**、契约重生 `paths=81/schemas=124`；真机回归 **6/6 PASS**（`.e2e/site_e2e_batch1.py`）；**vitest 644/644（69 文件，0 FAIL）、vue-tsc exit 0**（Windows 侧补取，绕开 WSL vitest 挂起）。
+- **知会**：前端 UI 渲染属批次 3（SSE 消费 `event: progress` 帧）；每单元落库带来 2×N 次 UPDATE（典型 3 单元 6 次，串行窗口外写），未采纳「N+1 次」减写方案（会丢「正在写入…」中间态）。
+
 **§10 十一歩真机验收 → 证伪「P0-6 已落地」→ 缺陷修复 D1–D9 + B1 收尾 #6–#9（2026-11-11，提交 `b58bb41`）**
 
 > 教科书级闭环：QA 真机验收 10 步 PASS、**步 10 FAIL**（崩溃收敛恒判 manual），随后三轮修复-复验又抓出 D9（write/transaction 竞态打死 apply）。全部 9 条缺陷均有「真机证据（含同强度红→绿对照）+ 回归用例」双份收口；再次证明**单测注入 ≠ 生产接线**。
