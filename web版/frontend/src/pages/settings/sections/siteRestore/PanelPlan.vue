@@ -118,8 +118,11 @@ const canApply = computed(() => {
 })
 
 const hasEnvBlocker = (code: string): boolean => blockers.value.some((b) => b['code'] === code)
-const envPassfileOk = computed(() => !hasEnvBlocker('PASSFILE_DIR_NOT_WRITABLE'))
+const envPassfileOk = computed(() =>
+  !hasEnvBlocker('PASSFILE_DIR_NOT_WRITABLE') && !hasEnvBlocker('DEFAULT_PASSFILE_MISSING'),
+)
 const envConfOk = computed(() => !hasEnvBlocker('CONF_ENCRYPTION_MISMATCH'))
+const envDefaultPassfileMissing = computed(() => hasEnvBlocker('DEFAULT_PASSFILE_MISSING'))
 const hasAutoIncluded = computed(() => (props.plan?.selected ?? []).some((r) => r.auto_included))
 
 const progress = computed<Record<string, unknown>>(() => {
@@ -476,6 +479,9 @@ onScopeDispose(() => {
         </n-text>
         <n-text :type="envConfOk ? 'success' : 'error'" data-testid="env-conf">
           {{ envConfOk ? t('settings.siteRestore.envConfOk') : t('settings.siteRestore.envConfBad') }}
+        </n-text>
+        <n-text v-if="envDefaultPassfileMissing" type="error" data-testid="env-default-passfile">
+          {{ t('settings.siteRestore.envDefaultPassfileBad') }}
         </n-text>
       </div>
 

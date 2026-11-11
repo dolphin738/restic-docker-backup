@@ -380,3 +380,20 @@ describe('PanelPoints（W10）', () => {
     expect(wrapper.find('[data-testid="points-empty"]').exists()).toBe(true)
   })
 })
+
+describe('批次 4 S1-6：DEFAULT_PASSFILE_MISSING 前端环境类（判据 20 双向）', () => {
+  it('新 blocker 命中 → 密码目录项 ✗ + 专门提示；未命中 → ✓ 且无提示', () => {
+    const blocked = mountPlan(planReport('L0', [
+      { code: 'DEFAULT_PASSFILE_MISSING', detail: '目标机尚未设置默认仓库口令', action: '先创建默认仓库口令' },
+    ]))
+    expect(blocked.find('[data-testid="env-passfile"]').text()).toContain('✗')
+    expect(blocked.find('[data-testid="env-default-passfile"]').exists()).toBe(true)
+    expect(blocked.find('[data-testid="env-default-passfile"]').text()).toContain('默认仓库口令')
+    // 未被命中的另一项必须仍是 ✓（防「一律报错」的假通过）
+    expect(blocked.find('[data-testid="env-conf"]').text()).toContain('✓')
+
+    const clean = mountPlan(planReport())
+    expect(clean.find('[data-testid="env-passfile"]').text()).toContain('✓')
+    expect(clean.find('[data-testid="env-default-passfile"]').exists()).toBe(false)
+  })
+})
