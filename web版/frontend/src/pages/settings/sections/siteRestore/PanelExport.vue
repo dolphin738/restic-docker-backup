@@ -19,7 +19,7 @@
  * 顺序纪律：先看明文清单摘要（不需口令）→ 再输口令预检（PanelPlan）→ 才看得到
  * 单元名与影响面。倒计时按服务端 ttl_seconds 起算，**不比客户端绝对时间**。
  */
-import { NAlert, NButton, NCard, NCheckbox, NInput, NSpace, NTag, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NInput, NProgress, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -42,7 +42,9 @@ import type { SitePackUploadReport } from '@/api/types'
 import { isAppError } from '@/api/http'
 import PasswordInput from '@/components/PasswordInput.vue'
 import { copyWithNotify } from '@/utils/clipboard'
+import { formatBytes } from '@/utils/format'
 import { generatePassword } from '@/utils/password'
+import { estimatePasswordStrength } from '@/utils/passwordStrength'
 import { computeManifestShort, parsePackSummary, type SitePackSummary } from '@/utils/sitePackSummary'
 
 const props = defineProps<{ staged: SitePackUploadReport | null }>()
@@ -55,10 +57,14 @@ const { t } = useI18n()
 const message = useMessage()
 
 const password = ref('')
+/** 打磨 #1：二次确认口令（owner 2026-11-12 06:30 定「确认口令要」）。 */
+const confirmPassword = ref('')
 const exporting = ref(false)
 const uploading = ref(false)
 const clearing = ref(false)
-const picked = ref<{ name: string; pack: Record<string, unknown> } | null>(null)
+const picked = ref<{ name: string; size: number; pack: Record<string, unknown> } | null>(null)
+/** 导出成功回执：文件名（含 12 位指纹）+ 指纹（打磨 #2）。 */
+const exported = ref<{ name: string; short: string } | null>(null)
 const summary = ref<SitePackSummary | null>(null)
 const manifestShort = ref<string | null>(null)
 const cleared = ref(false)
@@ -83,8 +89,29 @@ const UNIT_COL_MIN = 190
 
 const enabledCount = computed(() => units.value.filter((u) => !u.disabled).length)
 const selectedCount = computed(() => selected.value.size)
+/** 打磨 #1：强度分级（口径见 utils/passwordStrength 头注释，业务门槛仍是 ≥10 位）。 */
+const strength = computed(() => estimatePasswordStrength(password.value))
+const strengthText = computed(() => {
+  if (!password.value) return ''
+  if (strength.value.score === 0) return t('settings.siteRestore.passwordStrength.tooShort')
+  if (strength.value.score <= 2) return t('settings.siteRestore.passwordStrength.weak')
+  if (strength.value.score === 3) return t('settings.siteRestore.passwordStrength.medium')
+  return t('settings.siteRestore.passwordStrength.strong')
+})
+const strengthStatus = computed<'error' | 'warning' | 'success' | 'default'>(() => {
+  if (strength.value.score === 0) return 'error'
+  if (strength.value.score <= 2) return 'warning'
+  return 'success'
+})
+const confirmMismatch = computed(
+  () => confirmPassword.value.length > 0 && confirmPassword.value !== password.value,
+)
 const canExport = computed(
-  () => password.value.length >= 10 && selectedCount.value > 0 && !exporting.value,
+  () =>
+    password.value.length >= 10 &&
+    confirmPassword.value === password.value &&
+    selectedCount.value > 0 &&
+    !exporting.value,
 )
 const shortLabel = computed(() => {
   if (manifestShort.value) return manifestShort.value
@@ -273,7 +300,9 @@ async function onCopyPassword(): Promise<void> {
   )
 }
 
-/** 导出：包原文经 Blob 落盘，口令不进 URL / 日志 / 存储。 */
+/** 导出：包原文经 Blob 落盘，口令不进 URL / 日志 / 存储。
+ * 打磨 #2：文件名带 12 位清单指纹（与后端 `Content-Disposition` 同源同值），
+ * 并在成功回执里回显「文件名 + 指纹」，免得事后靠时间猜是哪个包。 */
 async function onExport(): Promise<void> {
   if (!canExport.value) return
   exporting.value = true
@@ -285,12 +314,16 @@ async function onExport(): Promise<void> {
       include_rclone: true,
     })
     const blob = new Blob([JSON.stringify(pack)], { type: 'application/json' })
+    const short = await computeManifestShort(pack as unknown as Record<string, unknown>)
+    const stamp = short ?? String(pack.manifest?.created_at ?? '').slice(0, 10)
+    const name = `restic-web-site-v3-${stamp}.json`
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `restic-web-site-v3-${String(pack.manifest?.created_at ?? '').slice(0, 10)}.json`
+    link.download = name
     link.click()
     URL.revokeObjectURL(url)
+    exported.value = { name, short: short ?? '—' }
     message.success(t('settings.siteRestore.exportOk'))
   } catch (err) {
     showError(err)
@@ -316,7 +349,7 @@ async function onFile(event: Event): Promise<void> {
       manifestShort.value = null
       return
     }
-    picked.value = { name: file.name, pack }
+    picked.value = { name: file.name, size: file.size, pack }
     summary.value = parsePackSummary(pack)
     manifestShort.value = null
     // 清单短码（与后端 P0-8 同源）；异步计算，用序号挡住连续选文件的竞态。
@@ -566,22 +599,88 @@ onScopeDispose(stopTimer)
         {{ t('common.copy') }}
       </n-button>
     </n-space>
+
+    <!-- 打磨 #1：强度条（客观特征分级，不承诺「安全」）+ 二次确认 -->
+    <div v-if="password" class="site-restore__strength" data-testid="password-strength">
+      <n-progress
+        type="line"
+        :percentage="Math.min(100, strength.score * 25)"
+        :height="6"
+        :show-indicator="false"
+        :status="strengthStatus"
+      />
+      <n-text :type="strengthStatus === 'default' ? undefined : strengthStatus" class="site-restore__strength-text">
+        {{ strengthText }}
+      </n-text>
+    </div>
+    <n-space align="center" class="site-restore__row">
+      <PasswordInput
+        v-model="confirmPassword"
+        :placeholder="t('settings.siteRestore.exportPasswordConfirm')"
+        width="280px"
+        data-testid="pack-password-confirm"
+      />
+      <n-text v-if="confirmMismatch" type="error" data-testid="password-mismatch">
+        {{ t('settings.siteRestore.exportPasswordMismatch') }}
+      </n-text>
+    </n-space>
     <n-text depth="3" class="site-restore__hint-text" data-testid="password-save-hint">
       {{ t('settings.siteRestore.exportPasswordSaveHint') }}
+    </n-text>
+    <!-- 打磨 #2：导出成功回执（文件名带指纹） -->
+    <n-text v-if="exported" depth="3" class="site-restore__hint-text" data-testid="export-receipt">
+      {{ t('settings.siteRestore.exportReceipt', { name: exported.name, short: exported.short }) }}
     </n-text>
 
     <div class="site-restore__divider" />
 
-    <!-- ③ 上传暂存 -->
+    <!-- ③ 上传暂存（打磨 #3：文件名/大小 + 上传中指示 + 暂存相关提示全在本区） -->
     <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.uploadTitle') }}</n-text>
     <n-text depth="3">{{ t('settings.siteRestore.uploadDesc') }}</n-text>
 
-    <n-space align="center" class="site-restore__row">
-      <input ref="fileInput" type="file" accept=".json,application/json" data-testid="pack-file" @change="onFile" />
-      <n-button :loading="uploading" :disabled="!picked" @click="onUpload">
-        {{ t('settings.siteRestore.uploadBtn') }}
-      </n-button>
-    </n-space>
+    <div class="site-restore__upload" data-testid="upload-area">
+      <n-space align="center" class="site-restore__row">
+        <input ref="fileInput" type="file" accept=".json,application/json" data-testid="pack-file" @change="onFile" />
+        <n-button :loading="uploading" :disabled="!picked" @click="onUpload">
+          {{ t('settings.siteRestore.uploadBtn') }}
+        </n-button>
+      </n-space>
+      <n-text v-if="picked" depth="3" class="site-restore__picked" data-testid="picked-file">
+        {{ t('settings.siteRestore.uploadPicked', { name: picked.name, size: formatBytes(picked.size) }) }}
+      </n-text>
+      <!-- 真进度拿不到（fetch 无上传进度事件）：只给「上传中」不确定态，不伪造百分比 -->
+      <n-progress
+        v-if="uploading"
+        type="line"
+        :percentage="100"
+        :height="6"
+        :show-indicator="false"
+        processing
+        data-testid="upload-progress"
+      />
+
+      <!-- 暂存态 5 句（TTL / 即将过期 / 已过期 / 清除 / 需重传）全部留在上传区内，
+           不再散落到包摘要下方——用户改的是「这里的暂存」，提示就该在同一个块里 -->
+      <template v-if="staged">
+        <div class="site-restore__summary" data-testid="pack-summary">
+          <n-tag type="info" size="small">v{{ SITE_V3_PACK_VERSION }}</n-tag>
+          <n-text depth="3">{{ t('settings.siteRestore.ttlLabel') }}: {{ remaining }} {{ t('settings.siteRestore.ttlUnit') }}</n-text>
+          <n-button size="tiny" tertiary :loading="clearing" @click="onClear">
+            {{ t('settings.siteRestore.clearBtn') }}
+          </n-button>
+        </div>
+        <n-alert v-if="shortTtl" type="warning" :show-icon="false" class="site-restore__hint">
+          {{ t('settings.siteRestore.expiresSoon') }}
+        </n-alert>
+        <!-- 暂存过期 ≠ 预检过期：前者要重新上传，后者只需重输口令（P0-7 两码拆分） -->
+        <n-alert v-if="remaining === 0" type="error" :show-icon="false" class="site-restore__hint">
+          {{ t('settings.siteRestore.stagedExpired') }}
+        </n-alert>
+      </template>
+      <n-alert v-if="cleared" type="info" :show-icon="false" class="site-restore__hint" data-testid="reupload-hint">
+        {{ t('settings.siteRestore.reuploadHint') }}
+      </n-alert>
+    </div>
 
     <!-- 包摘要 7 项：明文清单，选完文件即可看，不需要包口令（§12.6 #6） -->
     <template v-if="summary">
@@ -606,26 +705,6 @@ onScopeDispose(stopTimer)
       </div>
     </template>
 
-    <template v-if="staged">
-      <div class="site-restore__summary" data-testid="pack-summary">
-        <n-tag type="info" size="small">v{{ SITE_V3_PACK_VERSION }}</n-tag>
-        <n-text depth="3">{{ t('settings.siteRestore.ttlLabel') }}: {{ remaining }} {{ t('settings.siteRestore.ttlUnit') }}</n-text>
-        <n-button size="tiny" tertiary :loading="clearing" @click="onClear">
-          {{ t('settings.siteRestore.clearBtn') }}
-        </n-button>
-      </div>
-      <n-alert v-if="shortTtl" type="warning" :show-icon="false" class="site-restore__hint">
-        {{ t('settings.siteRestore.expiresSoon') }}
-      </n-alert>
-      <!-- 暂存过期 ≠ 预检过期：前者要重新上传，后者只需重输口令（P0-7 两码拆分） -->
-      <n-alert v-if="remaining === 0" type="error" :show-icon="false" class="site-restore__hint">
-        {{ t('settings.siteRestore.stagedExpired') }}
-      </n-alert>
-    </template>
-
-    <n-alert v-if="cleared" type="info" :show-icon="false" class="site-restore__hint" data-testid="reupload-hint">
-      {{ t('settings.siteRestore.reuploadHint') }}
-    </n-alert>
     <n-alert v-if="errorText" type="error" :show-icon="false" class="site-restore__hint" data-testid="export-error">
       {{ errorText }}
     </n-alert>
@@ -662,6 +741,27 @@ onScopeDispose(stopTimer)
 .site-restore__hint-text {
   display: block;
   margin-top: 8px;
+}
+/* 打磨 #1/#3：强度条与上传区（提示归位后同一块内竖排，间距统一 8px） */
+.site-restore__strength {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  margin-top: 6px;
+}
+.site-restore__strength-text {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.site-restore__upload {
+  margin-top: 4px;
+}
+.site-restore__picked {
+  display: block;
+  font-size: 12px;
+  margin-top: 4px;
+  word-break: break-all;
 }
 /* 定版卡片：外壳是 n-card，这里只管间距与头部队列（不再自造边框/圆角/内边距） */
 .site-restore__units-card {

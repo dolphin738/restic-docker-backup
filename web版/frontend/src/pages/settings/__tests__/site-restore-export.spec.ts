@@ -93,6 +93,16 @@ async function pickFile(wrapper: ReturnType<typeof mountPanel>, text: string): P
   await flushPromises()
 }
 
+/** 打磨 #1 之后导出要二次确认：统一按「两次一致」填（强口令 15 位四类字符）。 */
+async function fillPassword(
+  wrapper: ReturnType<typeof mountPanel>,
+  value = 'LongEnough-Pass-1',
+): Promise<void> {
+  const inputs = wrapper.findAll('input[type="password"]')
+  await inputs[0].setValue(value)
+  await inputs[1].setValue(value)
+}
+
 function stagedPack(ttl = 1800): SitePackUploadReport {
   return {
     pack_id: 'p1', sha256: 'abcdef1234567890', size_bytes: 100, ttl_seconds: ttl,
@@ -190,7 +200,7 @@ describe('PanelExport（批次 3 #1 / #6）', () => {
   it('默认全选 → units=null；取消一项 → 显式数组（P0-4 导出选择真的生效）', async () => {
     const wrapper = mountPanel()
     await flushPromises()
-    await wrapper.find('input[type="password"]').setValue('long-password-x')
+    await fillPassword(wrapper)
     await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
     await flushPromises()
     expect(mocks.exportCalls[0].units).toBeNull()
@@ -207,7 +217,7 @@ describe('PanelExport（批次 3 #1 / #6）', () => {
     mocks.units[1].disabled = true
     const wrapper = mountPanel()
     await flushPromises()
-    await wrapper.find('input[type="password"]').setValue('long-password-x')
+    await fillPassword(wrapper)
     await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
     await flushPromises()
     expect(mocks.exportCalls[0].units).toEqual(['r1', 'global', 'admin'])
@@ -262,8 +272,8 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     expect(value).toHaveLength(32)
     expect(value).not.toMatch(/[0O1lI]/)
     expect(wrapper.find('[data-testid="password-save-hint"]').text()).toContain('遗忘')
-    // 不加二次确认口令（owner 明确）
-    expect(wrapper.findAll('input[type="password"]')).toHaveLength(1)
+    // 打磨 #1（owner 2026-11-12 定「确认口令要」）：口令 + 确认，共两个输入框
+    expect(wrapper.findAll('input[type="password"]')).toHaveLength(2)
 
     await button(wrapper, zhCN.common.copy)!.trigger('click')
     await flushPromises()
@@ -292,7 +302,7 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
   it('S1-3 判据 11：折叠只影响渲染，不改变 payload.units', async () => {
     const wrapper = mountPanel()
     await flushPromises()
-    await wrapper.find('input[type="password"]').setValue('long-password-x')
+    await fillPassword(wrapper)
     // 取消 admin，让 payload 是显式数组（比 null 更具断言力）
     await unitBoxes(wrapper).find((b) => b.text().includes(zhCN.settings.siteRestore.unitsAdmin))!
       .vm.$emit('update:checked', false)
@@ -343,7 +353,7 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     ]
     const forPayload = mountPanel()
     await flushPromises()
-    await forPayload.find('input[type="password"]').setValue('long-password-x')
+    await fillPassword(forPayload)
     await button(forPayload, zhCN.settings.siteRestore.unitsClear)!.trigger('click')
     await unitBoxes(forPayload).find((b) => b.text().includes('默认仓库'))!
       .vm.$emit('update:checked', true)
@@ -441,5 +451,88 @@ describe('PanelExport（S1-6 布局零位移）', () => {
     expect(status.find('[data-testid="units-error"]').exists()).toBe(true)
     // body 直接子节点数与成功态一致 → 下方内容不被顶走
     expect(bodyChildren(wrapper)).toBe(okChildren)
+  })
+})
+
+describe('PanelExport（打磨 #1/#2/#3）', () => {
+  it('#1 强度条随口令分级；两次不一致时禁用导出并给文案', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-strength"]').exists()).toBe(false)
+
+    await wrapper.findAll('input[type="password"]')[0].setValue('short')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-strength"]').text())
+      .toContain(zhCN.settings.siteRestore.passwordStrength.tooShort)
+
+    await wrapper.findAll('input[type="password"]')[0].setValue('LongEnough-Pass-1')
+    await wrapper.findAll('input[type="password"]')[1].setValue('LongEnough-Pass-2')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-mismatch"]').text())
+      .toContain(zhCN.settings.siteRestore.exportPasswordMismatch)
+    // 不一致 = 不可导出（不是「提示但放行」）
+    expect(button(wrapper, zhCN.settings.siteRestore.exportBtn)!.attributes('disabled')).toBeDefined()
+
+    await wrapper.findAll('input[type="password"]')[1].setValue('LongEnough-Pass-1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-mismatch"]').exists()).toBe(false)
+    expect(button(wrapper, zhCN.settings.siteRestore.exportBtn)!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('#2 导出文件名含 12 位指纹，并在回执里回显', async () => {
+    const downloads: string[] = []
+    const createObjectURL = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download)
+    })
+
+    const wrapper = mountPanel()
+    await flushPromises()
+    await fillPassword(wrapper)
+    await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
+    await flushPromises()
+
+    expect(downloads).toHaveLength(1)
+    expect(downloads[0]).toMatch(/^restic-web-site-v3-[0-9a-f]{12}\.json$/)
+    const short = downloads[0].slice('restic-web-site-v3-'.length, -'.json'.length)
+    expect(wrapper.find('[data-testid="export-receipt"]').text()).toContain(short)
+    clickSpy.mockRestore()
+  })
+
+  it('#3 上传区显示所选文件名与大小，上传中给不确定进度条', async () => {
+    let release: (() => void) | null = null
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const { uploadSitePack } = await import('@/api/siteRestore')
+    vi.mocked(uploadSitePack).mockImplementationOnce(async () => {
+      await pending
+      return {
+        pack_id: 'p1', sha256: 'sha', size_bytes: 100, ttl_seconds: 1800,
+        expires_at: '2026-11-11T00:30:00Z', created_at: '2026-11-11T00:00:00Z',
+      }
+    })
+
+    const wrapper = mountPanel()
+    await flushPromises()
+    await pickFile(wrapper, JSON.stringify({
+      format: 'restic-web-site-backup', version: 3, manifest: { units: [] }, blocks: [],
+    }))
+    const picked = wrapper.find('[data-testid="picked-file"]')
+    expect(picked.text()).toContain('site.json')
+    expect(picked.text()).toContain('B') // formatBytes 输出带单位
+
+    await button(wrapper, zhCN.settings.siteRestore.uploadBtn)!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="upload-progress"]').exists()).toBe(true)
+    release!()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="upload-progress"]').exists()).toBe(false)
+    // 暂存提示归位：TTL / 清除按钮都在上传区内（staged 由父组件回传，故单独挂载）
+    const stagedWrap = mountPanel(stagedPack())
+    await flushPromises()
+    expect(stagedWrap.find('[data-testid="upload-area"] [data-testid="pack-summary"]').exists())
+      .toBe(true)
   })
 })
