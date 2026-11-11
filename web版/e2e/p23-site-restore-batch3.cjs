@@ -131,6 +131,7 @@ const COMMON = {
     pack_id: 'p1', sha256: 'd'.repeat(64), size_bytes: 4096,
     ttl_seconds: 1800, expires_at: NOW, created_at: NOW,
   },
+  unitGraph: { units: [], edges: [], advisories: [] },
   points: [],
 };
 
@@ -173,6 +174,8 @@ async function makeContext(browser, seed) {
       }
       if (url.includes('/api/repos')) return json(s.repos);
       if (url.includes('/api/site-backup/restore-points')) return json(s.points);
+      // 批次 4 S1-4：owner 级依赖图（探针默认给空图；edges 用例另由前端单测覆盖）。
+      if (url.includes('/api/site-backup/unit-graph')) return json(s.unitGraph);
       if (url.includes('/api/site-backup/packs/') && method === 'DELETE') return json({ ok: true });
       if (url.includes('/api/site-backup/packs')) return json(s.upload);
       if (url.includes('/api/site-backup/plan')) {
@@ -260,6 +263,25 @@ async function gotoCard(ctx, errors) {
   check('#1 默认全选可选项（3/4）', checked === 3, `checked=${checked}`);
   check('#1 缺口令仓库置灰且不可选', disabledRows === 1, `disabled=${disabledRows}`);
   check('#1 依赖提示常驻', (await page.locator('[data-testid="dependency-hint"]').count()) === 1);
+
+  // 批次 4 S1-3：分组折叠 / 工具条 / 偏好滑杆（折叠后必须能一键展开回来）
+  check('S1-3 全局与仓库两组组头', (await page.locator('[data-testid="group-global"]').count()) === 1
+    && (await page.locator('[data-testid="group-repos"]').count()) === 1);
+  check('S1-3 固定工具条四项', (await page.locator('[data-testid="units-clear"]').count()) === 1
+    && (await page.locator('[data-testid="units-collapse-all"]').count()) === 1
+    && (await page.locator('[data-testid="units-expand-all"]').count()) === 1
+    && (await page.locator('[data-testid="units-search"]').count()) === 1);
+  check('S1-3 列宽/高度偏好滑杆', (await page.locator('[data-testid="pref-col-min"]').count()) === 1
+    && (await page.locator('[data-testid="pref-max-height"]').count()) === 1);
+  await page.locator('[data-testid="group-repos"] button').first().click();
+  await page.waitForTimeout(150);
+  const folded = await page.locator('[data-testid="export-unit"]').count();
+  check('S1-3 折叠仓库组后行数下降（不撑高卡片）', folded === 2, `rows=${folded}`);
+  await page.locator('[data-testid="units-expand-all"]').click();
+  await page.waitForTimeout(150);
+  check('S1-3 展开全部后行数复原', (await page.locator('[data-testid="export-unit"]').count()) === 4);
+  check('S1-2 口令保存提示常驻', (await page.locator('[data-testid="password-save-hint"]').count()) === 1);
+
   const selectedBefore = await page.locator('[data-testid="units-selected"]').innerText().catch(() => '');
 
   // 取消一个可选项 → 计数变化；再点「全选所有单元」→ 复原
@@ -294,6 +316,7 @@ async function gotoCard(ctx, errors) {
   check('#6 包摘要含格式版本', packSummaryText.includes('3'), packSummaryText.slice(0, 80).replace(/\n/g, '|'));
   check('#6 包摘要含导出时间', packSummaryText.includes('2026-11-12'), packSummaryText.slice(0, 120).replace(/\n/g, '|'));
   check('#6 包摘要含单元/块数', packSummaryText.includes('2'), packSummaryText.slice(0, 120).replace(/\n/g, '|'));
+  check('S1-5 摘要含自动加入行', (await page.locator('[data-testid="pack-auto-included"]').count()) === 1);
   const shortText = await page.locator('[data-testid="pack-short"]').innerText().catch(() => '');
   check('#6 12 位清单短码（非整包回退）', /[0-9a-f]{12}/.test(shortText) && !shortText.includes('整包'), shortText.slice(0, 60));
 

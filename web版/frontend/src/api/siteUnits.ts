@@ -105,3 +105,62 @@ export function selectedUnitsToPayload(
   const chosen = units.filter((u) => !u.disabled && selected.has(u.id)).map((u) => u.id)
   return chosen.length === units.length ? null : chosen
 }
+
+// ---------------------------------------------------------------- 批次 4 S1-4/S1-5：owner 级依赖图
+
+/** E81 响应的单元行（owner 口径；**不含 unit_id**）。 */
+export interface SiteUnitGraphUnit {
+  owner: string
+  kind: SiteUnitKind
+  display_name: string
+  counts: Record<string, number>
+  disabled_reason: string | null
+}
+export interface SiteUnitGraphEdge {
+  from: string
+  to: string
+  reason_code: string
+  reason_text: string
+}
+export interface SiteUnitGraphAdvisory {
+  owner: string
+  code: string
+  detail: string
+  hint: string
+}
+export interface SiteUnitGraph {
+  units: SiteUnitGraphUnit[]
+  edges: SiteUnitGraphEdge[]
+  advisories: SiteUnitGraphAdvisory[]
+}
+
+/** E81 只读端点：唯一数据源是后端 `build_units().requires`，前端不重写 G3/G5。 */
+export function loadUnitGraph(): Promise<SiteUnitGraph> {
+  return request<SiteUnitGraph>('/api/site-backup/unit-graph')
+}
+
+/**
+ * 从显式勾选沿 `edges` 求闭包，返回「因依赖自动加入」的 owner → 理由。
+ *
+ * **只用于 UI 预览**：导出请求仍只传用户显式勾选的 owner 列表，服务端会重算闭包，
+ * 两份结果不进包、也不互相写回（判据 17）。
+ */
+export function closureFromEdges(
+  selected: ReadonlySet<string>,
+  edges: readonly SiteUnitGraphEdge[],
+  known: ReadonlySet<string>,
+): Map<string, string> {
+  const result = new Map<string, string>()
+  const frontier = [...selected]
+  const visited = new Set(frontier)
+  while (frontier.length) {
+    const current = frontier.pop() as string
+    for (const edge of edges) {
+      if (edge.from !== current || !known.has(edge.to) || visited.has(edge.to)) continue
+      visited.add(edge.to)
+      if (!selected.has(edge.to)) result.set(edge.to, edge.reason_text)
+      frontier.push(edge.to)
+    }
+  }
+  return result
+}

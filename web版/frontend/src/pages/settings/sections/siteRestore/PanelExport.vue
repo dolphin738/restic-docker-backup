@@ -8,11 +8,18 @@
  * - 包摘要 7 项：来自**明文清单**，不需要包口令；短码与后端 P0-8 同源。
  * - 暂存清除后给「请重新上传包」状态位（P1-17 的用户面）。
  *
+ * 批次 4 / 核查报告 §9.6：
+ * - `S1-2` 包口令自动生成（复用 `PasswordInput` 生成按钮 + `generatePassword()` + 复制），
+ *   **不加二次确认**；同屏给「遗忘无找回」提示。
+ * - `S1-3` 清单改自适应网格 + 「全局 / 仓库」分组折叠 + 固定工具条 + `max-height`
+ *   内滚动 + 列宽/高度 `localStorage` 偏好（折叠态不持久化）。
+ * - `S1-5` 消费 `S1-4` 的 owner 级依赖图：本地求闭包**只用于显示**「将自动加入」，
+ *   自动加入项不可取消；导出 payload 仍只传用户显式勾选（判据 17）。
+ *
  * 顺序纪律：先看明文清单摘要（不需口令）→ 再输口令预检（PanelPlan）→ 才看得到
- * 单元名与影响面。倒计时按服务端 ttl_seconds 起算，**不比客户端绝对时间**
- * （时钟偏移会让倒计时变负或永不过期，R-028-11）。
+ * 单元名与影响面。倒计时按服务端 ttl_seconds 起算，**不比客户端绝对时间**。
  */
-import { NAlert, NButton, NCheckbox, NSpace, NTag, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NInput, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -23,11 +30,20 @@ import {
   exportSiteV3Pack,
   uploadSitePack,
 } from '@/api/siteRestore'
-import { loadExportUnits, selectedUnitsToPayload, type SiteExportUnit } from '@/api/siteUnits'
+import {
+  closureFromEdges,
+  loadExportUnits,
+  loadUnitGraph,
+  selectedUnitsToPayload,
+  type SiteExportUnit,
+  type SiteUnitGraph,
+} from '@/api/siteUnits'
 import type { SitePackUploadReport } from '@/api/types'
 import { isAppError } from '@/api/http'
-import { computeManifestShort, parsePackSummary, type SitePackSummary } from '@/utils/sitePackSummary'
 import PasswordInput from '@/components/PasswordInput.vue'
+import { copyWithNotify } from '@/utils/clipboard'
+import { generatePassword } from '@/utils/password'
+import { computeManifestShort, parsePackSummary, type SitePackSummary } from '@/utils/sitePackSummary'
 
 const props = defineProps<{ staged: SitePackUploadReport | null }>()
 const emit = defineEmits<{
@@ -57,6 +73,15 @@ const units = ref<SiteExportUnit[]>([])
 const unitsLoading = ref(false)
 const unitsError = ref(false)
 const selected = ref<Set<string>>(new Set())
+const graph = ref<SiteUnitGraph | null>(null)
+const search = ref('')
+const collapsed = ref<Record<string, boolean>>({ global: false, repos: false })
+
+const PREF_KEY = 'restic-web.site-restore.unit-list'
+const DEFAULT_COL_MIN = 190
+const DEFAULT_MAX_HEIGHT = 300
+const colMin = ref(DEFAULT_COL_MIN)
+const maxHeight = ref(DEFAULT_MAX_HEIGHT)
 
 const enabledCount = computed(() => units.value.filter((u) => !u.disabled).length)
 const selectedCount = computed(() => selected.value.size)
@@ -71,6 +96,112 @@ const shortLabel = computed(() => {
   return '—'
 })
 
+/** owner 级依赖闭包：只用于 UI 预览，绝不写回 payload。 */
+const knownOwners = computed(() => new Set(units.value.map((u) => u.id)))
+const autoAdded = computed<Map<string, string>>(() => {
+  if (!graph.value) return new Map()
+  const disabled = new Set(units.value.filter((u) => u.disabled).map((u) => u.id))
+  const result = closureFromEdges(selected.value, graph.value.edges, knownOwners.value)
+  for (const id of disabled) result.delete(id)
+  return result
+})
+/** 被他人镜像引用但用户没勾的仓库 → 非阻断提示（搬单仓仍是合法场景）。 */
+const advisoryText = computed(() => {
+  if (!graph.value) return ''
+  const byId = new Map(units.value.map((u) => [u.id, u]))
+  for (const edge of graph.value.edges) {
+    if (selected.value.has(edge.to) || selected.value.has(edge.from)) continue
+    const from = byId.get(edge.from)
+    const to = byId.get(edge.to)
+    if (from && to && edge.reason_code === 'G3:mirror') {
+      return t('settings.siteRestore.unitsMirrorAdvisory', {
+        name: unitLabel(to), from: unitLabel(from),
+      })
+    }
+  }
+  const first = graph.value.advisories[0]
+  return first ? `${first.detail} ${first.hint}` : ''
+})
+
+function visible(groupUnits: SiteExportUnit[]): SiteExportUnit[] {
+  const needle = search.value.trim().toLowerCase()
+  if (!needle) return groupUnits
+  return groupUnits.filter((u) => unitLabel(u).toLowerCase().includes(needle))
+}
+const groups = computed(() => [
+  {
+    key: 'global',
+    label: t('settings.siteRestore.unitsGroupGlobal'),
+    all: units.value.filter((u) => u.kind !== 'repo'),
+    shown: visible(units.value.filter((u) => u.kind !== 'repo')),
+  },
+  {
+    key: 'repos',
+    label: t('settings.siteRestore.unitsGroupRepos'),
+    all: units.value.filter((u) => u.kind === 'repo'),
+    shown: visible(units.value.filter((u) => u.kind === 'repo')),
+  },
+])
+
+function groupState(all: SiteExportUnit[]): 'all' | 'partial' | 'none' {
+  const pickable = all.filter((u) => !u.disabled && !autoAdded.value.has(u.id))
+  if (pickable.length === 0) return 'none'
+  const checked = pickable.filter((u) => selected.value.has(u.id)).length
+  return checked === pickable.length ? 'all' : checked > 0 ? 'partial' : 'none'
+}
+function groupCount(all: SiteExportUnit[]): string {
+  return t('settings.siteRestore.unitsGroupSelected', {
+    n: all.filter((u) => selected.value.has(u.id) || autoAdded.value.has(u.id)).length,
+    m: all.length,
+  })
+}
+function toggleGroup(all: SiteExportUnit[], checked: unknown): void {
+  const next = new Set(selected.value)
+  for (const unit of all) {
+    if (unit.disabled || autoAdded.value.has(unit.id)) continue
+    if (checked) next.add(unit.id)
+    else next.delete(unit.id)
+  }
+  selected.value = next
+}
+function toggleCollapse(key: string): void {
+  collapsed.value = { ...collapsed.value, [key]: !collapsed.value[key] }
+}
+function collapseAll(): void {
+  collapsed.value = { global: true, repos: true }
+}
+function expandAll(): void {
+  collapsed.value = { global: false, repos: false }
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value)
+  // 非数字 / NaN / 非正数都是坏数据 → 回落默认；其余夹紧到合法区间（判据 10）。
+  if (!Number.isFinite(num) || num <= 0) return fallback
+  return Math.min(max, Math.max(min, Math.round(num)))
+}
+function savePrefs(): void {
+  const safe = {
+    colMin: clampInt(colMin.value, 150, 320, DEFAULT_COL_MIN),
+    maxHeight: clampInt(maxHeight.value, 160, 520, DEFAULT_MAX_HEIGHT),
+  }
+  colMin.value = safe.colMin
+  maxHeight.value = safe.maxHeight
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify(safe))
+  } catch { /* 隐私模式下写不进也不影响使用 */ }
+}
+function loadPrefs(): void {
+  try {
+    const raw = localStorage.getItem(PREF_KEY)
+    if (!raw) return
+    const parsed: unknown = JSON.parse(raw)
+    const obj = parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+    colMin.value = clampInt(obj.colMin, 150, 320, DEFAULT_COL_MIN)
+    maxHeight.value = clampInt(obj.maxHeight, 160, 520, DEFAULT_MAX_HEIGHT)
+  } catch { /* localStorage 是用户可手改的输入：非法值回落默认，不抛错 */ }
+}
+
 async function loadUnits(): Promise<void> {
   unitsLoading.value = true
   try {
@@ -84,18 +215,32 @@ async function loadUnits(): Promise<void> {
     unitsLoading.value = false
   }
 }
-onMounted(() => { void loadUnits() })
+async function loadGraph(): Promise<void> {
+  try {
+    graph.value = await loadUnitGraph()
+  } catch {
+    // 依赖图只是增强：拿不到时不显示「自动加入」，单元勾选与导出照常可用。
+    graph.value = null
+  }
+}
+onMounted(() => {
+  loadPrefs()
+  void loadUnits()
+  void loadGraph()
+})
 
 function toggleUnit(unit: SiteExportUnit, checked: unknown): void {
-  if (unit.disabled) return
+  if (unit.disabled || autoAdded.value.has(unit.id)) return
   const next = new Set(selected.value)
   if (checked) next.add(unit.id)
   else next.delete(unit.id)
   selected.value = next
 }
-
 function selectAll(): void {
   selected.value = new Set(units.value.filter((u) => !u.disabled).map((u) => u.id))
+}
+function clearSelection(): void {
+  selected.value = new Set()
 }
 
 function unitLabel(unit: SiteExportUnit): string {
@@ -103,7 +248,6 @@ function unitLabel(unit: SiteExportUnit): string {
   if (unit.kind === 'admin') return t('settings.siteRestore.unitsAdmin')
   return t('settings.siteRestore.unitsRepoPrefix') + unit.name
 }
-
 function unitCounts(unit: SiteExportUnit): string {
   if (unit.kind === 'global') return t('settings.siteRestore.unitsConfigRows', { n: unit.configRows })
   if (unit.kind === 'admin') return ''
@@ -121,6 +265,20 @@ function errorKey(err: unknown): string {
 }
 function showError(err: unknown): void {
   errorText.value = t(errorKey(err), {}, { default: t('settings.siteRestore.errors.VALIDATION_ERROR') })
+}
+
+/** S1-2：全站唯一生成器（32 位 CSPRNG）；口令遗忘无找回，同屏给保存提示。 */
+function onGenerate(): void {
+  password.value = generatePassword()
+}
+async function onCopyPassword(): Promise<void> {
+  if (!password.value) return
+  await copyWithNotify(
+    password.value,
+    message,
+    t('common.copied'),
+    t('common.copyFailed'),
+  )
 }
 
 /** 导出：包原文经 Blob 落盘，口令不进 URL / 日志 / 存储。 */
@@ -193,7 +351,6 @@ async function onUpload(): Promise<void> {
     emit('staged', info)
     message.success(t('settings.siteRestore.uploadOk'))
   } catch (err) {
-    // 旧包服务端 422 SITE_PACK_LEGACY（data.legacy_kind 供三段式分支）
     showError(err)
   } finally {
     uploading.value = false
@@ -248,42 +405,129 @@ onScopeDispose(stopTimer)
 
 <template>
   <section class="site-restore__panel" data-testid="panel-export">
-    <!-- ① 单元清单（PRD §4 阶段一 / P0-4 的用户面） -->
+    <!-- ① 单元清单（S1-3 网格 + 分组折叠；S1-5 依赖预览） -->
     <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.unitsTitle') }}</n-text>
     <n-text v-if="unitsLoading" depth="3" data-testid="units-loading">…</n-text>
     <n-alert v-if="unitsError" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-error">
       {{ t('settings.siteRestore.unitsLoadFailed') }}
     </n-alert>
-    <div v-for="unit in units" :key="unit.id" class="site-restore__unit" data-testid="export-unit">
-      <n-checkbox
-        :checked="selected.has(unit.id)"
-        :disabled="unit.disabled"
-        @update:checked="v => toggleUnit(unit, v)"
-      >
-        <span>{{ unitLabel(unit) }}</span>
-        <n-text v-if="unitCounts(unit)" depth="3"> · {{ unitCounts(unit) }}</n-text>
-      </n-checkbox>
-      <n-text v-if="unit.disabled" depth="3" class="site-restore__unit-reason" data-testid="unit-disabled">
-        {{ t('settings.siteRestore.unitsPassfileMissing') }}
-      </n-text>
-    </div>
-    <div class="site-restore__unit-actions">
+
+    <!-- 固定工具条：不随列表滚动消失 -->
+    <div class="site-restore__toolbar">
       <n-button size="tiny" tertiary :disabled="units.length === 0" @click="selectAll">
         {{ t('settings.siteRestore.allUnits') }}
       </n-button>
+      <n-button size="tiny" tertiary data-testid="units-clear" @click="clearSelection">
+        {{ t('settings.siteRestore.unitsClear') }}
+      </n-button>
+      <n-button size="tiny" tertiary data-testid="units-collapse-all" @click="collapseAll">
+        {{ t('settings.siteRestore.unitsCollapseAll') }}
+      </n-button>
+      <n-button size="tiny" tertiary data-testid="units-expand-all" @click="expandAll">
+        {{ t('settings.siteRestore.unitsExpandAll') }}
+      </n-button>
+      <n-input
+        v-model:value="search"
+        size="tiny"
+        clearable
+        class="site-restore__search"
+        :placeholder="t('settings.siteRestore.unitsSearch')"
+        data-testid="units-search"
+      />
       <n-text depth="3" data-testid="units-selected">
         {{ t('settings.siteRestore.unitsSelectedCount', { n: selectedCount, m: enabledCount }) }}
       </n-text>
+      <n-tag v-if="autoAdded.size" type="info" size="tiny" data-testid="units-auto-count">
+        {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: autoAdded.size }) }}
+      </n-tag>
       <n-text v-if="selectedCount === 0" depth="3" class="site-restore__none">
         {{ t('settings.siteRestore.unitsNoneSelected') }}
       </n-text>
     </div>
+
+    <!-- 偏好：只存列宽 / 高度，折叠态每次进页面默认全展开 -->
+    <div class="site-restore__prefs">
+      <label>
+        {{ t('settings.siteRestore.unitsColMin') }}
+        <input v-model.number="colMin" type="range" min="150" max="320" step="10" data-testid="pref-col-min" @change="savePrefs" />
+        {{ colMin }}px
+      </label>
+      <label>
+        {{ t('settings.siteRestore.unitsMaxHeight') }}
+        <input v-model.number="maxHeight" type="range" min="160" max="520" step="20" data-testid="pref-max-height" @change="savePrefs" />
+        {{ maxHeight }}px
+      </label>
+    </div>
+
+    <!-- 依赖提示一行常驻，不随分组折叠消失 -->
     <n-text depth="3" class="site-restore__hint-text" data-testid="dependency-hint">
       {{ t('settings.siteRestore.unitsDependencyHint') }}
     </n-text>
+    <n-alert v-if="advisoryText" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-advisory">
+      {{ advisoryText }}
+    </n-alert>
     <n-text depth="3" class="site-restore__hint-text">{{ t('settings.siteRestore.unitHint') }}</n-text>
 
-    <!-- ② 包口令 -->
+    <div class="site-restore__unit-list" :style="{ maxHeight: maxHeight + 'px' }" data-testid="unit-list">
+      <div v-for="group in groups" :key="group.key" class="site-restore__group">
+        <div class="site-restore__group-head" :data-testid="`group-${group.key}`">
+          <button type="button" class="site-restore__fold" :aria-expanded="!collapsed[group.key]" @click="toggleCollapse(group.key)">
+            {{ collapsed[group.key] ? '▸' : '▾' }}
+          </button>
+          <n-checkbox
+            :checked="groupState(group.all) === 'all'"
+            :indeterminate="groupState(group.all) === 'partial'"
+            :disabled="group.all.every((u) => u.disabled)"
+            :data-testid="`group-toggle-${group.key}`"
+            @update:checked="v => toggleGroup(group.all, v)"
+          />
+          <span class="site-restore__group-name">{{ group.label }}</span>
+          <n-text depth="3">{{ groupCount(group.all) }}</n-text>
+        </div>
+        <div
+          v-if="!collapsed[group.key]"
+          class="site-restore__grid"
+          :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${colMin}px, 1fr))` }"
+        >
+          <div
+            v-for="unit in group.shown"
+            :key="unit.id"
+            class="site-restore__unit"
+            :class="{
+              'site-restore__unit--disabled': unit.disabled,
+              'site-restore__unit--auto': autoAdded.has(unit.id),
+            }"
+            data-testid="export-unit"
+          >
+            <n-checkbox
+              :checked="selected.has(unit.id) || autoAdded.has(unit.id)"
+              :disabled="unit.disabled || autoAdded.has(unit.id)"
+              @update:checked="v => toggleUnit(unit, v)"
+            >
+              <span>{{ unitLabel(unit) }}</span>
+              <n-text v-if="unitCounts(unit)" depth="3"> · {{ unitCounts(unit) }}</n-text>
+            </n-checkbox>
+            <n-text v-if="unit.disabled" depth="3" class="site-restore__unit-reason" data-testid="unit-disabled">
+              {{ t('settings.siteRestore.unitsPassfileMissing') }}
+            </n-text>
+            <n-text
+              v-else-if="autoAdded.has(unit.id)"
+              depth="3"
+              class="site-restore__unit-reason"
+              data-testid="unit-auto-included"
+              :title="t('settings.siteRestore.unitsAutoLocked', { reason: autoAdded.get(unit.id) ?? '' })"
+            >
+              {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: 1 }) }}
+            </n-text>
+          </div>
+        </div>
+        <n-text v-if="!collapsed[group.key] && group.shown.length === 0" depth="3" class="site-restore__empty">
+          {{ t('settings.siteRestore.unitsEmpty') }}
+        </n-text>
+      </div>
+    </div>
+
+    <!-- ② 包口令（S1-2 生成 + 复制 + 保存提示，不加二次确认） -->
     <div class="site-restore__divider" />
     <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.exportTitle') }}</n-text>
     <n-text depth="3">{{ t('settings.siteRestore.exportDesc') }}</n-text>
@@ -292,12 +536,21 @@ onScopeDispose(stopTimer)
       <PasswordInput
         v-model="password"
         :placeholder="t('settings.siteRestore.exportPassword')"
+        :generate-label="t('common.generatePassword')"
         width="280px"
+        data-testid="pack-password"
+        @generate="onGenerate"
       />
       <n-button type="primary" :loading="exporting" :disabled="!canExport" @click="onExport">
         {{ t('settings.siteRestore.exportBtn') }}
       </n-button>
+      <n-button size="small" tertiary :disabled="!password" data-testid="password-copy" @click="onCopyPassword">
+        {{ t('common.copy') }}
+      </n-button>
     </n-space>
+    <n-text depth="3" class="site-restore__hint-text" data-testid="password-save-hint">
+      {{ t('settings.siteRestore.exportPasswordSaveHint') }}
+    </n-text>
 
     <div class="site-restore__divider" />
 
@@ -327,6 +580,10 @@ onScopeDispose(stopTimer)
         <div>
           <span>{{ t('settings.siteRestore.summarySigned') }}</span>
           <span>{{ summary.signed ? t('settings.siteRestore.summarySignedYes') : t('settings.siteRestore.summarySignedNo') }}</span>
+        </div>
+        <div data-testid="pack-auto-included">
+          <span>{{ t('settings.siteRestore.unitsAutoIncludedLabel') }}</span>
+          <span>{{ autoAdded.size }}</span>
         </div>
       </div>
     </template>
@@ -388,22 +645,86 @@ onScopeDispose(stopTimer)
   display: block;
   margin-top: 8px;
 }
-.site-restore__unit {
+.site-restore__toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  margin: 8px 0;
+}
+.site-restore__search {
+  width: 180px;
+}
+.site-restore__prefs {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.site-restore__prefs label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.site-restore__prefs input[type='range'] {
+  width: 110px;
+}
+.site-restore__unit-list {
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.site-restore__group {
+  margin: 8px 0;
+}
+.site-restore__group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 4px 0;
+  position: sticky;
+  top: 0;
+  background: var(--n-color, #fff);
+  z-index: 1;
+}
+.site-restore__group-name {
+  font-weight: 600;
+}
+.site-restore__fold {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.site-restore__grid {
+  display: grid;
+  gap: 6px 12px;
+  margin: 4px 0 8px;
+}
+.site-restore__unit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.2));
+  border-radius: 4px;
+  min-width: 0;
+}
+.site-restore__unit--disabled {
+  opacity: 0.45;
+}
+.site-restore__unit--auto {
+  border-style: dashed;
 }
 .site-restore__unit-reason {
   font-size: 12px;
 }
-.site-restore__unit-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 8px 0;
+.site-restore__empty {
+  display: block;
+  padding: 8px;
 }
 .site-restore__none {
   color: var(--n-warning-color, #f0a020);
