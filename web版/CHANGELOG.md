@@ -4,6 +4,16 @@
 
 ## 未发布（2026-11-10）
 
+**批次 4 追加：`S1-7` 恢复点 `db.json` 整块密文 + `S1-6` 状态位落位修正（2026-11-12，代码 + 门禁）**
+
+> 起因：owner 贴出恢复点目录里的乱码字节问「恢复点加密后的文件里都是这样的乱码形式，对不对」。核对后确认 `files/` 已是纯 AEAD 密文（nonce 存 `file_manifest.json` 索引、文件本身无头无魔数），**但同一代恢复点的 `db.json` 仍是明文 JSON** —— `target["config"]` 正是包内 data 块解出的 `cred.*` 明文行、`target["admin_account"]` 含口令哈希，等于把凭据副本留在 `/data`。owner「看需要更新文档吗需要就更新文档 然后整理提交」。
+
+- **1. `S1-7` 恢复点 `db.json` 改 AEAD 落盘（同源安全残留）**：复用 `services/site_restore_key` 的**同一把 key / 同一套 AES-256-GCM**，AAD=`aesgcm-v1:{point_id}:db.json`（跨点搬运必失败）；`restore_fs.create_restore_point` 由 `atomic_write_json` 改 `seal` + `atomic_write_bytes`（序列化显式 `sort_keys` + 紧凑分隔符，与 `atomic_write_json` 同口径 → **解密后键序与旧点一致**），`state.json` 增 `db_enc` + `db_seal`（`nonce` / `ct_sha256` / `plain_sha256`，**绝不含明文与 key**）。`read_restore_point` 按 `db_enc` 分支解密：标记在而索引缺 → `None`（结构损坏，既不解密也不当明文读）、篡改 / AAD 不符 → 既有 500 `CredentialDecryptError`、key 缺失 → 既有 422 `CredentialKeyUnavailableError` 且**不重建**；**老明文点只读兼容、不迁移**。`files/` 分支改用独立的 `files_encrypted` 判定——原实现与 db 共用一个 `key is not None` 布尔，db 单独加密后老点会被误当密文解（本次一并修正）。**错误码与契约零改动**（`ERROR_STATUS` 仍 35、无端点/模型变化）。
+- **2. `S1-6` 前端状态位落位与配色（owner 实测反馈）**：`PanelExport.vue` 的状态位从工具条**最右端**移到「选择要纳入包内的单元」**标题正后方**（`flex: 1 1 auto; min-width: 0`，超长就地 ellipsis；`height: 22px` 固定 → 勾选时下方仍零位移）；按语义**分色**——加载失败红 / 依赖提示蓝 / 未选任何单元橙 / 自动加入计数蓝标签。`site-restore-export.spec.ts` 的结构断言由「与『已选 N/M』同父」改为「**紧邻标题、同父节点**」，body 子节点数与上传区位置不变的零位移断言保留。
+- **测试（后端 +5 / 前端 +3）**：新增 `tests/test_site_restore_db_crypto.py`（4 条：整点目录明文哨兵零命中**且** `db.json` 非合法 JSON（双向）、解密后 `tables`/`target` 逐项等价、老明文点兼容、篡改 / 缺索引 / 缺 key 三态）；`tests/test_site_restore_rollback.py` +1（老明文点回滚成功）；前端 `site-restore-export.spec.ts` 15 → **18**。
+- **门禁（本会话实测）**：`ruff check app tests` 全绿、`verify_redlines.sh` **20/20**、`vue-tsc --noEmit` 0 错、前端全量 vitest **681/681（72 文件）**；后端目标集 **139 passed**，全量 **1561 passed / 18 failed / 3 skipped**——失败数与交接 §0 登记的 Windows 平台差异基线**逐条相同**（`S_IMODE` 0600→0666、`/proc`、HOME、rclone 密码脚本），非本批回归。**真机 p23 探针未复跑**——`S1-7` 只改落盘形态，UI 仅落位/配色；回滚链路由批次 5 的十一歩回归覆盖。
+- **给运维的一句**：`db.json` 现在也是密文，**与 `files/` 一起依赖 `<passfile_root>/site-restore.key`**；丢了 key = 本机全部恢复点不可读（`state.json` / `file_manifest.json` 仍是明文，便于判「现场处于哪一步」）。
+
 **批次 4：恢复点凭据加密 + 包口令自动生成 + 单元清单布局 + 依赖可见性（2026-11-12，六项代码 + 门禁 + 真机 56/56 PASS）**
 
 > 按《代码核查-v2实施落地-2026-11-11.md》§9.6 规格执行（owner 2026-11-12 分两批追加：先 `S1-1/2`，后 `S1-3`，再 `S1-4/5/6`）。**已按七笔特性拆分提交**（`2ef7db4` i18n → `d46d4ba` S1-1 → `3c62978` S1-4 → `497e259` S1-6 后端 → `2ad553d` S1-2/3/5 → `81a5685` S1-6 前端 → 本笔 docs 落账），本地未 push。逐项等价实现差异见报告 §9.6「实施落账」。
