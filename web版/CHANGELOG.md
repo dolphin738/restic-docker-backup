@@ -4,6 +4,15 @@
 
 ## 未发布（2026-11-10）
 
+**批次 5（收口）：§10 十一歩真机端到端回归 11/11 PASS（2026-11-12，QA 验收，零代码改动）**
+
+> 批次 5 唯一内容是「QA 全量真机回归 + 落账提交」。用 `web版/.e2e/site_e2e.py` 在 WSL 里跑：脚本自建沙箱（`/tmp/e2e-site-20261111T221450Z/`，`DATA_DIR`/`PASSFILE_ROOT`/`TMPDIR`/ 三个 `file` 后端 restic 仓库全隔离，端口 8010），真 restic 0.19.1，**不碰开发库、不占 8000/5173**。
+
+- **结果：11 步全 PASS**。①导出只选 2 单元（+闭包补 mirror-b）→ 包内 `units` 恰 3 个、短码 12 位 hex 与审计 `site.export` 一致；②暂存目录 `0700`/文件 `0600`、落在 `TMPDIR` 而非 `DATA_DIR`、回 `ttl_seconds=1800`；③plan 对已有仓库显示「覆盖」并给被替换计数、未选单元进正面清单、四项指纹非空；④含 `admin` 走 L2、错短码 422；⑤apply 回 200 且 run `running/pending → 终态`（不是 409），进度可刷新续看；⑥每个选中仓库 `restic snapshots` 退出码 0，未选仓库不受影响；⑦未选仓库 DB 行 / 口令文件 / `rclone.conf` **字节 sha256 前后全等**；⑧未含 `admin` 会话保持、含 `admin` 需重登且报告不被冲掉；⑨回滚后步 6 复测仍连通、恢复点恰 3 代且状态正确；⑩apply 中 `kill -9` → 重启判定 `committed`（补写标记、不动数据）、run 落 `success`；⑪`TTL=2s` 到期 → 倒计时归零、apply 409 `SITE_PLAN_STALE` + `stale:["expired"]`，二次 apply 因 DEK 已丢仍 409。
+- **证据**：`D:\agent\tmp\batch5-e2e-evidence\`（`report.md` 逐条 11 步 / `report.json` / `pack-{main,admin,crash-1,ttl}.json` / `backend-logs/` 五份 / `e2e-run.log`）；报告 §9 批次表批次 5 行与 §10 注记同步。
+- **需要提醒下一个人的一点**：脚本尾部「三条已知缺口现状取证」的**标签文案停留在 D1–D9 修复前**（写成「无 `status/skipped` 三态」「blockers 只有两码」），但同一行证据已显示 `status='skipped'` 与 `PASSFILE_DIR_NOT_WRITABLE`+`DEFAULT_PASSFILE_MISSING` 均生效——**判定以证据行为准**。脚本在 `.e2e/`（gitignore），本批未改其文案。
+- **口径**：本批**零代码改动**；批次 0–4 的收口状态不因本批变化，`ERROR_STATUS` 35 / 契约 `paths=82`·`schemas=125` / 红线 20/20 均未动。
+
 **批次 4 追加：`S1-7` 恢复点 `db.json` 整块密文 + `S1-6` 状态位落位修正（2026-11-12，代码 + 门禁）**
 
 > 起因：owner 贴出恢复点目录里的乱码字节问「恢复点加密后的文件里都是这样的乱码形式，对不对」。核对后确认 `files/` 已是纯 AEAD 密文（nonce 存 `file_manifest.json` 索引、文件本身无头无魔数），**但同一代恢复点的 `db.json` 仍是明文 JSON** —— `target["config"]` 正是包内 data 块解出的 `cred.*` 明文行、`target["admin_account"]` 含口令哈希，等于把凭据副本留在 `/data`。owner「看需要更新文档吗需要就更新文档 然后整理提交」。
