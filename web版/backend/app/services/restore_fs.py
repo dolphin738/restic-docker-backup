@@ -347,7 +347,20 @@ def create_restore_point(
         root / _FILE_MANIFEST_FILENAME,
         {"files_enc": point_key.ENC_TAG, "files": manifest_entries},
     )
-    atomic_write_json(root / _DB_FILENAME, {"tables": dict(tables), "target": dict(target)})
+    # S1-7：db.json 整块密文落盘（与 files 同一把 key、同一套 AEAD + AAD 绑定）。
+    # 为什么要加密：target["config"] 是**包内 data 块解出的明文配置行**（含 ``cred.*``
+    # 明文值），tables 侧也含非敏感键明文；明文 db.json 等于把凭据副本落在 /data。
+    # 序列化口径与 atomic_write_json 同（排序键、紧凑分隔符），解密后结构不变。
+    db_payload = json.dumps(
+        {"tables": dict(tables), "target": dict(target)},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    db_ciphertext, db_sealed = point_key.seal(
+        key, db_payload, point_id=pid, rel=_DB_FILENAME
+    )
+    atomic_write_bytes(root / _DB_FILENAME, db_ciphertext)
     state_payload: dict[str, Any] = {
         "phase": PHASE_PENDING,
         "kind": kind,
@@ -358,6 +371,10 @@ def create_restore_point(
         "point_id": pid,
         "created_at": utc_iso(),
         "files_enc": point_key.ENC_TAG,
+        # S1-7：db.json 的加密标记与索引（字符串标记便于存在性判断；索引只含
+        # nonce / 两个摘要，绝不含明文或 key）。老点没有这两个键 → 读侧走明文兼容。
+        "db_enc": point_key.ENC_TAG,
+        "db_seal": dict(db_sealed),
     }
     # P1-1：逐单元事务的写集分段（按 selected 顺序，只含写集 dict，不含任何单元
     # 标识 / 凭据）。启动期崩溃收敛据此把「部分单元已写」的混合现场按单元判定。
@@ -372,18 +389,43 @@ def create_restore_point(
 
 
 def read_restore_point(settings: Any, point_id: str) -> dict[str, Any] | None:
-    """读一代恢复点的完整内容（state / db / 文件字节），目录不存在或坏 json 返回 None。"""
+    """读一代恢复点的完整内容（state / db / 文件字节），目录不存在或坏 json 返回 None。
+
+    S1-7 兼容矩阵（**只读兼容、不迁移**）：
+    - ``state.db_enc == ENC_TAG`` 且有 ``db_seal``：db.json 是密文 → 用同一把 key
+      （key 只加载一次）经 ``open_sealed`` 校验摘要后解密；
+    - 无 ``db_enc``：老点的明文 db.json → 直接 ``json.loads``；
+    - ``files_enc`` 与 ``db_enc`` 相互独立，任一为密文就加载 key（一次）。
+    标记存在但索引缺失视为结构损坏 → 返回 None（与「坏 json 返回 None」同口径），
+    密文被篡改 / AAD 不符 / 摘要不符则按既有 500 ``CredentialDecryptError`` 抛出。
+    """
     root = points_root(settings) / point_id
     try:
         state = json.loads((root / _STATE_FILENAME).read_text(encoding="utf-8"))
-        db = json.loads((root / _DB_FILENAME).read_text(encoding="utf-8"))
         manifest = json.loads((root / _FILE_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        db_raw = (root / _DB_FILENAME).read_bytes()
     except (OSError, ValueError):
         return None
+    files_encrypted = str(state.get("files_enc") or "") == point_key.ENC_TAG
+    db_encrypted = str(state.get("db_enc") or "") == point_key.ENC_TAG
+    if db_encrypted and not isinstance(state.get("db_seal"), dict):
+        return None  # 标记在、索引没了：结构损坏（不解密也不当明文读）
+    key = point_key.load_key(settings) if (files_encrypted or db_encrypted) else None
+    if db_encrypted:
+        db_payload = point_key.open_sealed(
+            key, db_raw, state["db_seal"], point_id=point_id, rel=_DB_FILENAME
+        )
+        try:
+            db = json.loads(db_payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+    else:
+        try:
+            db = json.loads(db_raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
     files: dict[str, bytes | None] = {}
     # 老恢复点（无 files_enc）按明文只读兼容，**不主动迁移**；新点走密文。
-    encrypted = str(state.get("files_enc") or "") == point_key.ENC_TAG
-    key = point_key.load_key(settings) if encrypted else None
     for entry in manifest.get("files") or ():
         rel = str(entry["rel"])
         if not entry.get("existed"):
@@ -392,7 +434,7 @@ def read_restore_point(settings: Any, point_id: str) -> dict[str, Any] | None:
         raw = (root / _FILES_DIRNAME / rel).read_bytes()
         files[rel] = (
             point_key.open_sealed(key, raw, entry, point_id=point_id, rel=rel)
-            if key is not None
+            if key is not None and files_encrypted
             else raw
         )
     return {"state": state, "db": db, "files": files, "point_id": point_id}

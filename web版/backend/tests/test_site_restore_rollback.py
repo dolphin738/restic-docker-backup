@@ -391,6 +391,37 @@ async def test_full_chain_rollback_restores_db_files_and_leaves_new_generation(t
 
 
 @pytest.mark.asyncio
+async def test_rollback_reads_legacy_plaintext_db_point(tmp_path):
+    """S1-7 兼容：无 `db_enc` 的老点（明文 db.json）仍可回滚——只读兼容、不迁移。"""
+    app, settings, db, _audit = await _make_app(tmp_path)
+    _report, point_id = await _apply_chain(app, tmp_path)
+    root = restore_fs.points_root(settings) / point_id
+
+    point = restore_fs.read_restore_point(settings, point_id)
+    assert point is not None
+    # 手工降级成老形态：db.json 明文 + 去掉 S1-7 标记（files/ 仍是 S1-1 密文）
+    (root / "db.json").write_bytes(
+        json.dumps(
+            {"tables": point["db"]["tables"], "target": point["db"]["target"]},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    state.pop("db_enc", None)
+    state.pop("db_seal", None)
+    (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    result = await site_restore_rollback.rollback_site_restore(app, point_id)
+
+    assert result.status == "success"
+    repos = await _rows(db, "SELECT name FROM repos WHERE id = 'default'")
+    assert repos[0]["name"] == "新仓库"   # 回滚到 apply 前现场
+    await db.close()
+
+
+@pytest.mark.asyncio
 async def test_rollback_keeps_exactly_three_generations(tmp_path):
     """连做 4 次恢复点后回滚，仍恰 3 代且最早被淘汰（R-028-07 / ADR 验收 5）。"""
     app, settings, db, _audit = await _make_app(tmp_path)
