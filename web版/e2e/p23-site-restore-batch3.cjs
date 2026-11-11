@@ -132,7 +132,10 @@ const COMMON = {
     ttl_seconds: 1800, expires_at: NOW, created_at: NOW,
   },
   unitGraph: { units: [], edges: [], advisories: [] },
-  points: [],
+  points: [{
+    point_id: '20261112T000000-abc123', created_at: NOW, unit_names: ['默认仓库'],
+    manifest_short: '1bd10c7045b8', status: '可回滚',
+  }],
 };
 
 function seedFor(overrides) {
@@ -333,14 +336,23 @@ async function gotoCard(ctx, errors) {
   await page.waitForTimeout(150);
 
   // 导出请求体：显式数组 + 置灰仓库永不进 payload
-  const pwdInput = page.locator('[data-testid="panel-export"] input[type="password"]').first();
-  await pwdInput.fill('LongEnoughPass2026');
+  const pwdInputs = page.locator('[data-testid="panel-export"] input[type="password"]');
+  await pwdInputs.nth(0).fill('LongEnoughPass2026');
+  await pwdInputs.nth(1).fill('LongEnoughPass2026');
+  check('打磨#1 口令强度条在屏', (await page.locator('[data-testid="password-strength"]').count()) === 1);
+  check('打磨#1 口令 + 确认两个输入框', (await pwdInputs.count()) === 2);
   await page.locator('[data-testid="panel-export"] button', { hasText: '导出 v3 包' }).first().click();
   await page.waitForTimeout(400);
+  const receipt = await page.locator('[data-testid="export-receipt"]').innerText().catch(() => '');
+  check('打磨#2 导出回执含 12 位指纹', /[0-9a-f]{12}/.test(receipt), receipt.slice(0, 90));
   const exportBody = await page.evaluate(() => window.__p23.exportBody);
   const payloadUnits = exportBody && exportBody.units;
   check('#1 导出传显式 units 数组', Array.isArray(payloadUnits) && payloadUnits.length === 3, JSON.stringify(payloadUnits));
   check('#1 置灰仓库不进 payload', Array.isArray(payloadUnits) && !payloadUnits.includes('r555'), JSON.stringify(payloadUnits));
+
+  // 打磨 #9：恢复点时间按本地时区显示（MM-DD HH:mm），原始 ISO 留给 title
+  const pointTime = await page.locator('[data-testid="point-time"]').first().innerText().catch(() => '');
+  check('打磨#9 恢复点时间为本地 MM-DD HH:mm', /^\d{2}-\d{2} \d{2}:\d{2}$/.test(pointTime), pointTime);
 
   // #6 包摘要 7 项 + 清单短码
   await page.locator('[data-testid="pack-file"]').setInputFiles({
@@ -362,6 +374,8 @@ async function gotoCard(ctx, errors) {
   // 上传 → 预检
   await page.locator('[data-testid="panel-export"] button', { hasText: '上传' }).first().click();
   await page.waitForTimeout(500);
+  check('打磨#4 预检前提示只能看到不透明句柄',
+    (await page.locator('[data-testid="unit-name-hint"]').count()) === 1);
   const planPwd = page.locator('[data-testid="panel-plan"] input[type="password"]').first();
   await planPwd.fill('PackPassword2026');
   await page.locator('[data-testid="panel-plan"] button', { hasText: '开始预检' }).first().click();
@@ -403,6 +417,8 @@ async function gotoCard(ctx, errors) {
   check('#7 单元 x/y 文案', (await page.locator('[data-testid="progress-label"]').innerText()).includes('单元 2/3'));
   check('#7 正在写入单元名', (await page.locator('[data-testid="progress-writing"]').innerText()).includes('全局配置'));
   check('#7 已完成清单', (await page.locator('[data-testid="progress-completed"]').innerText()).includes('默认仓库'));
+  check('打磨#7 可离开本页提示', (await page.locator('[data-testid="can-leave-hint"]').count()) === 1);
+  check('打磨#7 日志折叠块在屏', (await page.locator('[data-testid="progress-log"]').count()) === 1);
   await page.screenshot({ path: path.join(OUT, '03-progress.png'), fullPage: true });
 
   // 等轮询终态 → #8 #9 #10 #11
@@ -416,6 +432,8 @@ async function gotoCard(ctx, errors) {
   const shortRow = await page.locator('[data-testid="report-short"]').innerText();
   check('#10 包指纹 + 恢复点名同屏', shortRow.includes('44a3bf0c8a70') && shortRow.includes('20261112-000000-abc123'), shortRow.replace(/\n/g, '|'));
   check('#11 报告区回滚按钮', (await page.locator('[data-testid="report-rollback"]').count()) === 1);
+  check('打磨#8 报告导出按钮在屏', (await page.locator('[data-testid="report-export"]').count()) === 1);
+  check('打磨#6 报告自检三态 tag', (await page.locator('[data-testid="verify-tag"]').count()) === 3);
   const boundary = await page.locator('[data-testid="rollback-boundary-report"]').innerText();
   check('#11 边界三句紧邻按钮', boundary.includes('手工改动会丢失') && boundary.includes('未触碰单元') && boundary.includes('restic 快照'), boundary.slice(0, 90));
   await page.screenshot({ path: path.join(OUT, '04-report.png'), fullPage: true });
