@@ -4,6 +4,19 @@
 
 ## 未发布（2026-11-10）
 
+**打磨清单 `#10`（最后一条）：三态改机读码 + 未触碰空态（2026-11-12，契约变更 + 真机 70/70 PASS）**
+
+> owner「直接换 + 空态文案」：不留兼容字段，直接把 `state` 换成 `state_code`。起因是原口径把**中文文案当业务码**——后端回 `"覆盖"`，前端 4 处拿中文字符串比较；文案改一个字就静默降级成「全部不触碰」，覆盖明细与 L1 档提示同时消失，用户会当成纯新增而单击确认覆写目标机已有仓库（P0-3 同类事故入口）。
+
+- **后端**：`site_restore_plan.py` 新增 `STATE_ADDED / STATE_OVERWRITTEN / STATE_UNTOUCHED` 常量；`SiteUnitRow.state` → **`state_code: Literal["added","overwritten","untouched"]`**；内部 3 处中文比较（`_existing_objects` 覆盖明细、`confirm_level` 抬 L1、`unit_present_rows` 的 `exists`）全部改比常量，后端不再用文案通信。
+- **契约**：`paths=82` / `schemas=125` **计数零漂移**（inline `Literal` 不新增组件）；`openapi.json` + `schema.d.ts` 重生，`types.ts` 手写类型同步为 `PlanUnitState` 联合类型——码写错 `vue-tsc` 直接报错，不再靠约定。
+- **前端**：`PanelPlan.vue` 三态 tag / 目标机现状 / 覆盖明细统一读 `state_code`；未触碰清单为空时给专用文案 `untouchedEmpty`「包内全部单元都会被写入，本次没有需要保持原样的单元。」，不再借用「不可用」（`untouched: []` 表示全都动，不是数据缺失）。
+- **测试**：后端 `test_site_restore_plan.py` 三态断言改码值（含「逐单元断言，不许宽断言」那条）；前端 `site-restore-plan-points.spec.ts` +3——①切 `en-US` 后同一份 `state_code` 渲染出英文文案、颜色不变（证明判定与文案解耦）②`state_code: null` 落中性且不渲染覆盖明细（反向：没有中文兜底）③`untouched: []` 只出空态文案。
+- **真机**：`p23` 桩数据**删掉中文 `state`、只留 `state_code`** 后仍渲染「覆盖/覆盖/覆盖」，断言「只给 state_code 也渲染出覆盖态」；探针 **70/70 PASS**（连续两轮）。
+- **门禁**：WSL 全量 pytest **1582 passed**；`ruff` 全绿；红线 20/20；`vue-tsc` 0 错；前端全量 vitest **693/693（72 文件）**。
+- **运维/兼容**：仅内部接口，消费方只有本仓前端与探针，**无外部调用者**，故不做双写；旧字段 `state` 一律不再返回，任何地方读它都会拿到 `undefined`（前端已全部改完）。
+- **顺手修的测试基建**：`page-render-smoke.spec.ts` 的 s3 URL 往返用例单跑 2.5s、全量并行 5.4s 撞默认 5s 上限（连续两轮复现），单独放宽到 15s。
+
 **打磨清单批 A + 批 B：前端 9 条体验项（2026-11-12，代码 + 单测 + 真机 69/69 PASS）**
 
 > owner「批 A 开始 批 B #1确认口令要 #5跳任务页 #6定颜色口径（新增=绿、覆盖=橙、不触碰=中性）并统一 tag 样式」。批 A = 原 §12.6 打磨清单 `#2 #3 #4 #7 #8 #9`，批 B = `#1 #5 #6`。**`#10`（状态比较改 `status_code`）未做**——它要动契约（后端 `plan` 行 `state` 是中文枚举），单列一批。
