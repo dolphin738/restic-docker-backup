@@ -270,42 +270,22 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     expect(vi.mocked(copyWithNotify).mock.calls[0][0]).toBe(value)
   })
 
-  it('S1-3 判据 9/10：偏好夹紧后写入、可复原；非法值回落默认不抛错', async () => {
-    const first = mountPanel()
+  it('S1-3 判据 9/10：列宽与高度是定版样式，不给用户调节也不落 localStorage（反向断言）', async () => {
+    const wrapper = mountPanel()
     await flushPromises()
-    await first.find('[data-testid="pref-col-min"]').setValue('250')
-    await first.find('[data-testid="pref-col-min"]').trigger('change')
-    await first.find('[data-testid="pref-max-height"]').setValue('400')
-    await first.find('[data-testid="pref-max-height"]').trigger('change')
-    const stored = JSON.parse(localStorage.getItem('restic-web.site-restore.unit-list') ?? '{}')
-    expect(stored).toEqual({ colMin: 250, maxHeight: 400 })
-    first.unmount()
 
-    const second = mountPanel()
-    await flushPromises()
-    expect((second.find('[data-testid="pref-col-min"]').element as HTMLInputElement).value).toBe('250')
-    expect((second.find('[data-testid="pref-max-height"]').element as HTMLInputElement).value).toBe('400')
-    second.unmount()
+    expect(wrapper.find('[data-testid="units-card"]').exists()).toBe(true)
+    // 定版：没有滑杆，也没有偏好存储键（owner 2026-11-12 明确去掉）
+    expect(wrapper.findAll('input[type="range"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="pref-col-min"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pref-max-height"]').exists()).toBe(false)
+    expect(localStorage.getItem('restic-web.site-restore.unit-list')).toBeNull()
 
-    localStorage.setItem(
-      'restic-web.site-restore.unit-list',
-      JSON.stringify({ colMin: 'abc', maxHeight: -1 }),
-    )
-    const bad = mountPanel()
-    await flushPromises()
-    expect((bad.find('[data-testid="pref-col-min"]').element as HTMLInputElement).value).toBe('190')
-    expect((bad.find('[data-testid="pref-max-height"]').element as HTMLInputElement).value).toBe('300')
-    expect(bad.findAll('[data-testid="export-unit"]')).toHaveLength(4)
-    bad.unmount()
-
-    localStorage.setItem(
-      'restic-web.site-restore.unit-list',
-      JSON.stringify({ colMin: 9999, maxHeight: 9999 }),
-    )
-    const high = mountPanel()
-    await flushPromises()
-    expect((high.find('[data-testid="pref-col-min"]').element as HTMLInputElement).value).toBe('320')
-    expect((high.find('[data-testid="pref-max-height"]').element as HTMLInputElement).value).toBe('520')
+    // 网格仍自适应（列宽定值 190）、列表仍有高度上限（CSS 固定，非内联可调）
+    const grid = wrapper.find('.site-restore__grid')
+    expect(grid.attributes('style')).toContain('minmax(190px, 1fr)')
+    expect(wrapper.find('[data-testid="unit-list"]').attributes('style')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('S1-3 判据 11：折叠只影响渲染，不改变 payload.units', async () => {
@@ -319,7 +299,8 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     await flushPromises()
     const before = mocks.exportCalls[0].units
 
-    await wrapper.find('[data-testid="group-repos"] button').trigger('click')
+    // 组头整行可点折叠（定版交互：不再有独立折叠按钮）
+    await wrapper.find('[data-testid="group-repos"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('[data-testid="export-unit"]')).toHaveLength(2) // 仓库组已折叠
     await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')

@@ -264,22 +264,28 @@ async function gotoCard(ctx, errors) {
   check('#1 缺口令仓库置灰且不可选', disabledRows === 1, `disabled=${disabledRows}`);
   check('#1 依赖提示常驻', (await page.locator('[data-testid="dependency-hint"]').count()) === 1);
 
-  // 批次 4 S1-3：分组折叠 / 工具条 / 偏好滑杆（折叠后必须能一键展开回来）
+  // 批次 4 S1-3（定版布局）：分组折叠 / 工具条；列宽与高度是固定样式，**不给用户调节**
   check('S1-3 全局与仓库两组组头', (await page.locator('[data-testid="group-global"]').count()) === 1
     && (await page.locator('[data-testid="group-repos"]').count()) === 1);
   check('S1-3 固定工具条四项', (await page.locator('[data-testid="units-clear"]').count()) === 1
-    && (await page.locator('[data-testid="units-collapse-all"]').count()) === 1
-    && (await page.locator('[data-testid="units-expand-all"]').count()) === 1
-    && (await page.locator('[data-testid="units-search"]').count()) === 1);
-  check('S1-3 列宽/高度偏好滑杆', (await page.locator('[data-testid="pref-col-min"]').count()) === 1
-    && (await page.locator('[data-testid="pref-max-height"]').count()) === 1);
-  await page.locator('[data-testid="group-repos"] button').first().click();
+    && (await page.locator('[data-testid="units-fold-all"]').count()) === 1
+    && (await page.locator('[data-testid="units-search"]').count()) === 1
+    && (await page.locator('[data-testid="units-title"]').count()) === 1);
+  check('S1-3 无列宽/高度调节条（定版反向断言）',
+    (await page.locator('input[type="range"]').count()) === 0
+    && (await page.locator('[data-testid="pref-col-min"]').count()) === 0
+    && (await page.locator('[data-testid="pref-max-height"]').count()) === 0);
+  check('S1-3 仓库组头带单元总数', (await page.locator('[data-testid="group-name-repos"]').innerText()).includes('2'));
+  await page.locator('[data-testid="group-repos"]').click();
   await page.waitForTimeout(150);
   const folded = await page.locator('[data-testid="export-unit"]').count();
   check('S1-3 折叠仓库组后行数下降（不撑高卡片）', folded === 2, `rows=${folded}`);
-  await page.locator('[data-testid="units-expand-all"]').click();
+  await page.locator('[data-testid="units-fold-all"]').click();
   await page.waitForTimeout(150);
-  check('S1-3 展开全部后行数复原', (await page.locator('[data-testid="export-unit"]').count()) === 4);
+  check('S1-3 收起全部后列表为空', (await page.locator('[data-testid="export-unit"]').count()) === 0);
+  await page.locator('[data-testid="units-fold-all"]').click();
+  await page.waitForTimeout(150);
+  check('S1-3 再点展开全部后行数复原', (await page.locator('[data-testid="export-unit"]').count()) === 4);
   check('S1-2 口令保存提示常驻', (await page.locator('[data-testid="password-save-hint"]').count()) === 1);
 
   const selectedBefore = await page.locator('[data-testid="units-selected"]').innerText().catch(() => '');
@@ -289,7 +295,7 @@ async function gotoCard(ctx, errors) {
   await page.waitForTimeout(150);
   const selectedAfter = await page.locator('[data-testid="units-selected"]').innerText().catch(() => '');
   check('#1 取消勾选后已选计数变化', selectedBefore !== selectedAfter, `${selectedBefore} -> ${selectedAfter}`);
-  const allBtn = page.locator('[data-testid="panel-export"] button', { hasText: '全选所有单元' }).first();
+  const allBtn = page.locator('[data-testid="units-all"]').first();
   await allBtn.click();
   await page.waitForTimeout(150);
 

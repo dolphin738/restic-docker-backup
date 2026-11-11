@@ -19,7 +19,7 @@
  * 顺序纪律：先看明文清单摘要（不需口令）→ 再输口令预检（PanelPlan）→ 才看得到
  * 单元名与影响面。倒计时按服务端 ttl_seconds 起算，**不比客户端绝对时间**。
  */
-import { NAlert, NButton, NCheckbox, NInput, NSpace, NTag, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NInput, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -77,11 +77,9 @@ const graph = ref<SiteUnitGraph | null>(null)
 const search = ref('')
 const collapsed = ref<Record<string, boolean>>({ global: false, repos: false })
 
-const PREF_KEY = 'restic-web.site-restore.unit-list'
-const DEFAULT_COL_MIN = 190
-const DEFAULT_MAX_HEIGHT = 300
-const colMin = ref(DEFAULT_COL_MIN)
-const maxHeight = ref(DEFAULT_MAX_HEIGHT)
+// 布局为定版设计（owner 2026-11-12 演示稿）：列宽与列表高度由样式固定，
+// **不给用户调节、也不落 localStorage** —— 避免同一页面因本地偏好长成两种样子。
+const UNIT_COL_MIN = 190
 
 const enabledCount = computed(() => units.value.filter((u) => !u.disabled).length)
 const selectedCount = computed(() => selected.value.size)
@@ -132,33 +130,39 @@ const groups = computed(() => [
   {
     key: 'global',
     label: t('settings.siteRestore.unitsGroupGlobal'),
+    total: units.value.filter((u) => u.kind !== 'repo').length,
     all: units.value.filter((u) => u.kind !== 'repo'),
     shown: visible(units.value.filter((u) => u.kind !== 'repo')),
   },
   {
     key: 'repos',
     label: t('settings.siteRestore.unitsGroupRepos'),
+    total: units.value.filter((u) => u.kind === 'repo').length,
     all: units.value.filter((u) => u.kind === 'repo'),
     shown: visible(units.value.filter((u) => u.kind === 'repo')),
   },
 ])
 
-function groupState(all: SiteExportUnit[]): 'all' | 'partial' | 'none' {
-  const pickable = all.filter((u) => !u.disabled && !autoAdded.value.has(u.id))
-  if (pickable.length === 0) return 'none'
-  const checked = pickable.filter((u) => selected.value.has(u.id)).length
-  return checked === pickable.length ? 'all' : checked > 0 ? 'partial' : 'none'
+/** 可勾选的单元（置灰项与「因依赖自动加入」项都不归用户决定）。 */
+function pickable(all: SiteExportUnit[]): SiteExportUnit[] {
+  return all.filter((u) => !u.disabled && !autoAdded.value.has(u.id))
 }
+function groupState(all: SiteExportUnit[]): 'all' | 'partial' | 'none' {
+  const list = pickable(all)
+  if (list.length === 0) return 'none'
+  const checked = list.filter((u) => selected.value.has(u.id)).length
+  return checked === list.length ? 'all' : checked > 0 ? 'partial' : 'none'
+}
+/** 分母只算可勾选项：16 个仓库里有 1 个没配密码文件 → 显示 `0/15 已选`（定版口径）。 */
 function groupCount(all: SiteExportUnit[]): string {
   return t('settings.siteRestore.unitsGroupSelected', {
     n: all.filter((u) => selected.value.has(u.id) || autoAdded.value.has(u.id)).length,
-    m: all.length,
+    m: pickable(all).length,
   })
 }
 function toggleGroup(all: SiteExportUnit[], checked: unknown): void {
   const next = new Set(selected.value)
-  for (const unit of all) {
-    if (unit.disabled || autoAdded.value.has(unit.id)) continue
+  for (const unit of pickable(all)) {
     if (checked) next.add(unit.id)
     else next.delete(unit.id)
   }
@@ -167,39 +171,10 @@ function toggleGroup(all: SiteExportUnit[], checked: unknown): void {
 function toggleCollapse(key: string): void {
   collapsed.value = { ...collapsed.value, [key]: !collapsed.value[key] }
 }
-function collapseAll(): void {
-  collapsed.value = { global: true, repos: true }
-}
-function expandAll(): void {
-  collapsed.value = { global: false, repos: false }
-}
-
-function clampInt(value: unknown, min: number, max: number, fallback: number): number {
-  const num = typeof value === 'number' ? value : Number(value)
-  // 非数字 / NaN / 非正数都是坏数据 → 回落默认；其余夹紧到合法区间（判据 10）。
-  if (!Number.isFinite(num) || num <= 0) return fallback
-  return Math.min(max, Math.max(min, Math.round(num)))
-}
-function savePrefs(): void {
-  const safe = {
-    colMin: clampInt(colMin.value, 150, 320, DEFAULT_COL_MIN),
-    maxHeight: clampInt(maxHeight.value, 160, 520, DEFAULT_MAX_HEIGHT),
-  }
-  colMin.value = safe.colMin
-  maxHeight.value = safe.maxHeight
-  try {
-    localStorage.setItem(PREF_KEY, JSON.stringify(safe))
-  } catch { /* 隐私模式下写不进也不影响使用 */ }
-}
-function loadPrefs(): void {
-  try {
-    const raw = localStorage.getItem(PREF_KEY)
-    if (!raw) return
-    const parsed: unknown = JSON.parse(raw)
-    const obj = parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
-    colMin.value = clampInt(obj.colMin, 150, 320, DEFAULT_COL_MIN)
-    maxHeight.value = clampInt(obj.maxHeight, 160, 520, DEFAULT_MAX_HEIGHT)
-  } catch { /* localStorage 是用户可手改的输入：非法值回落默认，不抛错 */ }
+const allCollapsed = computed(() => groups.value.every((g) => collapsed.value[g.key]))
+function toggleAllFolds(): void {
+  const next = !allCollapsed.value
+  collapsed.value = { global: next, repos: next }
 }
 
 async function loadUnits(): Promise<void> {
@@ -224,7 +199,6 @@ async function loadGraph(): Promise<void> {
   }
 }
 onMounted(() => {
-  loadPrefs()
   void loadUnits()
   void loadGraph()
 })
@@ -246,7 +220,16 @@ function clearSelection(): void {
 function unitLabel(unit: SiteExportUnit): string {
   if (unit.kind === 'global') return t('settings.siteRestore.unitsGlobal')
   if (unit.kind === 'admin') return t('settings.siteRestore.unitsAdmin')
-  return t('settings.siteRestore.unitsRepoPrefix') + unit.name
+  // 仓库行只显示仓库名：分组标题已写明「仓库 · N」，再加前缀会挤掉名字（定版演示稿口径）。
+  return unit.name
+}
+/** 行级 tooltip：置灰给不可选原因，自动加入给依赖理由（与可见文案同源）。 */
+function unitTitle(unit: SiteExportUnit): string | undefined {
+  if (unit.disabled) return t('settings.siteRestore.unitsPassfileMissing')
+  if (autoAdded.value.has(unit.id)) {
+    return t('settings.siteRestore.unitsAutoLocked', { reason: autoAdded.value.get(unit.id) ?? '' })
+  }
+  return undefined
 }
 function unitCounts(unit: SiteExportUnit): string {
   if (unit.kind === 'global') return t('settings.siteRestore.unitsConfigRows', { n: unit.configRows })
@@ -405,127 +388,131 @@ onScopeDispose(stopTimer)
 
 <template>
   <section class="site-restore__panel" data-testid="panel-export">
-    <!-- ① 单元清单（S1-3 网格 + 分组折叠；S1-5 依赖预览） -->
-    <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.unitsTitle') }}</n-text>
-    <n-text v-if="unitsLoading" depth="3" data-testid="units-loading">…</n-text>
-    <n-alert v-if="unitsError" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-error">
-      {{ t('settings.siteRestore.unitsLoadFailed') }}
-    </n-alert>
-
-    <!-- 固定工具条：不随列表滚动消失 -->
-    <div class="site-restore__toolbar">
-      <n-button size="tiny" tertiary :disabled="units.length === 0" @click="selectAll">
-        {{ t('settings.siteRestore.allUnits') }}
-      </n-button>
-      <n-button size="tiny" tertiary data-testid="units-clear" @click="clearSelection">
-        {{ t('settings.siteRestore.unitsClear') }}
-      </n-button>
-      <n-button size="tiny" tertiary data-testid="units-collapse-all" @click="collapseAll">
-        {{ t('settings.siteRestore.unitsCollapseAll') }}
-      </n-button>
-      <n-button size="tiny" tertiary data-testid="units-expand-all" @click="expandAll">
-        {{ t('settings.siteRestore.unitsExpandAll') }}
-      </n-button>
-      <n-input
-        v-model:value="search"
-        size="tiny"
-        clearable
-        class="site-restore__search"
-        :placeholder="t('settings.siteRestore.unitsSearch')"
-        data-testid="units-search"
-      />
-      <n-text depth="3" data-testid="units-selected">
-        {{ t('settings.siteRestore.unitsSelectedCount', { n: selectedCount, m: enabledCount }) }}
-      </n-text>
-      <n-tag v-if="autoAdded.size" type="info" size="tiny" data-testid="units-auto-count">
-        {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: autoAdded.size }) }}
-      </n-tag>
-      <n-text v-if="selectedCount === 0" depth="3" class="site-restore__none">
-        {{ t('settings.siteRestore.unitsNoneSelected') }}
-      </n-text>
-    </div>
-
-    <!-- 偏好：只存列宽 / 高度，折叠态每次进页面默认全展开 -->
-    <div class="site-restore__prefs">
-      <label>
-        {{ t('settings.siteRestore.unitsColMin') }}
-        <input v-model.number="colMin" type="range" min="150" max="320" step="10" data-testid="pref-col-min" @change="savePrefs" />
-        {{ colMin }}px
-      </label>
-      <label>
-        {{ t('settings.siteRestore.unitsMaxHeight') }}
-        <input v-model.number="maxHeight" type="range" min="160" max="520" step="20" data-testid="pref-max-height" @change="savePrefs" />
-        {{ maxHeight }}px
-      </label>
-    </div>
-
-    <!-- 依赖提示一行常驻，不随分组折叠消失 -->
-    <n-text depth="3" class="site-restore__hint-text" data-testid="dependency-hint">
-      {{ t('settings.siteRestore.unitsDependencyHint') }}
-    </n-text>
-    <n-alert v-if="advisoryText" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-advisory">
-      {{ advisoryText }}
-    </n-alert>
-    <n-text depth="3" class="site-restore__hint-text">{{ t('settings.siteRestore.unitHint') }}</n-text>
-
-    <div class="site-restore__unit-list" :style="{ maxHeight: maxHeight + 'px' }" data-testid="unit-list">
-      <div v-for="group in groups" :key="group.key" class="site-restore__group">
-        <div class="site-restore__group-head" :data-testid="`group-${group.key}`">
-          <button type="button" class="site-restore__fold" :aria-expanded="!collapsed[group.key]" @click="toggleCollapse(group.key)">
-            {{ collapsed[group.key] ? '▸' : '▾' }}
-          </button>
-          <n-checkbox
-            :checked="groupState(group.all) === 'all'"
-            :indeterminate="groupState(group.all) === 'partial'"
-            :disabled="group.all.every((u) => u.disabled)"
-            :data-testid="`group-toggle-${group.key}`"
-            @update:checked="v => toggleGroup(group.all, v)"
-          />
-          <span class="site-restore__group-name">{{ group.label }}</span>
-          <n-text depth="3">{{ groupCount(group.all) }}</n-text>
-        </div>
-        <div
-          v-if="!collapsed[group.key]"
-          class="site-restore__grid"
-          :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${colMin}px, 1fr))` }"
-        >
-          <div
-            v-for="unit in group.shown"
-            :key="unit.id"
-            class="site-restore__unit"
-            :class="{
-              'site-restore__unit--disabled': unit.disabled,
-              'site-restore__unit--auto': autoAdded.has(unit.id),
-            }"
-            data-testid="export-unit"
-          >
-            <n-checkbox
-              :checked="selected.has(unit.id) || autoAdded.has(unit.id)"
-              :disabled="unit.disabled || autoAdded.has(unit.id)"
-              @update:checked="v => toggleUnit(unit, v)"
-            >
-              <span>{{ unitLabel(unit) }}</span>
-              <n-text v-if="unitCounts(unit)" depth="3"> · {{ unitCounts(unit) }}</n-text>
-            </n-checkbox>
-            <n-text v-if="unit.disabled" depth="3" class="site-restore__unit-reason" data-testid="unit-disabled">
-              {{ t('settings.siteRestore.unitsPassfileMissing') }}
-            </n-text>
-            <n-text
-              v-else-if="autoAdded.has(unit.id)"
-              depth="3"
-              class="site-restore__unit-reason"
-              data-testid="unit-auto-included"
-              :title="t('settings.siteRestore.unitsAutoLocked', { reason: autoAdded.get(unit.id) ?? '' })"
-            >
-              {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: 1 }) }}
+    <!-- ① 单元清单（定版布局：卡片 = 标题+工具条 / 分组折叠 / 依赖脚注；S1-5 依赖预览）
+         卡片外壳复用 n-card（S-4：形态层不新造卡片容器），标题与工具条走 #header 插槽 -->
+    <n-card size="small" class="site-restore__units-card" data-testid="units-card">
+      <template #header>
+        <div class="site-restore__units-head">
+          <span class="site-restore__units-title" data-testid="units-title">
+            {{ t('settings.siteRestore.unitsTitle') }}
+          </span>
+          <div class="site-restore__tools">
+            <n-input
+              v-model:value="search"
+              size="tiny"
+              clearable
+              class="site-restore__search"
+              :placeholder="t('settings.siteRestore.unitsSearch')"
+              data-testid="units-search"
+            />
+            <n-button size="tiny" tertiary :disabled="units.length === 0" data-testid="units-all" @click="selectAll">
+              {{ t('settings.siteRestore.allUnits') }}
+            </n-button>
+            <n-button size="tiny" tertiary data-testid="units-clear" @click="clearSelection">
+              {{ t('settings.siteRestore.unitsClear') }}
+            </n-button>
+            <n-button size="tiny" tertiary data-testid="units-fold-all" @click="toggleAllFolds">
+              {{ allCollapsed ? t('settings.siteRestore.unitsExpandAll') : t('settings.siteRestore.unitsCollapseAll') }}
+            </n-button>
+            <n-text depth="3" data-testid="units-selected">
+              {{ t('settings.siteRestore.unitsSelectedCount', { n: selectedCount, m: enabledCount }) }}
             </n-text>
           </div>
         </div>
-        <n-text v-if="!collapsed[group.key] && group.shown.length === 0" depth="3" class="site-restore__empty">
-          {{ t('settings.siteRestore.unitsEmpty') }}
+      </template>
+
+      <n-text v-if="unitsLoading" depth="3" data-testid="units-loading">…</n-text>
+      <n-alert v-if="unitsError" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-error">
+        {{ t('settings.siteRestore.unitsLoadFailed') }}
+      </n-alert>
+      <n-alert v-if="advisoryText" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-advisory">
+        {{ advisoryText }}
+      </n-alert>
+      <div class="site-restore__units-tags">
+        <n-tag v-if="autoAdded.size" type="info" size="tiny" data-testid="units-auto-count">
+          {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: autoAdded.size }) }}
+        </n-tag>
+        <n-text v-if="selectedCount === 0" depth="3" class="site-restore__none">
+          {{ t('settings.siteRestore.unitsNoneSelected') }}
         </n-text>
       </div>
-    </div>
+
+      <div class="site-restore__unit-list" data-testid="unit-list">
+        <div v-for="group in groups" :key="group.key" class="site-restore__group">
+          <!-- 组头整行可点即折叠；点勾选框只切该组勾选（stop 阻止冒泡） -->
+          <div
+            class="site-restore__group-head"
+            :data-testid="`group-${group.key}`"
+            role="presentation"
+            @click="toggleCollapse(group.key)"
+          >
+            <span class="site-restore__fold">{{ collapsed[group.key] ? '▸' : '▾' }}</span>
+            <span class="site-restore__group-check" @click.stop>
+              <n-checkbox
+                :checked="groupState(group.all) === 'all'"
+                :indeterminate="groupState(group.all) === 'partial'"
+                :disabled="group.all.every((u) => u.disabled)"
+                :data-testid="`group-toggle-${group.key}`"
+                @update:checked="v => toggleGroup(group.all, v)"
+              />
+            </span>
+            <span class="site-restore__group-name" :data-testid="`group-name-${group.key}`">
+              {{ group.label }}<template v-if="group.key === 'repos'"> · {{ group.total }}</template>
+            </span>
+            <n-text depth="3" class="site-restore__group-count" :data-testid="`group-count-${group.key}`">
+              {{ groupCount(group.all) }}
+            </n-text>
+            <span class="site-restore__fold-text" :data-testid="`group-fold-${group.key}`">
+              {{ collapsed[group.key] ? t('settings.siteRestore.unitsExpandOne') : t('settings.siteRestore.unitsCollapseOne') }}
+            </span>
+          </div>
+          <div
+            v-if="!collapsed[group.key]"
+            class="site-restore__grid"
+            :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${UNIT_COL_MIN}px, 1fr))` }"
+          >
+            <div
+              v-for="unit in group.shown"
+              :key="unit.id"
+              class="site-restore__unit"
+              :class="{
+                'site-restore__unit--disabled': unit.disabled,
+                'site-restore__unit--auto': autoAdded.has(unit.id),
+              }"
+              data-testid="export-unit"
+              :title="unitTitle(unit)"
+            >
+              <n-checkbox
+                :checked="selected.has(unit.id) || autoAdded.has(unit.id)"
+                :disabled="unit.disabled || autoAdded.has(unit.id)"
+                @update:checked="v => toggleUnit(unit, v)"
+              >
+                <span class="site-restore__unit-name">{{ unitLabel(unit) }}</span>
+                <span v-if="unitCounts(unit)" class="site-restore__unit-meta">{{ unitCounts(unit) }}</span>
+              </n-checkbox>
+              <span v-if="unit.disabled" class="site-restore__unit-reason" data-testid="unit-disabled">
+                {{ t('settings.siteRestore.unitsPassfileMissing') }}
+              </span>
+              <span
+                v-else-if="autoAdded.has(unit.id)"
+                class="site-restore__unit-reason"
+                data-testid="unit-auto-included"
+              >
+                {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: 1 }) }}
+              </span>
+            </div>
+          </div>
+          <n-text v-if="!collapsed[group.key] && group.shown.length === 0" depth="3" class="site-restore__empty">
+            {{ t('settings.siteRestore.unitsEmpty') }}
+          </n-text>
+        </div>
+      </div>
+
+      <!-- 依赖说明常驻脚注：不随分组折叠消失，也不随列表滚动 -->
+      <div class="site-restore__units-foot" data-testid="dependency-hint">
+        {{ t('settings.siteRestore.unitsDependencyHint') }}
+      </div>
+    </n-card>
 
     <!-- ② 包口令（S1-2 生成 + 复制 + 保存提示，不加二次确认） -->
     <div class="site-restore__divider" />
@@ -645,82 +632,145 @@ onScopeDispose(stopTimer)
   display: block;
   margin-top: 8px;
 }
-.site-restore__toolbar {
+/* 定版卡片：外壳是 n-card，这里只管间距与头部队列（不再自造边框/圆角/内边距） */
+.site-restore__units-card {
+  margin: 8px 0 16px;
+}
+.site-restore__units-card :deep(.n-card-header) {
+  padding-bottom: 8px;
+}
+.site-restore__units-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.site-restore__units-title {
+  font-weight: 600;
+}
+.site-restore__tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.site-restore__search {
+  width: 160px;
+}
+.site-restore__units-tags {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  margin: 8px 0;
+  margin-top: 6px;
 }
-.site-restore__search {
-  width: 180px;
+.site-restore__units-tags:empty {
+  display: none;
+  margin-top: 0;
 }
-.site-restore__prefs {
-  display: flex;
-  gap: 20px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  opacity: 0.8;
-}
-.site-restore__prefs label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.site-restore__prefs input[type='range'] {
-  width: 110px;
-}
+/* 定版上限：仓库多时只在列表内滚动（不做成用户可调项，也不持久化） */
 .site-restore__unit-list {
+  max-height: 280px;
   overflow-y: auto;
-  padding-right: 4px;
 }
-.site-restore__group {
-  margin: 8px 0;
+.site-restore__group + .site-restore__group {
+  border-top: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
 }
 .site-restore__group-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
+  padding: 7px 0 6px;
   position: sticky;
   top: 0;
   background: var(--n-color, #fff);
-  z-index: 1;
+  border-bottom: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
+  cursor: pointer;
+  user-select: none;
+  z-index: 3;
 }
 .site-restore__group-name {
   font-weight: 600;
 }
+.site-restore__group-check {
+  display: inline-flex;
+  align-items: center;
+}
+.site-restore__group-count {
+  font-size: 12px;
+}
 .site-restore__fold {
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-size: 14px;
+  font-size: 11px;
   line-height: 1;
-  padding: 2px 4px;
+  color: inherit;
+  opacity: 0.7;
+}
+.site-restore__fold-text {
+  margin-left: auto;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.55;
 }
 .site-restore__grid {
   display: grid;
-  gap: 6px 12px;
-  margin: 4px 0 8px;
+  gap: 1px 14px;
+  padding: 6px 0 12px;
 }
 .site-restore__unit {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 6px 8px;
-  border: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.2));
-  border-radius: 4px;
+  gap: 1px;
   min-width: 0;
+  padding: 4px 3px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.site-restore__unit :deep(.n-checkbox) {
+  width: 100%;
+  align-items: center;
+}
+.site-restore__unit :deep(.n-checkbox__label) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding-left: 7px;
 }
 .site-restore__unit--disabled {
-  opacity: 0.45;
+  opacity: 0.42;
 }
 .site-restore__unit--auto {
-  border-style: dashed;
+  opacity: 0.9;
+}
+.site-restore__unit--auto .site-restore__unit-name {
+  font-style: italic;
+}
+.site-restore__unit-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-restore__unit-meta {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.6;
+  white-space: nowrap;
 }
 .site-restore__unit-reason {
+  padding-left: 24px;
+  font-size: 11px;
+  opacity: 0.6;
+}
+.site-restore__units-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
   font-size: 12px;
+  opacity: 0.6;
 }
 .site-restore__empty {
   display: block;
