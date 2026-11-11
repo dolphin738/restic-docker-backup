@@ -4,7 +4,10 @@
 
 ## 未发布（2026-11-10）
 
-**批次 B1（后端）：三态 / 单元选择 / 崩溃收敛 + 三处口径返工（2026-11-11，提交 `3f69e0a`）**
+**批次 B1（后端，**仅前 3 项**：三态 / 单元选择 / 崩溃收敛）+ 三处口径返工（2026-11-11，提交 `3f69e0a`）**
+
+> **范围更正**：B1 原计划 8 项，本轮只做 **P0-3 / P0-4 / P0-6 + 顺带 P1-3**；`P1-4`（阻碍项补密码目录可写 / conf 加密态比对）、`P1-14`（`logged_out`）、`P1-16`（每单元 `UPDATE report_json`）、`P1-18`（报告字段）**未做**，而它们是 B2 前端的数据源前置。
+> **对照 PRD 仍挂在账上的四处**（本轮未做，不属「理解错」但属未达标）：①逐单元三态缺「跳过」，且无探针/无可比对象时记成 `ok`（R-028-07）；②plan 阻碍项只有 2 类，PRD 要 6 类（R-028-04 ④）；③口令文件「存在但不可读」裸 500、不带 `repo_ids`（R-028-03 / P1-11）；④审计 detail 缺单元显示名 / 每单元计数 / 确认档（R-028-09）。
 
 - **P0-3 plan 三态真值**：新增 `pack_v3.owner_fingerprint(salt, owner_id)`（与 `unit_id_for` 同源同长、独立域分隔），**只写进加密 meta 块、不进明文 manifest**；plan 用**同一派生函数**把 `probe` 的真实 `repo_ids` 预计算成指纹集合再比，不再拿不透明 `unit_id` 比真实 id → 覆盖 / 新增 / 不触碰三态成立、L1 在真实重叠时触发。覆盖项由 `_existing_objects` 给出目标机现状计数（任务 / 历史作业 / 凭据组 / 密码文件将被覆写），原料来自 `plan_probe` 新增的 `repo_stats` 与 `config_keys_with_value`（凭据归属走新增 `crypto.cred_owner_counts()`，不写第二份 prefix 判定）。缺指纹的老包 422（`unit_catalog`），不按「新增」兼容。
 - **P0-4 导出单元级选择 + 依赖自动闭包**（按 PRD R-028-02 / R-028-14，不是「缺依赖报错」）：`_close_selection()` 按 require 边（G3 镜像仓 / G4 rclone→global / G5 repo:default→global）**自动加入**必需依赖，`auto_included` 恒存在（显式勾选 false，自动加入 true）+ `inclusion_reason` 只含显示名（`repos.name` 为空时回退「另一个仓库」，绝不写 unit_id / repo_id）；`include_rclone=False` 时整段 G4 不判；文件面读取**在闭包之后**且只读闭包内仓库（先读文件会把 fail-closed 用在错对象上）；`manifest.units` 恰为闭包后集合。只有未知/歧义标识、真结构性断链（G1 + 镜像仓在源机不存在 `MIRROR_REPO_MISSING`）、显式空集才 422。`restore_units.mirror_repo_ids()` 作为公开出口。
