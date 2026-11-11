@@ -1507,6 +1507,19 @@ class SitePackExportRequest(_Base):
     include_rclone: bool = True
 
 
+class SiteUnitGraphOut(_Base):
+    """E81 导出侧依赖图（批次 4 `S1-4`）：owner 口径、零 ``unit_id`` 泄漏。
+
+    ``edges`` / ``advisories`` 的元素是自由键值（键名含 ``from`` / ``to`` 这类
+    Python 保留字），故用 dict 而非逐字段模型；形状由服务层单一出口
+    ``site_restore.describe_unit_graph`` 保证，并受契约测试与探针判据守护。
+    """
+
+    units: list[dict[str, Any]]
+    edges: list[dict[str, str]]
+    advisories: list[dict[str, str]]
+
+
 class SitePackUploadRequest(_Base):
     """E73 上传暂存：整包 JSON 全文（**不含口令**，R-028-02 上传即判旧包）。"""
 

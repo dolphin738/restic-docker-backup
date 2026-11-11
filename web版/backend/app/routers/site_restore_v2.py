@@ -12,6 +12,7 @@ main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 - E78 GET  /api/site-backup/restore-points   恢复点列表
 - E79 POST /api/site-backup/restore-points/{id}/rollback  成功后回滚
 - E80 DELETE /api/site-backup/packs/{id}     立即清除暂存
+- E81 GET  /api/site-backup/unit-graph      导出侧依赖图（owner 级 requires，只读）
 
 纪律：S3（口令只在请求体、报告/审计/日志/异常零凭据）、S4/S5/S8（全挂鉴权 +
 首启门，SSE 与普通 API 同 cookie、无 query token）、A1（路由不碰 DB，作业现状经
@@ -47,6 +48,7 @@ from app.schemas.api_schemas import (
     SiteRestorePointOut,
     SiteRollbackReport,
     SiteRunReport,
+    SiteUnitGraphOut,
 )
 from app.services import (
     restore_fs,
@@ -155,6 +157,21 @@ async def export_v3_pack(payload: SitePackExportRequest, request: Request) -> Re
             )
         },
     )
+
+
+@router.get(
+    "/site-backup/unit-graph",
+    response_model=SiteUnitGraphOut,
+    summary="E81 导出侧依赖图（owner 级 requires 边 + 非阻断提示，只读）",
+    dependencies=_PROTECTED,
+)
+async def get_unit_graph(request: Request) -> SiteUnitGraphOut:
+    """批次 4 `S1-4`：让导出侧在**勾选前**就能看到依赖闭包，而非事后才发现。
+
+    与导出请求同为 owner 口径；响应不含 ``unit_id`` / 口令 / config key 名（R-028-02、
+    S3）。判定由 ``build_units`` 单一出口给出，本路由不重写 G3/G5。
+    """
+    return SiteUnitGraphOut(**(await site_restore.describe_unit_graph(request.app)))
 
 
 @router.post(

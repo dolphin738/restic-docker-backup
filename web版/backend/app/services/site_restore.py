@@ -85,6 +85,7 @@ __all__ = [
     "ExportReport",
     "build_v3_pack",
     "collect_v3_state",
+    "describe_unit_graph",
     "export_site_pack",
     "stage_upload",
 ]
@@ -627,6 +628,84 @@ def _inclusion_reason(reason: str, requirer: Unit) -> str:
     if reason == REQ_G3:
         return f"「{name}」的备份任务带镜像目的地，镜像仓库必须一并恢复"
     return f"「{name}」的仓库在 rclone 远端正，需要随包携带全局配置"
+
+
+def _passfile_present(path: Path) -> bool:
+    """口令文件是否可用（存在 + 非空）；与导出侧 fail-closed 同一口径。"""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+async def describe_unit_graph(app: Any) -> dict[str, Any]:
+    """导出侧依赖图的**唯一数据源**（批次 4 `S1-4`；docs 核查报告 §9.6）。
+
+    口径是 **owner 标识**（``repo_id`` / ``global`` / ``admin``），与导出请求
+    ``SitePackExportRequest.units`` 完全一致；**绝不返回 ``unit_id``**——它由每次
+    导出新生成的随机 salt 派生，包尚未存在时前端不可能预知，返回它只会诱导前端
+    自造第二份映射（R-028-02 标识对用户不可见）。
+
+    单一事实源：``edges`` 逐条取自 ``build_units().units[].requires``（G3 镜像 /
+    G5 default→global），``advisories`` 取自 ``UnitSet.advisories``，**本函数不重写
+    任何 G3/G5 判定**。理由文案复用 ``_inclusion_reason``，与包内 meta 块同一句。
+    """
+    state = await _load_db_state(app)
+    settings = app.state.settings
+    # build_units 需要 passfiles 才能算对 counts；这里按真实口令文件补齐，避免把
+    # 「是否有口令」判定复制成第二份逻辑。
+    present: dict[str, bool] = {}
+    passfiles: list[dict[str, str]] = []
+    for row in state["repos"]:
+        repo_id = str(row.get("id") or "")
+        ok = await asyncio.to_thread(_passfile_present, settings.passfile_path(repo_id))
+        present[repo_id] = ok
+        if ok:
+            passfiles.append({"repo_id": repo_id})
+    state["passfiles"] = passfiles
+
+    # 固定盐只用于生成内部 unit_id（不返回前端）；owner 级输出与盐无关。
+    unit_set = build_units(state, b"\x00" * _SALT_BYTES)
+    by_id = unit_set.by_id
+
+    units: list[dict[str, Any]] = []
+    for unit in unit_set.units:
+        missing = unit.kind == KIND_REPO and not present.get(unit.owner_id, False)
+        units.append(
+            {
+                "owner": unit.owner_id,
+                "kind": unit.kind,
+                "display_name": unit.display_name,
+                "counts": dict(unit.counts),
+                "disabled_reason": "PASSFILE_MISSING" if missing else None,
+            }
+        )
+
+    edges: list[dict[str, str]] = []
+    for unit in unit_set.units:
+        for req in unit.requires:
+            target = by_id.get(req.unit_id)
+            if target is None:
+                continue
+            edges.append(
+                {
+                    "from": unit.owner_id,
+                    "to": target.owner_id,
+                    "reason_code": req.reason,
+                    "reason_text": _inclusion_reason(req.reason, unit),
+                }
+            )
+
+    advisories = [
+        {
+            "owner": advisory.owner_id,
+            "code": advisory.code,
+            "detail": advisory.detail,
+            "hint": advisory.hint,
+        }
+        for advisory in unit_set.advisories
+    ]
+    return {"units": units, "edges": edges, "advisories": advisories}
 
 
 def _close_selection(

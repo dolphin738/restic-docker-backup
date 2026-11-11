@@ -4553,6 +4553,47 @@
         "title": "SiteRunReport",
         "type": "object"
       },
+      "SiteUnitGraphOut": {
+        "additionalProperties": false,
+        "description": "E81 导出侧依赖图（批次 4 `S1-4`）：owner 口径、零 ``unit_id`` 泄漏。\n\n``edges`` / ``advisories`` 的元素是自由键值（键名含 ``from`` / ``to`` 这类\nPython 保留字），故用 dict 而非逐字段模型；形状由服务层单一出口\n``site_restore.describe_unit_graph`` 保证，并受契约测试与探针判据守护。",
+        "properties": {
+          "advisories": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Advisories",
+            "type": "array"
+          },
+          "edges": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "units": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Units",
+            "type": "array"
+          }
+        },
+        "required": [
+          "units",
+          "edges",
+          "advisories"
+        ],
+        "title": "SiteUnitGraphOut",
+        "type": "object"
+      },
       "SiteUnitRow": {
         "additionalProperties": false,
         "description": "plan / apply 报告里的单元行（显示名，不含不透明句柄外的敏感字段）。",
@@ -9445,6 +9486,28 @@
           }
         },
         "summary": "E77 SSE 进度加速（轮询 run 记录；SSE 不是唯一真源）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/unit-graph": {
+      "get": {
+        "description": "批次 4 `S1-4`：让导出侧在**勾选前**就能看到依赖闭包，而非事后才发现。\n\n与导出请求同为 owner 口径；响应不含 ``unit_id`` / 口令 / config key 名（R-028-02、\nS3）。判定由 ``build_units`` 单一出口给出，本路由不重写 G3/G5。",
+        "operationId": "get_unit_graph_api_site_backup_unit_graph_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteUnitGraphOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "E81 导出侧依赖图（owner 级 requires 边 + 非阻断提示，只读）",
         "tags": [
           "site-backup"
         ]

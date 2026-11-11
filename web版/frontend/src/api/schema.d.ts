@@ -1753,6 +1753,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/site-backup/unit-graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * E81 导出侧依赖图（owner 级 requires 边 + 非阻断提示，只读）
+         * @description 批次 4 `S1-4`：让导出侧在**勾选前**就能看到依赖闭包，而非事后才发现。
+         *
+         *     与导出请求同为 owner 口径；响应不含 ``unit_id`` / 口令 / config key 名（R-028-02、
+         *     S3）。判定由 ``build_units`` 单一出口给出，本路由不重写 G3/G5。
+         */
+        get: operations["get_unit_graph_api_site_backup_unit_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/snapshots": {
         parameters: {
             query?: never;
@@ -4229,6 +4252,28 @@ export interface components {
             status: string;
             /** Write Set Json */
             write_set_json: string;
+        };
+        /**
+         * SiteUnitGraphOut
+         * @description E81 导出侧依赖图（批次 4 `S1-4`）：owner 口径、零 ``unit_id`` 泄漏。
+         *
+         *     ``edges`` / ``advisories`` 的元素是自由键值（键名含 ``from`` / ``to`` 这类
+         *     Python 保留字），故用 dict 而非逐字段模型；形状由服务层单一出口
+         *     ``site_restore.describe_unit_graph`` 保证，并受契约测试与探针判据守护。
+         */
+        SiteUnitGraphOut: {
+            /** Advisories */
+            advisories: {
+                [key: string]: string;
+            }[];
+            /** Edges */
+            edges: {
+                [key: string]: string;
+            }[];
+            /** Units */
+            units: {
+                [key: string]: unknown;
+            }[];
         };
         /**
          * SiteUnitRow
@@ -7432,6 +7477,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_unit_graph_api_site_backup_unit_graph_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteUnitGraphOut"];
                 };
             };
         };

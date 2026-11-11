@@ -4,7 +4,7 @@
 1. **S4/S5/S8**：九端点未登录一律 401；写方法跨站 Origin 403 CSRF_ORIGIN；
 2. **E73 旧包拒绝**：不输口令即按明文外层结构 422 SITE_PACK_LEGACY（三段式 data）；
 3. **错误码 35**：+SITE_PACK_LEGACY / +SITE_PLAN_STALE / −SITE_TARGET_NOT_EMPTY；
-4. **契约**：paths=81、schemas=124，旧 E70/E71 不在 openapi.json；
+4. **契约**：paths=82、schemas=125（批次 4 `S1-4` 新增 `unit-graph` 只读端点，纯新增），旧 E70/E71 不在 openapi.json；
 5. **E80**：清除暂存 + 引用该 pack_id 的 plan 立即失效；
 6. **E78/E79**：恢复点列表只回显示名 / 状态；回滚留新代；
 7. **E76/E77**：run 记录续看 + SSE 帧（不依赖 SseChannel 日志文件底座）。
@@ -37,6 +37,7 @@ _V2_PATHS = [
     "/api/site-backup/runs/{run_id}/stream",
     "/api/site-backup/restore-points",
     "/api/site-backup/restore-points/{point_id}/rollback",
+    "/api/site-backup/unit-graph",
 ]
 
 
@@ -61,7 +62,7 @@ def test_openapi_contains_only_v2_paths():
     spec_path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "openapi.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     paths = spec["paths"]
-    assert len(paths) == 81
+    assert len(paths) == 82
     assert all(path in paths for path in _V2_PATHS)
     # 旧 A 级端点随 W8 下线（代码上不存在第二条恢复路径）
     assert "/api/site-backup/inspect" not in paths
@@ -73,9 +74,10 @@ def test_openapi_contains_only_v2_paths():
 
 @pytest.mark.asyncio
 async def test_all_endpoints_require_session(app_client):
-    """九端点未登录一律 401（S4：新端点必须挂 require_session）。"""
+    """十端点未登录一律 401（S4：新端点必须挂 require_session；批次 4 增 `unit-graph`）。"""
     ns = app_client
     calls = [
+        ("get", "/api/site-backup/unit-graph", None),
         ("post", "/api/site-backup/export", {"password": PASSWORD}),
         ("post", "/api/site-backup/packs", {"pack": LEGACY_PACK}),
         ("delete", "/api/site-backup/packs/abc", None),
