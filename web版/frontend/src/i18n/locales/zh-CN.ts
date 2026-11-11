@@ -1647,6 +1647,14 @@ export default {
       unitsAutoLocked: '因依赖自动加入，不可取消：{reason}',
       unitsMirrorAdvisory: '「{name}」被「{from}」的任务引为镜像目的地；单独恢复后该任务的镜像写入可能指向旧地址。',
       exportPasswordSaveHint: '生成的口令请立即保存：它只用于加密封装，本机不留存，遗忘后无找回途径。',
+      // 打磨 #1：强度条 + 二次确认（owner 2026-11-12 定「确认口令要」）
+      passwordStrength: { tooShort: '太短（至少 10 位）', weak: '弱', medium: '中', strong: '强' },
+      exportPasswordConfirm: '再输一次包口令（确认）',
+      exportPasswordMismatch: '两次输入的口令不一致',
+      // 打磨 #2
+      exportReceipt: '已导出 {name}（指纹 {short}）',
+      // 打磨 #3
+      uploadPicked: '已选：{name}（{size}）',
       summaryTitle: '包摘要（来自明文清单，不需要包口令）',
       summaryFormat: '格式',
       summaryCreated: '导出时间',
@@ -1680,11 +1688,20 @@ export default {
       planTtlLabel: '预检剩余有效期',
       planExpiresSoon: '预检即将过期，请尽快执行或重新预检',
       planFingerprintHint: '预检指纹 = 包 + 目标机（任一变化需重新预检）',
+      // 打磨 #4：预检前看不到单元名（只能看到不透明句柄）
+      unitNameHint: '预检要用包口令解开单元清单；未预检前只有不透明句柄（unit-xxxx），看不到单元名称。',
+      // 打磨 #5：阻碍项的去处（owner 定稿：跳任务页）
+      blockerGoJobs: '去任务页处理（取消该作业后重新预检）',
       // ③ 进度 / 报告 / 回滚 / 会话
       progressTitle: '正在恢复',
       progressUnit: '单元 {current}/{total}',
       progressWriting: '正在写入 {name}',
       progressCompleted: '已完成',
+      // 打磨 #7：日志折叠 + 可离开本页
+      progressCanLeave: '可以离开本页：恢复在后台继续，回来后在本卡片查看结果。',
+      progressLogTitle: '日志（{n} 行）',
+      logStarted: '开始恢复',
+      logTerminal: '终态',
       reportColUnit: '单元',
       reportColWrite: '写入',
       reportColVerify: '自检',
@@ -1698,6 +1715,9 @@ export default {
       reportSessionWarning: '⚠ 管理员账号已恢复，请重新登录',
       reportGoLogin: '前往登录',
       reportRollbackOk: '已回滚到本次之前，并留下新的一代恢复点。',
+      // 打磨 #8：报告导出
+      reportExportBtn: '导出报告',
+      reportExportOk: '报告已导出',
       reportRollbackFailed: '回滚失败，请从下方恢复点列表重试。',
       stagedLoss: {
         staged_cleared: '暂存包已被清除，请重新上传包（重新选择文件后上传）',

@@ -1671,6 +1671,14 @@ export default {
       unitsAutoLocked: 'Added by dependency, cannot be cleared: {reason}',
       unitsMirrorAdvisory: '"{name}" is referenced as a mirror target by a task in "{from}"; restoring it alone may leave that task pointing at an old address.',
       exportPasswordSaveHint: 'Save the generated password now: it only seals the pack, is not stored locally, and cannot be recovered.',
+      // Polish #1: strength meter + confirmation (owner ruling 2026-11-12)
+      passwordStrength: { tooShort: 'Too short (10+ chars)', weak: 'Weak', medium: 'Medium', strong: 'Strong' },
+      exportPasswordConfirm: 'Repeat the pack password',
+      exportPasswordMismatch: 'The two passwords do not match',
+      // Polish #2
+      exportReceipt: 'Exported {name} (fingerprint {short})',
+      // Polish #3
+      uploadPicked: 'Selected: {name} ({size})',
       summaryTitle: 'Pack summary (from the plaintext manifest; no password needed)',
       summaryFormat: 'Format',
       summaryCreated: 'Exported at',
@@ -1703,10 +1711,19 @@ export default {
       planTtlLabel: 'Preview time remaining',
       planExpiresSoon: 'The preview expires soon; apply now or preview again',
       planFingerprintHint: 'Preview fingerprint = pack + this machine (any change requires a new preview)',
+      // Polish #4: unit names stay hidden until preflight
+      unitNameHint: 'Preflight decrypts the unit list with the pack password; until then only opaque handles (unit-xxxx) are visible, not names.',
+      // Polish #5: where the blocker can be resolved (owner ruling: jump to Jobs)
+      blockerGoJobs: 'Go to Jobs, cancel that job, then run preflight again',
       progressTitle: 'Restoring',
       progressUnit: 'Unit {current}/{total}',
       progressWriting: 'Writing {name}',
       progressCompleted: 'Completed',
+      // Polish #7: collapsible log + safe to leave
+      progressCanLeave: 'You can leave this page: the restore keeps running in the background; come back to this card for the report.',
+      progressLogTitle: 'Log ({n} lines)',
+      logStarted: 'Restore started',
+      logTerminal: 'Terminal state',
       reportColUnit: 'Unit',
       reportColWrite: 'Writes',
       reportColVerify: 'Verification',
@@ -1720,6 +1737,9 @@ export default {
       reportSessionWarning: 'The administrator account was restored; sign in again',
       reportGoLogin: 'Go to sign in',
       reportRollbackOk: 'Rolled back to before this run; a new restore point was kept.',
+      // Polish #8: report export
+      reportExportBtn: 'Export report',
+      reportExportOk: 'Report exported',
       reportRollbackFailed: 'Rollback failed; retry from the restore point list below.',
       stagedLoss: {
         staged_cleared: 'The staged pack was cleared. Choose the file and upload it again.',
