@@ -69,6 +69,7 @@ vi.mock('@/api/siteUnits', async (importOriginal) => {
 })
 
 import PanelExport from '@/pages/settings/sections/siteRestore/PanelExport.vue'
+import { loadExportUnits } from '@/api/siteUnits'
 
 function mountPanel(staged: SitePackUploadReport | null = null) {
   const pinia = createPinia()
@@ -349,5 +350,96 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     await button(forPayload, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
     await flushPromises()
     expect(mocks.exportCalls.at(-1)?.units).toEqual(['r1'])
+  })
+})
+
+
+describe('PanelExport（S1-6 布局零位移）', () => {
+  /** 单元列表所在卡片 body 的直接子节点数：勾选前后必须不变（不许插入/移除块）。 */
+  function bodyChildren(wrapper: ReturnType<typeof mountPanel>): number {
+    return wrapper.find('[data-testid="unit-list"]').element.parentElement!.children.length
+  }
+
+  it('状态位常驻在标题排：勾选/清空只换内容，不增删 body 节点、不改变下方元素位置', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    const status = () => wrapper.findAll('[data-testid="units-status"]')
+    expect(status()).toHaveLength(1)
+    // 状态位必须紧跟「选择要纳入包内的单元」标题文案（不是固定在最右侧的工具条末端）
+    expect(status()[0].element.previousElementSibling)
+      .toBe(wrapper.find('[data-testid="units-title"]').element)
+    expect(status()[0].element.parentElement)
+      .toBe(wrapper.find('[data-testid="units-title"]').element.parentElement)
+
+    const bodyBefore = bodyChildren(wrapper)
+    const upload = wrapper.find('input[type="password"]').element.parentElement!
+    const uploadTopBefore = upload.getBoundingClientRect().top
+
+    // ① 取消一个单元：状态位仍在、body 子节点数不变、上传区位置不变
+    await unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))!
+      .vm.$emit('update:checked', false)
+    await flushPromises()
+    expect(status()).toHaveLength(1)
+    expect(bodyChildren(wrapper)).toBe(bodyBefore)
+    expect(upload.getBoundingClientRect().top).toBe(uploadTopBefore)
+
+    // ② 清空全部：状态位切到「未选」文案（内容变、结构不变）
+    await button(wrapper, zhCN.settings.siteRestore.unitsClear)!.trigger('click')
+    await flushPromises()
+    expect(status()).toHaveLength(1)
+    expect(status()[0].text()).toContain(zhCN.settings.siteRestore.unitsNoneSelected)
+    expect(bodyChildren(wrapper)).toBe(bodyBefore)
+    expect(upload.getBoundingClientRect().top).toBe(uploadTopBefore)
+
+    // ③ 全选恢复：同上
+    await button(wrapper, zhCN.settings.siteRestore.allUnits)!.trigger('click')
+    await flushPromises()
+    expect(status()).toHaveLength(1)
+    expect(bodyChildren(wrapper)).toBe(bodyBefore)
+    expect(upload.getBoundingClientRect().top).toBe(uploadTopBefore)
+  })
+
+  it('自动加入 / 取消后单元卡片结构不变（脚注占位槽常驻）', async () => {
+    mocks.graph.edges = [
+      { from: 'r1', to: 'r2', reason_code: 'G3:mirror', reason_text: '因镜像自动加入' },
+      { from: 'r1', to: 'global', reason_code: 'G5:default_global', reason_text: '因全局自动加入' },
+    ]
+    const wrapper = mountPanel()
+    await flushPromises()
+    const slots = () => wrapper.findAll('.site-restore__unit-reason-slot')
+    const cardsBefore = wrapper.findAll('[data-testid="export-unit"]').length
+    expect(slots()).toHaveLength(cardsBefore) // 每个单元都有且只有一个常驻占位槽
+
+    await button(wrapper, zhCN.settings.siteRestore.unitsClear)!.trigger('click')
+    await unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))!
+      .vm.$emit('update:checked', true)
+    await flushPromises()
+
+    // 自动加入出现：卡片数不变、占位槽数不变（只是槽内多了文案）
+    expect(wrapper.findAll('[data-testid="export-unit"]')).toHaveLength(cardsBefore)
+    expect(slots()).toHaveLength(cardsBefore)
+    expect(wrapper.findAll('[data-testid="unit-auto-included"]')).toHaveLength(2)
+    // 「自动加入 N」计数与状态位同排（不是列表上方另插一块）
+    expect(
+      wrapper.find('[data-testid="units-auto-count"]').element.closest('[data-testid="units-status"]'),
+    ).not.toBeNull()
+  })
+
+  it('加载失败的错误态落在状态位内，不把下方内容顶走', async () => {
+    const ok = mountPanel()
+    await flushPromises()
+    const okChildren = bodyChildren(ok)
+    ok.unmount()
+
+    vi.mocked(loadExportUnits).mockRejectedValueOnce(new Error('load failed'))
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const status = wrapper.find('[data-testid="units-status"]')
+    expect(status.exists()).toBe(true)
+    // 错误文案在状态位内部（不是列表上方另插一块 alert）
+    expect(status.find('[data-testid="units-error"]').exists()).toBe(true)
+    // body 直接子节点数与成功态一致 → 下方内容不被顶走
+    expect(bodyChildren(wrapper)).toBe(okChildren)
   })
 })

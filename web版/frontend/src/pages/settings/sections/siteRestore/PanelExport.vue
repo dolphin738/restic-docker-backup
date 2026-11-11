@@ -120,7 +120,16 @@ const advisoryText = computed(() => {
   const first = graph.value.advisories[0]
   return first ? `${first.detail} ${first.hint}` : ''
 })
-
+/**
+ * S1-6：状态位的 title（完整文案）——状态位本身固定宽高 + 单行 ellipsis，
+ * 勾选前后只换文本、不增删节点，下方内容不位移。
+ */
+const statusText = computed(() => {
+  if (unitsError.value) return t('settings.siteRestore.unitsLoadFailed')
+  if (advisoryText.value) return advisoryText.value
+  if (selectedCount.value === 0) return t('settings.siteRestore.unitsNoneSelected')
+  return ''
+})
 function visible(groupUnits: SiteExportUnit[]): SiteExportUnit[] {
   const needle = search.value.trim().toLowerCase()
   if (!needle) return groupUnits
@@ -396,6 +405,38 @@ onScopeDispose(stopTimer)
           <span class="site-restore__units-title" data-testid="units-title">
             {{ t('settings.siteRestore.unitsTitle') }}
           </span>
+          <!-- 常驻状态位（S1-6）：依赖提示 / 自动加入计数 / 未选提示 / 加载失败
+               全部收在这一格，紧跟标题文案之后（不是固定在最右侧）。固定行高 + 常驻渲染
+               → 勾选时这一排不增删节点、不改高度，下方内容不会上下跳。 -->
+          <span class="site-restore__status" data-testid="units-status" :title="statusText">
+            <n-tag v-if="autoAdded.size" type="info" size="tiny" data-testid="units-auto-count">
+              {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: autoAdded.size }) }}
+            </n-tag>
+            <n-text
+              v-if="unitsError"
+              type="error"
+              class="site-restore__status-text"
+              data-testid="units-error"
+            >
+              {{ t('settings.siteRestore.unitsLoadFailed') }}
+            </n-text>
+            <n-text
+              v-else-if="advisoryText"
+              type="info"
+              class="site-restore__status-text"
+              data-testid="units-advisory"
+            >
+              {{ advisoryText }}
+            </n-text>
+            <n-text
+              v-else-if="selectedCount === 0"
+              type="warning"
+              class="site-restore__status-text site-restore__none"
+              data-testid="units-none"
+            >
+              {{ t('settings.siteRestore.unitsNoneSelected') }}
+            </n-text>
+          </span>
           <div class="site-restore__tools">
             <n-input
               v-model:value="search"
@@ -422,20 +463,6 @@ onScopeDispose(stopTimer)
       </template>
 
       <n-text v-if="unitsLoading" depth="3" data-testid="units-loading">…</n-text>
-      <n-alert v-if="unitsError" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-error">
-        {{ t('settings.siteRestore.unitsLoadFailed') }}
-      </n-alert>
-      <n-alert v-if="advisoryText" type="warning" :show-icon="false" class="site-restore__hint" data-testid="units-advisory">
-        {{ advisoryText }}
-      </n-alert>
-      <div class="site-restore__units-tags">
-        <n-tag v-if="autoAdded.size" type="info" size="tiny" data-testid="units-auto-count">
-          {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: autoAdded.size }) }}
-        </n-tag>
-        <n-text v-if="selectedCount === 0" depth="3" class="site-restore__none">
-          {{ t('settings.siteRestore.unitsNoneSelected') }}
-        </n-text>
-      </div>
 
       <div class="site-restore__unit-list" data-testid="unit-list">
         <div v-for="group in groups" :key="group.key" class="site-restore__group">
@@ -490,15 +517,19 @@ onScopeDispose(stopTimer)
                 <span class="site-restore__unit-name">{{ unitLabel(unit) }}</span>
                 <span v-if="unitCounts(unit)" class="site-restore__unit-meta">{{ unitCounts(unit) }}</span>
               </n-checkbox>
-              <span v-if="unit.disabled" class="site-restore__unit-reason" data-testid="unit-disabled">
-                {{ t('settings.siteRestore.unitsPassfileMissing') }}
-              </span>
-              <span
-                v-else-if="autoAdded.has(unit.id)"
-                class="site-restore__unit-reason"
-                data-testid="unit-auto-included"
-              >
-                {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: 1 }) }}
+              <!-- S1-6：脚注槽常驻（固定行高），置灰 / 自动加入只换内容、不增删行，
+                   勾选前后单元卡片高度一致。 -->
+              <span class="site-restore__unit-reason-slot">
+                <span v-if="unit.disabled" class="site-restore__unit-reason" data-testid="unit-disabled">
+                  {{ t('settings.siteRestore.unitsPassfileMissing') }}
+                </span>
+                <span
+                  v-else-if="autoAdded.has(unit.id)"
+                  class="site-restore__unit-reason"
+                  data-testid="unit-auto-included"
+                >
+                  {{ t('settings.siteRestore.unitsAutoIncludedHint', { n: 1 }) }}
+                </span>
               </span>
             </div>
           </div>
@@ -660,20 +691,33 @@ onScopeDispose(stopTimer)
 .site-restore__search {
   width: 160px;
 }
-.site-restore__units-tags {
-  display: flex;
+/* S1-6 状态位：紧跟标题文案（不是固定在最右侧），常驻渲染 + 固定行高。
+   依赖提示 / 自动加入计数 / 未选提示 / 加载失败都在这一格内切换，
+   文本超长就地 ellipsis，勾选时下方内容零位移。 */
+.site-restore__status {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 6px;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  min-height: 22px;
+  overflow: hidden;
+  white-space: nowrap;
 }
-.site-restore__units-tags:empty {
-  display: none;
-  margin-top: 0;
+.site-restore__status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
 }
 /* 定版上限：仓库多时只在列表内滚动（不做成用户可调项，也不持久化） */
 .site-restore__unit-list {
   max-height: 280px;
   overflow-y: auto;
+  /* 滚动条出现/消失不再改变内容宽度（避免勾选触发横向抖动与行高回排） */
+  scrollbar-gutter: stable;
 }
 .site-restore__group + .site-restore__group {
   border-top: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
@@ -759,6 +803,11 @@ onScopeDispose(stopTimer)
   font-size: 11px;
   opacity: 0.6;
   white-space: nowrap;
+}
+.site-restore__unit-reason-slot {
+  display: block;
+  min-height: 16px;
+  line-height: 16px;
 }
 .site-restore__unit-reason {
   padding-left: 24px;
