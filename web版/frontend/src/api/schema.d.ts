@@ -1594,7 +1594,10 @@ export interface paths {
         put?: never;
         /**
          * E75 执行（异步作业；四道复核 + 分级确认 + run 记录）
-         * @description 异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。
+         * @description 异步作业：分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
+         *
+         *     **复核必须先于建 run**：先建 pending 再复核会命中自己那行（P0-2），首次恢复即
+         *     409 并留下永远 pending 的幽灵行。
          */
         post: operations["apply_restore_api_site_backup_apply_post"];
         delete?: never;
@@ -3970,18 +3973,39 @@ export interface components {
         /**
          * SiteApplyReport
          * @description E75 执行回执（异步作业入口 / E76 续看同一形状）。
+         *
+         *     批次 1 新增的 UI 数据源字段（全部带默认值，旧客户端不受影响）：
+         *     ``logged_out``（会话是否真被清）、``unit_names``（单元**显示名**，不是 unit_id）、
+         *     ``confirm_level``（服务端确认档）、``progress``（逐单元进度 x/y + 已完成清单）。
+         *     ``units[]`` 每行用 ``name`` 显示名 + 三态，不含内部关联键（R-028-02、S3）。
          */
         SiteApplyReport: {
+            /**
+             * Confirm Level
+             * @default
+             */
+            confirm_level: string;
             /** Error */
             error?: string | null;
+            /**
+             * Logged Out
+             * @default false
+             */
+            logged_out: boolean;
             /** Manifest Short */
             manifest_short: string;
+            /** Progress */
+            progress?: {
+                [key: string]: unknown;
+            };
             /** Restore Point Id */
             restore_point_id: string | null;
             /** Run Id */
             run_id: string;
             /** Status */
             status: string;
+            /** Unit Names */
+            unit_names?: string[];
             /** Units */
             units: {
                 [key: string]: unknown;
@@ -4028,8 +4052,12 @@ export interface components {
          * SitePackExportRequest
          * @description E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。
          *
-         *     units 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；
-         *     显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。
+         *     ``units`` 的勾选口径是 **owner 标识**：仓库单元的 ``repo_id``、固定单元的
+         *     ``"global"`` / ``"admin"``——因为 unit_id 由导出时新生成的随机 salt 派生，包还不
+         *     存在时前端不可能预知（返回的包 / manifest 里仍是 unit_id，那是不可见句柄口径）。
+         *     None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；显式空列表
+         *     由服务层 422 拒绝（R-028-03）。缺失的必需依赖由服务端自动闭合并写入单元 meta 块的
+         *     ``auto_included`` / ``inclusion_reason``（R-028-02/14），前端据此醒目标记。
          */
         SitePackExportRequest: {
             /**

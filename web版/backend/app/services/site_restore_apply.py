@@ -106,7 +106,13 @@ CONV_MANUAL = "manual"              # 现场与两份快照都不等，需人工
 
 @dataclass
 class ApplyReport:
-    """apply 结果（W8 映射为 API 报告；不含凭据 / 条目 ID / key 名 / 口令）。"""
+    """apply 结果（W8 映射为 API 报告；不含凭据 / 条目 ID / key 名 / 口令）。
+
+    批次 1（B1-4/5/6 + §5 P1-9）新增的对外字段：``logged_out``（会话是否真的被清）、
+    ``progress``（逐单元进度 x/y）、``unit_names`` / ``confirm_level``（报告表格原料）。
+    ``units`` 在**内存里**保留 ``unit_id`` 作内部关联键，但 ``as_response()`` 会剥掉它、
+    只回 ``name`` 显示名（R-028-02：标识对用户不可见）。
+    """
 
     run_id: str
     status: str
@@ -120,6 +126,17 @@ class ApplyReport:
     # 在 plan 条目 drop 之前采集好，路由层的 site.import 审计直接取用。
     unit_names: list[str] = field(default_factory=list)
     confirm_level: str = ""
+    # B1-5：每个选中单元开始/结束时各落库一次的中间态（SSE / 刷新续看的数据源）。
+    progress: dict[str, Any] = field(default_factory=dict)
+    # B1-4：只有 _hot_reload 真的清了会话才置 True（不因「选中了 admin」就谎报登出）。
+    logged_out: bool = False
+
+    def public_units(self) -> list[dict[str, Any]]:
+        """报告行对外形态：显示名 + 自检三态，剥掉内部关联键 ``unit_id``。"""
+        return [
+            {key: value for key, value in row.items() if key != "unit_id"}
+            for row in self.units
+        ]
 
     def as_response(self) -> dict[str, Any]:
         return {
@@ -127,10 +144,14 @@ class ApplyReport:
             "status": self.status,
             "manifest_short": self.manifest_short,
             "restore_point_id": self.restore_point_id,
-            "units": [dict(row) for row in self.units],
+            "units": self.public_units(),
             "write_counts": dict(self.write_counts),
             "untouched_ok": self.untouched_ok,
             "error": self.error,
+            "unit_names": list(self.unit_names),
+            "confirm_level": self.confirm_level,
+            "progress": dict(self.progress),
+            "logged_out": self.logged_out,
         }
 
     def as_run_report(self) -> str:
@@ -712,15 +733,32 @@ async def apply_site_restore(
             )
 
         # 逐单元 verify（repo 含「能连上仓库」；admin 只比 password_hash 字符串）
+        # B1-5：开始/结束各落库一次 report_json，让 E77 SSE / 刷新续看能读到中间态。
+        # **必须在事务窗口外**（D9）：本循环位于 `async with db.transaction()` 之后；
+        # 把写塞回事务里会被 WriteBusyError 拦住或复活 write×transaction 竞态。
         admin_hash = await repo.admin_password_hash() if write_set.admin else None
-        for unit_id in selected_ids:
+        names = dict(zip(selected_ids, unit_names, strict=False))
+        total = len(selected_ids)
+        completed: list[str] = []
+        for index, unit_id in enumerate(selected_ids, start=1):
+            name = str(names.get(unit_id) or "恢复单元")
+            report.progress = {
+                "current": index,
+                "total": total,
+                "label": f"单元 {index}/{total}",
+                "current_unit": name,
+                "completed": list(completed),
+                "phase": "running",
+            }
+            await repo.update_run_report(run_id, report.as_run_report())
             unit_data = _load_block(data_blocks.get(unit_id, {}))
             status, reason = await _verify_unit(
                 unit_id, unit_data, restic_probe, admin_hash=admin_hash
             )
             report.units.append(
                 {
-                    "unit_id": unit_id,
+                    "unit_id": unit_id,        # 内部关联键；as_response() 不回显
+                    "name": name,              # §5 P1-9：报告行用显示名（R-028-02）
                     "status": status,
                     # 一版兼容字段：语义改为 status == "ok"（skipped 不再被写成成功）
                     "ok": status == _VERIFY_OK,
@@ -729,6 +767,16 @@ async def apply_site_restore(
                     "counts": _unit_counts_from_meta(entry, unit_id),
                 }
             )
+            completed.append(name)
+            report.progress = {
+                "current": index,
+                "total": total,
+                "label": f"单元 {index}/{total}",
+                "current_unit": name,
+                "completed": list(completed),
+                "phase": "done",
+            }
+            await repo.update_run_report(run_id, report.as_run_report())
 
         # 成功 → 纯标记修复 committed + 淘汰第 4 代
         await asyncio.to_thread(
@@ -740,8 +788,8 @@ async def apply_site_restore(
         restore_fs.clear_staged(settings, entry.pack_id)
         plan_table.drop(entry.pack_id)
 
-        # 热生效（逐个钩子独立 try，一个失败不拖垮其余）
-        await _hot_reload(app, write_set)
+        # 热生效（逐个钩子独立 try，一个失败不拖垮其余）；B1-4：真清了会话才回 logged_out
+        report.logged_out = await _hot_reload(app, write_set)
 
         # run 终态按**逐单元自检结果**判定（R-028-08）：任一单元 ok=false 即 failed。
         # 数据已按单元写入、恢复点已 committed（可整体回滚），所以「run failed 但恢复点
@@ -883,13 +931,22 @@ async def _verify_unit(
     return _VERIFY_OK, "ok"
 
 
-async def _hot_reload(app: Any, write_set: WriteSet) -> None:
-    """热生效（§10.9.5）：配置类改动免重启；未触碰 admin 不清会话。"""
-    # 触碰 admin 才清会话（R-028-10：未触碰管理员单元时不清会话、不登出）
+async def _hot_reload(app: Any, write_set: WriteSet) -> bool:
+    """热生效（§10.9.5）：配置类改动免重启；未触碰 admin 不清会话。
+
+    Returns:
+        本次是否**真的清掉了会话**（B1-4 的 ``logged_out`` 真值来源）。只有 admin 单元
+        被触碰且 ``clear_sessions()`` 成功才为 True——清库失败时不谎报用户已登出。
+        回滚路径也调用本函数，忽略返回值即可。
+    """
+    sessions_cleared = False
     if write_set.admin:
         # A1：SQL 只在仓储层；清会话走 RestoreRepo 的受控出口
-        with contextlib.suppress(Exception):
+        try:
             await RestoreRepo(app.state.db).clear_sessions()
+            sessions_cleared = True
+        except Exception:  # noqa: BLE001 - 热生效钩子逐个独立容错（沿用原形状）
+            logger.debug("恢复后清理会话失败，logged_out 保持 False")
     # 逐个钩子独立 try（沿用旧 _hot_reload 的容错形状，不复制旧整机替换逻辑）
     for hook in (
         lambda: app.state.scheduler.reload() if hasattr(app.state, "scheduler") else None,
@@ -908,6 +965,7 @@ async def _hot_reload(app: Any, write_set: WriteSet) -> None:
         invalidate_snapshot_catalog()
     except Exception:
         pass
+    return sessions_cleared
 
 
 # ---------------------------------------------------------------- 崩溃收敛（启动期）

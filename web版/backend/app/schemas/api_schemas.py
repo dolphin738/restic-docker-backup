@@ -1592,7 +1592,13 @@ class SitePlanReport(_Base):
 
 
 class SiteApplyReport(_Base):
-    """E75 执行回执（异步作业入口 / E76 续看同一形状）。"""
+    """E75 执行回执（异步作业入口 / E76 续看同一形状）。
+
+    批次 1 新增的 UI 数据源字段（全部带默认值，旧客户端不受影响）：
+    ``logged_out``（会话是否真被清）、``unit_names``（单元**显示名**，不是 unit_id）、
+    ``confirm_level``（服务端确认档）、``progress``（逐单元进度 x/y + 已完成清单）。
+    ``units[]`` 每行用 ``name`` 显示名 + 三态，不含内部关联键（R-028-02、S3）。
+    """
 
     run_id: str
     status: str
@@ -1602,6 +1608,10 @@ class SiteApplyReport(_Base):
     write_counts: dict[str, int]
     untouched_ok: bool
     error: str | None = None
+    logged_out: bool = False
+    unit_names: list[str] = Field(default_factory=list)
+    confirm_level: str = ""
+    progress: dict[str, Any] = Field(default_factory=dict)
 
 
 class SiteRunReport(_Base):

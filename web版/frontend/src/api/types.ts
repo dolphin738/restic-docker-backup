@@ -1230,6 +1230,13 @@ export interface SiteApplyReport {
   write_counts: Record<string, number>
   untouched_ok: boolean
   error: string | null
+  /** 批次 1 新增：会话是否真的被清（触碰 admin 且清库成功才为 true）。 */
+  logged_out: boolean
+  /** 单元显示名（R-028-02：不回 unit_id 当显示名）。 */
+  unit_names: string[]
+  confirm_level: string
+  /** 逐单元进度：current/total/label/current_unit/completed/phase。 */
+  progress: Record<string, unknown>
 }
 
 /** E76 作业现状（刷新页面唯一真源；report_json 是序列化后的报告文本）。 */

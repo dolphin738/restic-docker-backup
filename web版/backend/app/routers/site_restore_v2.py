@@ -359,8 +359,13 @@ async def stream_run(
 
 
 async def _run_events(repo: RestoreRepo, run_id: str, cursor: int, heartbeat: float):
-    """report_json 变化即推一帧；终态补 done/error 后收流；15s 心跳。"""
+    """report_json 变化即推一帧；进度变化额外推 ``progress`` 帧；终态收流；心跳保活。
+
+    批次 1（B1-5）：apply 逐单元落库后 report_json 会变化多次，故在通用 ``report``
+    帧之外，把 ``progress`` 单独成帧，供批次 3 的「单元 x/y」进度区直接消费。
+    """
     last_report = None
+    last_progress: Any = None
     event_id = max(0, cursor)
     idle = 0.0
     while True:
@@ -378,6 +383,15 @@ async def _run_events(repo: RestoreRepo, run_id: str, cursor: int, heartbeat: fl
             except (ValueError, TypeError):
                 data = {}
             yield _sse_frame("report", data, event_id)
+            progress = data.get("progress")
+            if isinstance(progress, dict) and progress != last_progress:
+                last_progress = progress
+                event_id += 1
+                yield _sse_frame(
+                    "progress",
+                    {"progress": progress, "status": row["status"]},
+                    event_id,
+                )
         if row["status"] in RUN_TERMINAL:
             event_id += 1
             yield _sse_frame(

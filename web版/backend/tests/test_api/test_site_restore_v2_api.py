@@ -235,6 +235,18 @@ async def test_apply_first_run_is_not_409_and_reaches_terminal(site_app):
     # RESTIC_BINARY 指向 python 解释器而不是 restic，连通性自检必然失败，故终态是
     # failed（旧实现无论自检结果一律记 success，那正是这条返工的成因）。
     assert status == "failed"
+    # 批次 1：E76 续看的 report_json 必须带齐 UI 数据源字段（真 API 链路，非替身）
+    final = await ns.app.state.db.fetch_one(
+        "SELECT report_json FROM site_restore_runs WHERE id = ?", (run_id,)
+    )
+    stored = json.loads(final["report_json"])
+    for field in ("logged_out", "unit_names", "confirm_level", "progress"):
+        assert field in stored, f"报告响应缺批次 1 字段 {field}"
+    assert stored["progress"]["total"] == len(stored["units"])
+    assert stored["unit_names"]
+    assert all("name" in unit and "unit_id" not in unit for unit in stored["units"])
+    # E75 立即回执也带上新字段（带默认值，旧客户端不受影响）
+    assert resp.json()["logged_out"] is False
     # 没有幽灵 pending 行阻塞后一次 apply
     leftovers = await ns.app.state.db.fetch_all(
         "SELECT id FROM site_restore_runs WHERE status = 'pending'"

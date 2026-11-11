@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from app.db.database import Database, WriteBusyError
 from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import SitePassfileIncompleteError
+from app.routers import site_restore_v2
 from app.services import restore_fs, site_restore, site_restore_apply, site_restore_plan
 from app.services.crypto import CredentialCrypto, EncryptionState
 from app.settings import Settings
@@ -496,3 +498,128 @@ def test_import_audit_detail_carry_names_counts_level_without_ids():
     # S3 / R-028-02：单元句柄与凭据不进审计
     assert "u-repo" not in blob and "u-global" not in blob
     assert "cred." not in blob and "password" not in blob.lower()
+
+
+# ---------------------------------------------------------------- 批次 1（B1-4/5/6 + §5 P1-9）
+
+
+async def _export_and_plan(app, settings, *, units=None):
+    """真库导出 → 上传暂存 → plan，返回 (table, plan)。"""
+    exported = await site_restore.export_site_pack(app, PASSWORD, units=units)
+    stage = site_restore.stage_upload(settings, exported.pack)
+    table = site_restore_plan.PlanTable()
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, table=table
+    )
+    return table, plan
+
+
+@pytest.mark.asyncio
+async def test_apply_progress_is_persisted_per_unit_and_visible_to_sse(tmp_path):
+    """B1-5 真库回归：apply 进行中能从 report_json 读到中间进度，SSE 推 progress 帧。
+
+    用「探测回调挂起」把 apply 精确停在第 1 个仓库单元的自检处；此时读真 DB 的
+    ``site_restore_runs.report_json``（E76/E77 的唯一真源），并用**真 RestoreRepo**
+    跑一帧 SSE，验证中间态确实对外可见。全部真库，不注入 DB 替身。
+    """
+    app, settings, db, _config_repo = await _real_app(tmp_path)
+    try:
+        table, plan = await _export_and_plan(app, settings)
+        probe_entered = asyncio.Event()
+        probe_release = asyncio.Event()
+
+        async def slow_probe(_repo_id: str, _url: str):
+            probe_entered.set()
+            await probe_release.wait()
+            return site_restore_apply.ProbeOutcome(True)
+
+        task = asyncio.create_task(
+            site_restore_apply.apply_site_restore(
+                app, plan.plan_fingerprint, table=table, restic_probe=slow_probe
+            )
+        )
+        await asyncio.wait_for(probe_entered.wait(), timeout=30)
+
+        row = await db.fetch_one(
+            "SELECT id, status, report_json FROM site_restore_runs "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+        assert row is not None and row["status"] == "running"
+        data = json.loads(row["report_json"])
+        progress = data["progress"]
+        total = progress["total"]
+        current = progress["current"]
+        assert total >= 2
+        assert 1 <= current <= total
+        assert progress["label"] == f"单元 {current}/{total}"
+        assert progress["phase"] == "running"
+        assert progress["current_unit"] in data["unit_names"]
+        assert data["confirm_level"] in ("L0", "L1", "L2")
+
+        # E77 推帧配合：真 RestoreRepo 跑两帧（report + progress），不许注入替身
+        stream = site_restore_v2._run_events(
+            RestoreRepo(db), str(row["id"]), 0, heartbeat=30.0
+        )
+        first = await stream.__anext__()
+        second = await stream.__anext__()
+        await stream.aclose()
+        assert "event: report" in first
+        assert "event: progress" in second
+        assert f"单元 {current}/{total}" in second
+
+        probe_release.set()
+        applied = await asyncio.wait_for(task, timeout=30)
+        final_row = await db.fetch_one(
+            "SELECT report_json FROM site_restore_runs WHERE id = ?", (row["id"],)
+        )
+        final = json.loads(final_row["report_json"])
+        assert final["progress"]["current"] == final["progress"]["total"]
+        assert final["progress"]["phase"] == "done"
+        assert len(final["progress"]["completed"]) == total
+        assert len(final["units"]) == total == len(applied.units)
+        # §5 P1-9：对外报告行只有显示名，没有内部 unit_id
+        assert all("name" in unit and "unit_id" not in unit for unit in final["units"])
+        assert applied.units and all("unit_id" in unit for unit in applied.units)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_apply_report_exposes_logged_out_names_and_level(tmp_path):
+    """B1-4/6 + §5 P1-9：报告响应带 logged_out / 显示名 / 确认档，且两种 admin 口径都对。
+
+    - 含 admin 单元（全选）→ 会话被清 → ``logged_out=True``；
+    - 只选仓库+global → 不触碰 admin → ``logged_out=False``（不能因「选过 admin 字段」谎报）；
+    - ``unit_names`` 与 ``units[].name`` 都是显示名，对外报告不含 unit_id（R-028-02 / S3）。
+    """
+    cases = ((None, True), (["default", "global"], False))
+    for index, (units, expected_logged_out) in enumerate(cases):
+        app, settings, db, _config_repo = await _real_app(tmp_path / f"case{index}")
+        try:
+            table, _plan = await _export_and_plan(app, settings, units=units)
+            applied = await site_restore_apply.apply_site_restore(
+                app, _plan.plan_fingerprint, table=table
+            )
+            response = applied.as_response()
+
+            assert response["logged_out"] is expected_logged_out
+            assert response["unit_names"] and all(response["unit_names"])
+            assert response["confirm_level"] in ("L0", "L1", "L2")
+            assert response["units"]
+            for unit in response["units"]:
+                assert unit["name"] in response["unit_names"]
+                assert "unit_id" not in unit
+            blob = json.dumps(response, ensure_ascii=False)
+            assert '"unit_id"' not in blob           # S3：标识不进报告
+            assert REPO_SECRET not in blob and PASSWORD not in blob
+
+            # E76 续看的 report_json 与响应同形状（刷新页面唯一真源）
+            run = await db.fetch_one(
+                "SELECT report_json FROM site_restore_runs WHERE id = ?", (applied.run_id,)
+            )
+            stored = json.loads(run["report_json"])
+            assert stored["logged_out"] is expected_logged_out
+            assert stored["unit_names"] == response["unit_names"]
+            assert all("name" in unit and "unit_id" not in unit for unit in stored["units"])
+        finally:
+            await db.close()
