@@ -479,7 +479,9 @@ describe('仓库页「目标位置」列表（对齐 Duplicati）', () => {
     w.unmount()
   })
 
-  it('s3 URL 方言回归：restic 斜杠各形态解析回填；canonical 形态组译往返非脏', async () => {
+  // 单跑约 2.5s；全量并行时排到 5.4s 撞默认 5s 上限（2026-11-12 连续两轮全量复现），
+  // 与业务无关的渲染量导致的超时，故给这一条单独放宽。
+  it('s3 URL 方言回归：restic 斜杠各形态解析回填；canonical 形态组译往返非脏', { timeout: 15000 }, async () => {
     // 形态逐一核验自 restic 0.19.1 s3 ParseConfig（2026-10-19）：
     //   s3:host[:port]/bucket[/prefix] 裸 endpoint（https）
     //   s3://host/bucket[/prefix]      与上一行同代码路径，语义等价
