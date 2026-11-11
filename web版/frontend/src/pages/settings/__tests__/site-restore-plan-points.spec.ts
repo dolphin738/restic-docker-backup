@@ -332,7 +332,7 @@ describe('PanelPlan（批次 3 #4 / #7–#12）', () => {
 
   it('未登出（未触碰 admin）时抑制位在终态复位（反向断言）', async () => {
     vi.useFakeTimers()
-    vi.mocked(getSiteRestoreRun).mockResolvedValueOnce(runRow(terminalReport(false)))
+    vi.mocked(getSiteRestoreRun).mockResolvedValue(runRow(terminalReport(false)))
     const wrapper = mountPlan(planReport('L0'))
     await clickApply(wrapper)
     expect(useUiStore().suppressAuthRedirect).toBe(true) // 作业期间保护
@@ -395,5 +395,122 @@ describe('批次 4 S1-6：DEFAULT_PASSFILE_MISSING 前端环境类（判据 20 �
     const clean = mountPlan(planReport())
     expect(clean.find('[data-testid="env-passfile"]').text()).toContain('✓')
     expect(clean.find('[data-testid="env-default-passfile"]').exists()).toBe(false)
+  })
+})
+
+describe('打磨 #4 #5 #6 #7 #8（预检提示 / 阻碍项去处 / 三色 tag / 日志 / 报告导出）', () => {
+  it('#4 预检前提示只能看到不透明句柄；预检后该提示消失', () => {
+    const before = mountPlan(null)
+    expect(before.find('[data-testid="unit-name-hint"]').text())
+      .toContain(zhCN.settings.siteRestore.unitNameHint)
+    before.unmount()
+
+    const after = mountPlan(planReport())
+    expect(after.find('[data-testid="unit-name-hint"]').exists()).toBe(false)
+  })
+
+  it('#5 阻碍项显示可操作文案；只有 ACTIVE_JOB 给「去任务页」入口', () => {
+    const jobs = mountPlan(planReport('L0', [
+      { code: 'ACTIVE_JOB', detail: '目标机有进行中的作业', action: '取消该作业后重新预检' },
+      { code: 'DEFAULT_PASSFILE_MISSING', detail: '目标机尚未设置默认仓库口令', action: '先创建默认仓库口令' },
+    ]))
+    const rows = jobs.findAll('[data-testid="blocker-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('取消该作业后重新预检') // action 文案必须露出
+    // 只有能靠「取消作业」解决的那条给链接（反向：口令那条不给）
+    expect(jobs.findAll('[data-testid="blocker-go-jobs"]')).toHaveLength(1)
+    expect(rows[0].find('[data-testid="blocker-go-jobs"]').attributes('href')).toBe('/jobs')
+    expect(rows[1].find('[data-testid="blocker-go-jobs"]').exists()).toBe(false)
+  })
+
+  it('#6 三态 tag 统一：新增=绿 / 覆盖=橙；报告自检 通过=绿 / 跳过=中性', async () => {
+    vi.useFakeTimers()
+    const plan = mountPlan(richPlan())
+    const slots = plan.findAll('[data-testid="state-tag"]')
+    expect(slots).toHaveLength(3)
+    // 类型断言取自组件 props（naive 的颜色走 CSS 变量，class 里不可靠）
+    const typeOf = (i: number): unknown =>
+      (slots[i].findComponent({ name: 'Tag' }).vm.$props as Record<string, unknown>)['type']
+    expect(typeOf(0)).toBe('success') // 新增
+    expect(slots[0].text()).toBe(zhCN.settings.siteRestore.states.added)
+    expect(typeOf(1)).toBe('warning') // 覆盖
+    expect(slots[1].text()).toBe(zhCN.settings.siteRestore.states.overwritten)
+
+    vi.mocked(getSiteRestoreRun).mockResolvedValue(runRow(terminalReport(false)))
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    const verify = wrapper.findAll('[data-testid="verify-tag"]')
+    expect(verify).toHaveLength(2)
+    const vtype = (i: number): unknown =>
+      (verify[i].findComponent({ name: 'Tag' }).vm.$props as Record<string, unknown>)['type']
+    expect(vtype(0)).toBe('success')
+    expect(vtype(1)).toBe('default') // skipped = 中性
+    wrapper.unmount()
+    plan.unmount()
+    vi.useRealTimers()
+  })
+
+  it('#7 作业中提示可离开本页，日志按服务端帧累积并可展开', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSiteRestoreRun).mockResolvedValue(
+      runRow({ ...terminalReport(false), status: 'running' }, 'running'),
+    )
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="can-leave-hint"]').text())
+      .toContain(zhCN.settings.siteRestore.progressCanLeave)
+    // 日志行来自 progress 帧（label / current_unit），不是前端编的；折叠态需展开才渲染正文
+    const log = wrapper.find('[data-testid="progress-log"]')
+    expect(log.exists()).toBe(true)
+    expect(log.text()).toContain('日志')
+    // 行数来自服务端帧累积（标题由 logLines.length 渲染）——两帧 = 题目与正文一致
+    expect(log.text()).toContain(zhCN.settings.siteRestore.progressLogTitle.replace('{n}', '2'))
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('#8 报告区可导出原始 JSON（文件名带恢复点）', async () => {
+    vi.useFakeTimers()
+    const downloads: string[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:r'), revokeObjectURL: vi.fn() }))
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download)
+    })
+    vi.mocked(getSiteRestoreRun).mockResolvedValue(runRow(terminalReport(false)))
+    const wrapper = mountPlan(planReport('L0'))
+    await clickApply(wrapper)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    const btn = wrapper.find('[data-testid="report-export"]')
+    expect(btn.text()).toBe(zhCN.settings.siteRestore.reportExportBtn)
+    await btn.trigger('click')
+    expect(downloads).toHaveLength(1)
+    expect(downloads[0]).toContain('restic-site-restore-report-')
+    expect(downloads[0]).toContain('2026-11-11T02:31:00Z')
+    clickSpy.mockRestore()
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
+describe('打磨 #9：恢复点时间按本地时区显示', () => {
+  it('ISO 时间渲染为 MM-DD HH:mm，原始值留在 title', async () => {
+    mocks.points = [
+      { point_id: 'p1', created_at: '2026-11-10T02:31:00Z', unit_names: ['默认仓库'], manifest_short: 'ab12', status: '可回滚' },
+    ]
+    const wrapper = mountPoints()
+    await flushPromises()
+    const node = wrapper.find('[data-testid="point-time"]')
+    expect(node.attributes('title')).toBe('2026-11-10T02:31:00Z')
+    expect(node.text()).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(node.text()).not.toContain('T')
   })
 })

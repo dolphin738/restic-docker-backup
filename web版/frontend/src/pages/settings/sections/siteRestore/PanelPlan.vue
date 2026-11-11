@@ -16,7 +16,7 @@
  * L0/L1/L2 由服务端复核（前端只收集）；报告**不被 401 轮询冲掉**（用户点「前往登录」
  * 才离开）。S4：不建带 query token 的 EventSource，SSE 走 cookie。
  */
-import { NA, NAlert, NButton, NCheckbox, NInput, NProgress, NSpace, NTag, NText, useMessage } from 'naive-ui'
+import { NA, NAlert, NButton, NCheckbox, NCollapse, NCollapseItem, NInput, NProgress, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -63,6 +63,8 @@ const report = ref<SiteApplyReport | null>(null)
 const runStatus = ref<string | null>(null)
 const liveProgress = ref<Record<string, unknown> | null>(null)
 const planRemaining = ref(0)
+/** 打磨 #7：进度日志（只由服务端 progress 帧/轮询喂养，不编造行）。 */
+const logLines = ref<string[]>([])
 let poller: ReturnType<typeof setInterval> | null = null
 let planTimer: ReturnType<typeof setInterval> | null = null
 let finished = false
@@ -146,6 +148,20 @@ const progressCompleted = computed<string[]>(() => {
   const value = progress.value['completed']
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 })
+/** 打磨 #7：日志只由服务端 progress 帧/轮询喂养，同帧不重复、上限 200 行。 */
+function pushLog(line: string): void {
+  if (!line) return
+  if (logLines.value[logLines.value.length - 1] === line) return
+  logLines.value.push(line)
+  if (logLines.value.length > 200) logLines.value.splice(0, logLines.value.length - 200)
+}
+function feedLog(value: Record<string, unknown> | null): void {
+  if (!value) return
+  const label = String(value['label'] ?? '')
+  const unit = String(value['current_unit'] ?? '')
+  pushLog([label, unit].filter(Boolean).join(' · '))
+}
+
 const loggedOut = computed(() => report.value?.logged_out === true)
 const untouchedNames = computed(() => (props.plan?.untouched ?? []).map((r) => r.name).join('、'))
 const untouchedText = computed(() => report.value?.untouched_ok === false
@@ -172,15 +188,23 @@ function countLabel(key: string): string {
   if (key === 'creds') return t('settings.siteRestore.counts.creds')
   return key
 }
-function tagType(state: string | null): 'success' | 'warning' | 'default' {
-  if (state === '新增') return 'success'
-  if (state === '覆盖') return 'warning'
-  return 'default'
+/** 打磨 #6（owner 2026-11-12 定稿口径）：新增=绿 / 覆盖=橙 / 不触碰=中性，三态齐全。 */
+function stateTag(row: SiteUnitRow): { type: 'success' | 'warning' | 'default'; label: string } {
+  if (row.state === '新增') return { type: 'success', label: t('settings.siteRestore.states.added') }
+  if (row.state === '覆盖') return { type: 'warning', label: t('settings.siteRestore.states.overwritten') }
+  return { type: 'default', label: t('settings.siteRestore.states.untouched') }
 }
-function stateLabel(row: SiteUnitRow): string {
-  if (row.state === '新增') return t('settings.siteRestore.states.added')
-  if (row.state === '覆盖') return t('settings.siteRestore.states.overwritten')
-  return t('settings.siteRestore.states.untouched')
+/** 打磨 #6：报告自检同样三态（通过=绿 / 跳过=中性 / 失败=红），与影响面 tag 同一套样式。 */
+function verifyTag(row: Record<string, unknown>): { type: 'success' | 'default' | 'error'; label: string } {
+  const status = String(row['status'] ?? (row['ok'] ? 'ok' : 'failed'))
+  const reason = typeof row['reason'] === 'string' && row['reason'] ? `（${row['reason']}）` : ''
+  if (status === 'ok') return { type: 'success', label: t('settings.siteRestore.reportVerifyOk') }
+  if (status === 'skipped') return { type: 'default', label: t('settings.siteRestore.reportVerifySkipped') + reason }
+  return { type: 'error', label: t('settings.siteRestore.reportVerifyFailed') + reason }
+}
+/** 打磨 #5（owner 定稿：跳任务页）：只有「有活跃作业」这类阻碍能靠取消作业解决。 */
+function blockerJobsLink(code: string): boolean {
+  return code === 'ACTIVE_JOB'
 }
 function targetState(row: SiteUnitRow): string {
   return row.state === '覆盖'
@@ -218,12 +242,18 @@ function writeText(row: Record<string, unknown>): string {
   if (asNumber(counts['config_keys']) > 0) parts.push(t('settings.siteRestore.unitsConfigRows', { n: asNumber(counts['config_keys']) }))
   return parts.join(' · ') || '—'
 }
-function verifyText(row: Record<string, unknown>): string {
-  const status = String(row['status'] ?? (row['ok'] ? 'ok' : 'failed'))
-  const reason = typeof row['reason'] === 'string' && row['reason'] ? `（${row['reason']}）` : ''
-  if (status === 'ok') return t('settings.siteRestore.reportVerifyOk')
-  if (status === 'skipped') return t('settings.siteRestore.reportVerifySkipped') + reason
-  return t('settings.siteRestore.reportVerifyFailed') + reason
+/** 打磨 #8：报告导出（原始 report_json 直出，不裁剪字段）。 */
+function onExportReport(): void {
+  const data = report.value
+  if (!data) return
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `restic-site-restore-report-${data.restore_point_id || data.run_id || 'report'}.json`
+  link.click()
+  URL.revokeObjectURL(url)
+  message.success(t('settings.siteRestore.reportExportOk'))
 }
 
 // ---------------------------------------------------------------- 错误文案（P0-7 两码）
@@ -279,6 +309,7 @@ function stopPoller(): void {
 const stream = useSiteRunStream({
   onProgress: (value, status) => {
     liveProgress.value = value
+    feedLog(value)
     if (status) runStatus.value = status
   },
   onReport: (data) => {
@@ -287,11 +318,15 @@ const stream = useSiteRunStream({
       const value = data['progress']
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         liveProgress.value = value as Record<string, unknown>
+        feedLog(value as Record<string, unknown>)
       }
     }
   },
   onTerminal: (status) => {
-    if (status) runStatus.value = status
+    if (status) {
+      runStatus.value = status
+      pushLog(`${t('settings.siteRestore.logTerminal')}: ${t(`settings.siteRestore.runStatus.${status}`)}`)
+    }
     finishRun(status)
   },
 })
@@ -321,7 +356,10 @@ function startPolling(runId: string): void {
           if (parsed.run_id || parsed.status) {
             report.value = parsed
             const value = parsed.progress
-            if (value && typeof value === 'object' && !Array.isArray(value)) liveProgress.value = value
+            if (value && typeof value === 'object' && !Array.isArray(value)) {
+              liveProgress.value = value as Record<string, unknown>
+              feedLog(value as Record<string, unknown>)
+            }
           }
         } catch { /* 报告尚未落库：保持上一帧 */ }
       }
@@ -343,6 +381,8 @@ async function onApply(): Promise<void> {
   errorText.value = ''
   report.value = null
   liveProgress.value = null
+  logLines.value = []
+  pushLog(t('settings.siteRestore.logStarted'))
   try {
     const ack = await applySiteRestore({
       plan_fingerprint: props.plan.plan_fingerprint,
@@ -410,6 +450,10 @@ onScopeDispose(() => {
         {{ t('settings.siteRestore.planBtn') }}
       </n-button>
     </n-space>
+    <!-- 打磨 #4：预检前只能看到不透明句柄；名称要解包才拿得到 -->
+    <n-text v-if="!plan" depth="3" class="site-restore__hint-text" data-testid="unit-name-hint">
+      {{ t('settings.siteRestore.unitNameHint') }}
+    </n-text>
 
     <template v-if="plan">
       <!-- plan 倒计时（#4）：只按服务端 ttl_seconds 递减；归零即禁用执行 -->
@@ -444,7 +488,7 @@ onScopeDispose(() => {
             </n-tag>
           </span>
           <span data-testid="target-state">{{ targetState(row) }}</span>
-          <span><n-tag :type="tagType(row.state)" size="small">{{ stateLabel(row) }}</n-tag></span>
+          <span><n-tag :type="stateTag(row).type" size="small" :bordered="false" data-testid="state-tag">{{ stateTag(row).label }}</n-tag></span>
         </div>
         <n-text v-if="replaceText(row)" depth="3" class="site-restore__replace" data-testid="replace-detail">
           {{ replaceText(row) }}
@@ -463,11 +507,15 @@ onScopeDispose(() => {
         {{ plan.untouched.map((r: SiteUnitRow) => r.name).join('、') || t('settings.siteRestore.pointStatus.unavailable') }}
       </n-text>
 
-      <!-- ⑤ 阻碍项：非空即禁用「开始恢复」 -->
+      <!-- ⑤ 阻碍项：非空即禁用「开始恢复」；#5 给可执行的去处（有活跃作业 → 任务页） -->
       <template v-if="blockers.length > 0">
         <n-text depth="2" class="site-restore__heading">{{ t('settings.siteRestore.blockersTitle') }}</n-text>
-        <n-alert v-for="(b, i) in blockers" :key="i" type="error" :show-icon="false">
-          {{ b.detail || b.code }}
+        <n-alert v-for="(b, i) in blockers" :key="i" type="error" :show-icon="false" data-testid="blocker-row">
+          <n-text>{{ b.detail || b.code }}</n-text>
+          <n-text v-if="b.action" depth="3" class="site-restore__hint-text">{{ b.action }}</n-text>
+          <n-a v-if="blockerJobsLink(String(b.code))" href="/jobs" data-testid="blocker-go-jobs">
+            {{ t('settings.siteRestore.blockerGoJobs') }}
+          </n-a>
         </n-alert>
       </template>
 
@@ -522,6 +570,17 @@ onScopeDispose(() => {
       <n-text depth="3" class="site-restore__hint-text" data-testid="progress-completed">
         {{ t('settings.siteRestore.progressCompleted') }}: {{ progressCompleted.join(' ✓ · ') }}<template v-if="progressCompleted.length"> ✓</template>
       </n-text>
+      <!-- 打磨 #7：作业在后台跑，离开本页不中断；日志按需展开 -->
+      <n-text depth="3" class="site-restore__hint-text" data-testid="can-leave-hint">
+        {{ t('settings.siteRestore.progressCanLeave') }}
+      </n-text>
+      <n-collapse v-if="logLines.length" class="site-restore__log" data-testid="progress-log">
+        <n-collapse-item :title="t('settings.siteRestore.progressLogTitle', { n: logLines.length })" name="log">
+          <div class="site-restore__log-body">
+            <div v-for="(line, i) in logLines" :key="i" class="site-restore__log-line">{{ line }}</div>
+          </div>
+        </n-collapse-item>
+      </n-collapse>
     </template>
 
     <!-- 结果报告：失败时同样展示；会话失效不清空，等用户点前往登录 -->
@@ -553,7 +612,11 @@ onScopeDispose(() => {
             <tr v-for="(row, i) in reportRows" :key="i" data-testid="report-row">
               <td>{{ String(row['name'] ?? '—') }}</td>
               <td>{{ writeText(row) }}</td>
-              <td>{{ verifyText(row) }}</td>
+              <td>
+                <n-tag :type="verifyTag(row).type" size="small" :bordered="false" data-testid="verify-tag">
+                  {{ verifyTag(row).label }}
+                </n-tag>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -582,6 +645,10 @@ onScopeDispose(() => {
             @click="onRollback"
           >
             {{ t('settings.siteRestore.rollbackBtn') }}
+          </n-button>
+          <!-- 打磨 #8：报告原始 JSON 可导出留档 -->
+          <n-button size="small" tertiary data-testid="report-export" @click="onExportReport">
+            {{ t('settings.siteRestore.reportExportBtn') }}
           </n-button>
           <n-a v-if="loggedOut" href="/login" data-testid="go-login" @click="onGoLogin">
             {{ t('settings.siteRestore.reportGoLogin') }}
@@ -693,6 +760,23 @@ onScopeDispose(() => {
   gap: 16px;
   flex-wrap: wrap;
   margin: 12px 0 4px;
+}
+/* 打磨 #7：日志折叠块（等宽、限高内滚，不把报告挤下去） */
+.site-restore__log {
+  margin-top: 8px;
+}
+.site-restore__log-body {
+  max-height: 180px;
+  overflow-y: auto;
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  scrollbar-gutter: stable;
+}
+.site-restore__log-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  opacity: 0.85;
 }
 @media (max-width: 640px) {
   .site-restore__impact-row {
