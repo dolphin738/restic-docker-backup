@@ -13,7 +13,9 @@ W11 删旧面时本模块独立存活。
   外层五键 + manifest_sha256 短码（R-028-01 导出成功页与审计同一短码）。
 - export_site_pack(app, password, units=None)：导出总入口，含**四条 fail-closed**
   （R-028-03）：空选择拒绝、在用仓库缺口令文件拒绝并指名、conf 加密态下口令不可读拒绝、
-  口令长度校验。
+  口令长度校验；单元级选择**先做依赖闭包再封包**（R-028-02/14：必需依赖自动加入并在
+  单元 meta 块明示 ``auto_included`` + 「为什么加入」，不做静默包含、也不把「用户没勾
+  依赖」当错误）。
 - stage_upload(settings, pack)：上传暂存（系统临时目录、不落 /data），返回
   expires_at / ttl_seconds（R-028-04），并顺带清过期项。
 
@@ -54,15 +56,28 @@ from app.services.pack_v3 import (
     KDF_ALGO,
     canonical_json,
     manifest_sha256,
+    owner_fingerprint,
     seal_pack,
     unit_id_for,
 )
 from app.services.rclone import conf_encrypted, resolve_conf_path
 from app.services.rclone_crypto import resolve_pass_path
 from app.utils.restore_units import (
+    ADMIN_OWNER_ID,
+    G4_REASON,
+    GAP_MIRROR_REPO_MISSING,
+    GLOBAL_OWNER_ID,
+    KIND_ADMIN,
     KIND_GLOBAL,
     KIND_REPO,
+    REQ_G3,
+    REQ_G5,
+    ClosureGap,
+    Unit,
+    UnitSet,
     build_units,
+    mirror_repo_ids,
+    resolve_units,
 )
 from app.utils.time import utc_iso
 
@@ -84,10 +99,13 @@ _SHORT_LEN = 12
 
 # fail-closed 文案（R-028-03 验收：四种拒绝各有一致文案与下一步动作）
 _EMPTY_SELECTION_MSG = "没有勾选任何恢复单元，请至少勾选一个单元或使用「全选所有单元」预设"
+_UNKNOWN_UNIT_MSG = "所选恢复单元在源机现状中不存在，请刷新单元列表后重新勾选"
 _PASSFILE_MISSING_HINT = "请在该仓库补齐密码文件后重新导出（缺口令文件的仓库导入后不可读）"
 _CONF_PASS_UNREADABLE = "源机 rclone.conf 已加密但配置口令不可读，导出的包在新机不可用；请先恢复 rclone.pass"
 _CONF_UNREADABLE = "rclone.conf 不可读，请检查挂载与权限"
 _PACK_TOO_LARGE = "备份包超过单包上限（{limit} 字节），请减少单元后重新导出"
+# 固定单元的归属标识（repo / global / admin 三选一；owner 口径见 _selection_owners）
+_FIXED_OWNER_IDS = frozenset({GLOBAL_OWNER_ID, ADMIN_OWNER_ID})
 
 # 导出侧剔除的运行期列（v2 仍保留 id/tag/repo_id）
 _TASK_DROP = frozenset({"last_run_at", "dry_run_pending"})
@@ -175,24 +193,14 @@ async def _collect_rclone_files(settings: Any, *, include: bool) -> tuple[bytes 
 # ---------------------------------------------------------------- 采集
 
 
-async def collect_v3_state(app: Any, *, include_rclone: bool = True) -> dict[str, Any]:
-    """导出用状态（DB 一致快照 + 文件面），按单元分桶前的原始载荷（纯内存）。
+async def _load_db_state(app: Any) -> dict[str, Any]:
+    """DB 一致快照 + config 明文（**零文件 IO**），文件面由下面两个 attach 补。
 
-    Args:
-        app: FastAPI 实例（app.state.settings / db / config_repo）。
-        include_rclone: 是否把 rclone.conf 与凭据表单打进包。
-
-    Returns:
-        含 repos / tasks / config / passfiles_evidence / admin / forms / rclone 字节 /
-        conf_encrypted / schema_version / app_version / created_at / warnings 的字典。
-        **仓库口令原始字节不在返回字典里**（单独由 export_site_pack 传给信封）。
-
-    Raises:
-        SitePassfileIncompleteError: 在用仓库缺口令文件，或 conf 加密但口令不可读。
-        ValidationError: conf 存在但不可读。
+    与 ``collect_v3_state`` 拆开的唯一理由是导出侧要「先算依赖闭包、再决定读哪些
+    文件」：闭包边（G3/G5）只看 repos / tasks / config，若先读文件再算闭包，就会
+    对一个**本来不带 global** 的导出去读 conf（fail-closed 用错对象），或漏读被自动
+    加入仓库的口令文件。
     """
-    settings = app.state.settings
-    # 1) DB 一致快照（事务内；config 值须经 ConfigRepo 解密成明文再跨机搬运）
     dump = await RestoreRepo(app.state.db).dump_state()
     rows = await app.state.config_repo.list_all()
     config = [
@@ -204,26 +212,10 @@ async def collect_v3_state(app: Any, *, include_rclone: bool = True) -> dict[str
         for row in rows
         if row.degraded
     ]
-
-    # 2) 在用仓库口令文件 fail-closed（缺一个就拒绝，指名仓库）
-    repo_ids = tuple(str(row["id"]) for row in dump["repos"])
-    missing = await asyncio.to_thread(_missing_passfiles, settings, repo_ids)
-    if missing:
-        raise SitePassfileIncompleteError(repo_ids=tuple(missing))
-    passphrases, evidence = await asyncio.to_thread(_read_passfiles, settings, repo_ids)
-
-    # 3) 任务剔除运行期列（id / tag / repo_id / created_at 保留）
     tasks = [
         {key: value for key, value in row.items() if key not in _TASK_DROP}
         for row in dump["tasks"]
     ]
-
-    # 4) rclone 文件面（口令字节只在信封）
-    conf_bytes, rclone_pass, encrypted, rclone_warnings = await _collect_rclone_files(
-        settings, include=include_rclone
-    )
-    warnings.extend(rclone_warnings)
-
     return {
         "schema_version": int(dump["schema_version"]),
         "app_version": await asyncio.to_thread(_app_version),
@@ -231,30 +223,117 @@ async def collect_v3_state(app: Any, *, include_rclone: bool = True) -> dict[str
         "repos": [dict(row) for row in dump["repos"]],
         "tasks": tasks,
         "config": config,
-        "passfiles": evidence,
+        "passfiles": [],
         "admin": dict(dump["admin"]) if dump["admin"] is not None else None,
         "forms": [dict(row) for row in dump["forms"]],
-        "rclone_conf": conf_bytes,
-        "rclone_pass": rclone_pass,
-        "conf_encrypted": encrypted,
+        "rclone_conf": None,
+        "rclone_pass": None,
+        "conf_encrypted": False,
         "warnings": warnings,
-        "_passphrases": passphrases,  # 内部通道：只进 envelope，绝不写进任何块
+        "_passphrases": {},  # 内部通道：只进 envelope，绝不写进任何块
     }
+
+
+async def _attach_passfiles(
+    state: dict[str, Any], settings: Any, repo_ids: Iterable[str]
+) -> None:
+    """口令文件 fail-closed + 读取（只针对给定仓库；缺一个就拒绝并指名）。"""
+    checked = tuple(str(repo_id) for repo_id in repo_ids)
+    missing = await asyncio.to_thread(_missing_passfiles, settings, checked)
+    if missing:
+        raise SitePassfileIncompleteError(repo_ids=tuple(missing))
+    passphrases, evidence = await asyncio.to_thread(_read_passfiles, settings, checked)
+    state["_passphrases"] = passphrases
+    state["passfiles"] = evidence
+
+
+async def _attach_rclone(state: dict[str, Any], settings: Any, *, include: bool) -> None:
+    """rclone 文件面（conf / pass 原始字节；口令字节随后只进信封）。"""
+    conf_bytes, rclone_pass, encrypted, warnings = await _collect_rclone_files(
+        settings, include=include
+    )
+    state["rclone_conf"] = conf_bytes
+    state["rclone_pass"] = rclone_pass
+    state["conf_encrypted"] = encrypted
+    state["warnings"].extend(warnings)
+
+
+async def collect_v3_state(
+    app: Any,
+    *,
+    include_rclone: bool = True,
+    passfile_repo_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """导出用状态（DB 一致快照 + 文件面），按单元分桶前的原始载荷（纯内存）。
+
+    Args:
+        app: FastAPI 实例（app.state.settings / db / config_repo）。
+        include_rclone: 是否把 rclone.conf 与凭据表单打进包。
+        passfile_repo_ids: 只对这些仓库做口令文件 fail-closed 与读取（R-028-03：
+            「只对**选中**仓库 fail-closed」——未勾选的仓库缺口令文件不该拦住导出）。
+            None = 全部在用仓库（旧口径，等价于整站接管预设）。
+
+    Returns:
+        含 repos / tasks / config / passfiles_evidence / admin / forms / rclone 字节 /
+        conf_encrypted / schema_version / app_version / created_at / warnings 的字典。
+        **仓库口令原始字节不在返回字典里**（单独由 export_site_pack 传给信封）。
+
+    Raises:
+        SitePassfileIncompleteError: 在用的选中仓库缺口令文件，或 conf 加密但口令不可读。
+        ValidationError: conf 存在但不可读。
+    """
+    state = await _load_db_state(app)
+    all_repo_ids = tuple(str(row["id"]) for row in state["repos"])
+    checked = all_repo_ids if passfile_repo_ids is None else tuple(
+        str(repo_id) for repo_id in passfile_repo_ids
+    )
+    await _attach_passfiles(state, app.state.settings, checked)
+    await _attach_rclone(state, app.state.settings, include=include_rclone)
+    return state
 
 
 # ---------------------------------------------------------------- 分桶 / 封包
 
 
-def _split_units(state: Mapping[str, Any], pack_salt: bytes) -> tuple[dict[str, dict[str, bytes]], dict[str, bytes]]:
+def _inclusion_fields(unit_id: str, reasons: Mapping[str, str]) -> dict[str, Any]:
+    """单元 meta 块的「因依赖自动加入」标记（R-028-02/14）。
+
+    只有自动加入的单元带 ``auto_included: true`` + 一句可展示的理由；用户显式勾选的
+    单元写显式 ``false``（**不再恒 False**：plan 侧据此渲染「因依赖自动加入」标记）。
+    理由里**只有显示名**，不含 unit_id / repo_id 等句柄（R-028-02 标识不可见）。
+    """
+    reason = reasons.get(unit_id)
+    if reason:
+        return {"auto_included": True, "inclusion_reason": reason}
+    return {"auto_included": False}
+
+
+def _split_units(
+    state: Mapping[str, Any],
+    pack_salt: bytes,
+    keep_unit_ids: frozenset[str] | None = None,
+    inclusion_reasons: Mapping[str, str] | None = None,
+) -> tuple[dict[str, dict[str, bytes]], dict[str, bytes]]:
     """按恢复单元把载荷切成 meta / data 两块明文（硬约束 1 的落点）。
 
-    meta 块：显示名、任务名清单、凭据组名、依赖边、计数（**不含 url 全量、不含任何值**）。
+    meta 块：显示名、任务名清单、凭据组名、依赖边、计数、**加盐 owner 指纹**
+    （P0-3：plan 靠它在不解 data 块的前提下判定「目标机是否已有该单元」；指纹只进
+    加密块，不进明文 manifest）、**auto_included / inclusion_reason**（R-028-02/14：
+    因依赖自动加入的单元必须明示，不做静默包含）。
     data 块：repos 行（含 url 全量）、backup_tasks、config 键值、admin、forms、口令文件
     证据、rclone.conf 字节（base64）——仓库口令原始字节不在这里。
+
+    Args:
+        state: collect_v3_state 的（可能已按选择过滤的）载荷。
+        pack_salt: manifest.salt（unit_id 与 owner 指纹的派生源）。
+        keep_unit_ids: 只封这些单元（None = 全部）。未列出的单元既不出 meta 块也不出
+            data 块——「勾了什么 = 包里有什么」（R-028-03）。
+        inclusion_reasons: unit_id → 可展示的自动加入理由（闭包补入的单元）。
 
     Returns:
         (unit_blocks, repo_passphrases_by_unit_id)。
     """
+    reasons = dict(inclusion_reasons or {})
     # 构造 W2 build_units 期望的 state 形状（repos / tasks / config / passfiles）
     unit_state = {
         "repos": state["repos"],
@@ -288,12 +367,25 @@ def _split_units(state: Mapping[str, Any], pack_salt: bytes) -> tuple[dict[str, 
     repo_passphrases: dict[str, bytes] = {}
     passphrases = state["_passphrases"]
     for unit in unit_set.units:
+        if keep_unit_ids is not None and unit.unit_id not in keep_unit_ids:
+            continue
+        fingerprint = owner_fingerprint(pack_salt, unit.owner_id)
         if unit.kind == KIND_REPO:
             repo_id = unit.owner_id
             repo = repos_by_id.get(repo_id, {})
-            repo_passphrases[unit.unit_id] = passphrases[repo_id]
+            secret = passphrases.get(repo_id)
+            if secret is None:
+                # 只有「口令文件没被读进载荷」才可能走到这里（fail-closed 已在采集期
+                # 拦过一次）。宁可 422 也不让 KeyError 变成 500，更不容忍「有仓库无口令」。
+                raise SitePackInvalidError(
+                    "导出载荷缺少该仓库的口令文件，导出已中止",
+                    data={"reason": "passphrase_missing"},
+                )
+            repo_passphrases[unit.unit_id] = secret
             meta = {
                 "display_name": unit.display_name,
+                "owner_fingerprint": fingerprint,
+                **_inclusion_fields(unit.unit_id, reasons),
                 "task_names": [str(task.get("name") or "") for task in tasks_by_repo.get(repo_id, [])],
                 "cred_groups": [repo_id] if config_by_repo.get(repo_id) else [],
                 "remote": unit.remote,  # 只留远端名，不含 bucket / endpoint
@@ -309,6 +401,8 @@ def _split_units(state: Mapping[str, Any], pack_salt: bytes) -> tuple[dict[str, 
         elif unit.kind == KIND_GLOBAL:
             meta = {
                 "display_name": unit.display_name,
+                "owner_fingerprint": fingerprint,
+                **_inclusion_fields(unit.unit_id, reasons),
                 "task_names": [],
                 "cred_groups": [],
                 "requires": [],
@@ -326,6 +420,8 @@ def _split_units(state: Mapping[str, Any], pack_salt: bytes) -> tuple[dict[str, 
         else:  # admin
             meta = {
                 "display_name": unit.display_name,
+                "owner_fingerprint": fingerprint,
+                **_inclusion_fields(unit.unit_id, reasons),
                 "task_names": [],
                 "cred_groups": [],
                 "requires": [],
@@ -339,25 +435,42 @@ def _split_units(state: Mapping[str, Any], pack_salt: bytes) -> tuple[dict[str, 
     return unit_blocks, repo_passphrases
 
 
-def build_v3_pack(state: Mapping[str, Any], password: str, *, pack_salt: bytes | None = None) -> dict[str, Any]:
+def build_v3_pack(
+    state: Mapping[str, Any],
+    password: str,
+    *,
+    pack_salt: bytes | None = None,
+    keep_unit_ids: frozenset[str] | None = None,
+    inclusion_reasons: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """用 W2 单元模型 + W1 pack_v3 原语封出 v3 包（纯内存，零 IO）。
 
     Args:
         state: collect_v3_state 的返回值（含 _passphrases 内部通道）。
         password: 包口令明文（只在 seal_pack 内存中出现）。
-        pack_salt: 覆盖 manifest.salt（测试注入；生产随机 16B）。
+        pack_salt: 覆盖 manifest.salt（导出侧先派生单元标识再封包；测试注入）。
+        keep_unit_ids: 只封这些单元（None = 全部）；manifest.units 与块严格同集
+            （seal_pack 会反向校验「块明文与 manifest 单元清单一致」）。
+        inclusion_reasons: unit_id → 「为什么自动加入」的可展示理由（决定 meta 块的
+            ``auto_included`` / ``inclusion_reason``）。
 
     Returns:
         外层五键；manifest.salt / kdf.salt 已就位。
     """
     salt = pack_salt or os.urandom(_SALT_BYTES)
     kdf_salt = os.urandom(_SALT_BYTES)  # 与 manifest.salt 分离：前者 KDF 用，后者 unit_id 派生用
-    unit_blocks, repo_passphrases = _split_units(state, salt)
+    unit_blocks, repo_passphrases = _split_units(
+        state, salt, keep_unit_ids, inclusion_reasons
+    )
     unit_state = {
         "repos": state["repos"], "tasks": state["tasks"],
         "config": state["config"], "passfiles": state["passfiles"],
     }
     unit_set = build_units(unit_state, salt)
+    kept_units = [
+        unit for unit in unit_set.units
+        if keep_unit_ids is None or unit.unit_id in keep_unit_ids
+    ]
 
     manifest: dict[str, Any] = {
         "pack_id": unit_id_for(salt, "pack", state["created_at"]),
@@ -376,7 +489,7 @@ def build_v3_pack(state: Mapping[str, Any], password: str, *, pack_salt: bytes |
             "forms": len(state["forms"]),
         },
         "totals": {
-            "units": len(unit_set.units),
+            "units": len(kept_units),
             "repos": len(state["repos"]),
             "tasks": len(state["tasks"]),
             "creds": sum(
@@ -394,7 +507,7 @@ def build_v3_pack(state: Mapping[str, Any], password: str, *, pack_salt: bytes |
                 "requires": list(unit.require_ids()),
                 "blocks": [],  # 由 seal_pack 回填索引
             }
-            for unit in unit_set.units
+            for unit in kept_units
         ],
         "warnings": list(state["warnings"]),
     }
@@ -407,6 +520,219 @@ def build_v3_pack(state: Mapping[str, Any], password: str, *, pack_salt: bytes |
     )
 
 
+# ---------------------------------------------------------------- 单元选择（R-028-03）
+
+
+def _selection_owners(units: Iterable[str] | None) -> tuple[str, ...] | None:
+    """勾选集合的 **owner 口径**（repo_id / ``global`` / ``admin``）；None = 全选。
+
+    为什么不是 unit_id：unit_id 由 manifest.salt 派生，而 salt 是**导出时**才随机的
+    （包还不存在，前端不可能事先知道 unit_id）。导出侧的单元列表来自仓库列表，
+    天然以 owner 标识勾选；unit_id 的不可见性约束作用在包 / plan / 报告 / 审计面
+    （R-028-02），不作用于「客户端告诉我它要哪些单元」这一步。
+    """
+    if units is None:
+        return None
+    return tuple(dict.fromkeys(str(item) for item in units))
+
+
+def _with_rclone(include_rclone: bool, owners: tuple[str, ...] | None) -> bool:
+    """是否真的去采集 rclone 文件面：勾选里没有 global 就没有任何单元能携带 conf。
+
+    不采集的好处：源机 conf 加密而口令不可读时，不该拦住一个**根本不带 conf** 的
+    导出（那会把 fail-closed 用在错误的对象上）。
+    """
+    if not include_rclone:
+        return False
+    return owners is None or GLOBAL_OWNER_ID in owners
+
+
+def _selected_unit_ids(unit_set: UnitSet, owners: tuple[str, ...] | None) -> frozenset[str]:
+    """owner 口径 → 包内单元标识集合（未知 / 同名歧义一律 422，不静默忽略）。"""
+    if owners is None:
+        return frozenset(unit_set.unit_ids)
+    by_owner: dict[str, list[str]] = {}
+    for unit in unit_set.units:
+        by_owner.setdefault(unit.owner_id, []).append(unit.unit_id)
+    unknown: list[str] = []
+    ambiguous: list[str] = []
+    chosen: list[str] = []
+    for owner in owners:
+        matched = by_owner.get(owner) or []
+        if not matched:
+            unknown.append(owner)
+        elif len(matched) > 1:
+            ambiguous.append(owner)
+        else:
+            chosen.append(matched[0])
+    if unknown:
+        raise ValidationError(
+            _UNKNOWN_UNIT_MSG, data={"reason": "unit_not_found", "missing": unknown}
+        )
+    if ambiguous:
+        raise ValidationError(
+            "所选单元标识在源机不唯一（存在与固定单元同名的仓库），请改用其他仓库名后重试",
+            data={"reason": "unit_ambiguous", "missing": ambiguous},
+        )
+    return frozenset(chosen)
+
+
+def _unit_state(state: Mapping[str, Any]) -> dict[str, Any]:
+    """W2 ``build_units`` / ``resolve_units`` 期望的载荷形状（四个键，其余忽略）。"""
+    return {
+        "repos": state["repos"],
+        "tasks": state["tasks"],
+        "config": state["config"],
+        "passfiles": state["passfiles"],
+    }
+
+
+def _unit_display(unit: Unit) -> str:
+    """依赖理由里可写的显示名。
+
+    ``build_units`` 在没有 repos.name 时会回退成 repo_id，那是**句柄**，不能进
+    「为什么加入」的文案（R-028-02 标识不可见），故此处再兜一层。
+    """
+    name = str(unit.display_name or "").strip()
+    if name and name != unit.owner_id:
+        return name
+    return "另一个仓库" if unit.kind == KIND_REPO else "该单元"
+
+
+def _inclusion_reason(reason: str, requirer: Unit) -> str:
+    """「为什么自动加入」一句话（只含显示名，不含 unit_id / repo_id / 凭据）。"""
+    name = _unit_display(requirer)
+    if reason == REQ_G5:
+        return f"「{name}」恢复时会覆写本机默认仓库的口令文件，必须连带全局配置，否则包外敏感项解不开"
+    if reason == REQ_G3:
+        return f"「{name}」的备份任务带镜像目的地，镜像仓库必须一并恢复"
+    return f"「{name}」的仓库在 rclone 远端正，需要随包携带全局配置"
+
+
+def _close_selection(
+    unit_set: UnitSet,
+    selected: frozenset[str],
+    *,
+    include_rclone: bool,
+) -> tuple[frozenset[str], dict[str, str]]:
+    """对选中集合做**依赖闭包**（R-028-02 / R-028-14）：必需依赖自动加入并记理由。
+
+    判据与 W2 ``resolve_units`` 完全一致（G3 镜像仓 → 镜像单元、G5 ``repo:default``
+    → global、G4 rclone 远端 → 需要 conf 随包即 global），区别只在「缺依赖」的处理：
+    导出侧**自动加入并明示**，不把「用户没勾依赖」当错误（那会让「搬 default 一个
+    仓库」这种常规操作无法导出）。
+
+    Args:
+        unit_set: 源机完整单元目录（``build_units`` 结果，含 G3/G5 静态 requires 边）。
+        selected: 用户显式勾选的 unit_id 集合。
+        include_rclone: 是否随包携带 rclone 文件面（False 时不判 G4：用户已显式声明
+            不带 conf，此时缺 global 不构成依赖缺口）。
+
+    Returns:
+        (闭包后的 unit_id 集合, {自动加入的 unit_id: 可展示理由})。
+        显式勾选的单元不出现在理由表里（它们不是「自动加入」）。
+    """
+    by_id = unit_set.by_id
+    closed: set[str] = set(selected)
+    reasons: dict[str, str] = {}
+    frontier: list[str] = list(selected)
+    while frontier:
+        unit = by_id[frontier.pop()]
+        for req in unit.requires:
+            if req.unit_id in closed or req.unit_id not in by_id:
+                # 依赖目标不在包内属结构性断链，由 _mirror_target_gaps 判 422
+                continue
+            reasons[req.unit_id] = _inclusion_reason(req.reason, unit)
+            closed.add(req.unit_id)
+            frontier.append(req.unit_id)
+
+    if include_rclone:
+        global_unit = next((unit for unit in unit_set.units if unit.kind == KIND_GLOBAL), None)
+        if global_unit is not None and global_unit.unit_id not in closed:
+            requiring = [by_id[uid] for uid in sorted(closed) if by_id[uid].remote]
+            if requiring:
+                reasons[global_unit.unit_id] = _inclusion_reason(G4_REASON, requiring[0])
+                closed.add(global_unit.unit_id)
+    return frozenset(closed), reasons
+
+
+def _mirror_target_gaps(
+    state: Mapping[str, Any], repo_owner_ids: frozenset[str]
+) -> tuple[ClosureGap, ...]:
+    """真结构性断链：所选仓库的任务引用**源机上不存在**的镜像仓（G3 无外键）。
+
+    这是唯一「自动闭包也补不上」的 G3 形态：依赖目标不在源机 → 既不能随包带走，
+    也不能凭空造出来。``backup_tasks.mirror_repo_ids`` 没有外键（运行期静默失效），
+    故必须在导出侧 fail-closed；只查闭包内的仓库（未勾选的仓库不拦导出）。
+    """
+    known = {str(row.get("id") or "") for row in state["repos"]}
+    details: list[str] = []
+    detail = "所选仓库里有备份任务引用了源机上不存在的镜像仓库，该依赖无法随包带走"
+    for task in state["tasks"]:
+        owner = str(task.get("repo_id") or "")
+        if owner not in repo_owner_ids:
+            continue
+        for target in mirror_repo_ids(task):
+            if target in known or target == owner:
+                continue
+            if detail not in details:
+                details.append(detail)
+    return tuple(
+        ClosureGap(
+            code=GAP_MIRROR_REPO_MISSING,
+            entry="selection",
+            detail=item,
+            hint="请先在源机解除该镜像关系（或重建被引用的仓库），再用完整包重新导出",
+        )
+        for item in details
+    )
+
+
+def _filter_state_to_selection(
+    state: Mapping[str, Any], unit_set: UnitSet, keep_unit_ids: frozenset[str]
+) -> dict[str, Any]:
+    """把载荷裁到选中单元（未选单元的数据连内存副本都不留，硬约束 3 的延伸）。
+
+    只保留：选中仓库的 repos / 任务 / 口令证据 / 凭据键；global 被选中时保留非凭据
+    配置键 + 表单 + conf(+pass)；admin 被选中时保留管理员行。
+    """
+    kinds = {unit.unit_id: unit.kind for unit in unit_set.units}
+    owners = {unit.unit_id: unit.owner_id for unit in unit_set.units}
+    repo_ids = {owners[uid] for uid in keep_unit_ids if kinds[uid] == KIND_REPO}
+    keep_global = any(kinds.get(uid) == KIND_GLOBAL for uid in keep_unit_ids)
+    keep_admin = any(kinds.get(uid) == KIND_ADMIN for uid in keep_unit_ids)
+    config: list[dict[str, Any]] = []
+    for row in state["config"]:
+        key = str(row.get("key") or "")
+        if key.startswith(SENSITIVE_PREFIXES):
+            if owner_of(key) in repo_ids:
+                config.append(dict(row))
+        elif keep_global:
+            config.append(dict(row))
+    filtered = dict(state)
+    filtered.update(
+        {
+            "repos": [dict(row) for row in state["repos"] if str(row["id"]) in repo_ids],
+            "tasks": [dict(row) for row in state["tasks"] if str(row.get("repo_id") or "") in repo_ids],
+            "passfiles": [
+                dict(row) for row in state["passfiles"] if str(row.get("repo_id") or "") in repo_ids
+            ],
+            "config": config,
+            "admin": dict(state["admin"]) if (keep_admin and state["admin"]) else None,
+            "forms": [dict(row) for row in state["forms"]] if keep_global else [],
+            "rclone_conf": state["rclone_conf"] if keep_global else None,
+            "rclone_pass": state["rclone_pass"] if keep_global else None,
+            "conf_encrypted": bool(state["conf_encrypted"]) if keep_global else False,
+            "_passphrases": {
+                repo_id: secret
+                for repo_id, secret in state["_passphrases"].items()
+                if repo_id in repo_ids
+            },
+        }
+    )
+    return filtered
+
+
 # ---------------------------------------------------------------- 导出总入口
 
 
@@ -417,21 +743,38 @@ async def export_site_pack(
     units: Iterable[str] | None = None,
     include_rclone: bool = True,
 ) -> ExportReport:
-    """导出 v3 全站包（R-028-01/03），含四条 fail-closed。
+    """导出 v3 全站包（R-028-01/03），含四条 fail-closed + 单元级选择 + 依赖自动闭包。
+
+    单元级选择的落地口径（P0-4 + R-028-02/14）：
+
+    1. 勾选按 **owner 口径**传入（repo_id / "global" / "admin"），None = 全选
+       （整站接管预设走同一条代码路径）；
+    2. 选中集合先做**依赖闭包**（复用 W2 的 require 边：G3 镜像仓 / G5
+       ``repo:default`` → global / G4 rclone 远端需要 conf 随包），必需依赖
+       **自动加入**导出集合，被加入的单元在 meta 块带 ``auto_included: true`` 与一句
+       可展示的加入理由（只含显示名，不含 unit_id / repo_id 句柄）；
+    3. 只有三类 422：未知 / 歧义的选择标识、真正取不到数据的结构性断链（所选仓库的
+       任务引用源机上不存在的镜像仓）、显式空集合。**「用户没勾依赖」不是 422。**
+
+    fail-closed 只查**闭包内**仓库的口令文件（未勾选的仓库缺文件不该拦住导出）；
+    只有闭包含 global 时才去采 rclone 文件面（否则 conf 口令不可读会拦住一个本来
+    不带 conf 的导出）。
 
     Args:
         app: FastAPI 实例。
         password: 包口令（>=10 位）。
-        units: 选中单元标识；None = 默认全选（整站接管预设走同一条路径）。
+        units: 勾选单元的 owner 标识（repo_id / "global" / "admin"）；None = 全选。
+            显式空列表 422。
         include_rclone: 是否随包携带 rclone.conf / 凭据表单。
 
     Returns:
         ExportReport（含短码；审计复用同一短码）。
 
     Raises:
-        ValidationError: 口令过短 / 空选择 / 包超限。
-        SitePassfileIncompleteError: 在用仓库缺口令文件或 conf 加密口令不可读。
-        SitePackInvalidError: 载荷结构性断链。
+        ValidationError: 口令过短 / 空选择 / 未知或歧义单元 / 包超限。
+        SitePassfileIncompleteError: 闭包内的在用仓库缺口令文件，或闭包含 global 且
+            conf 加密态下口令不可读。
+        SitePackInvalidError: 结构性断链（G1 任务属未知仓库 / G3 镜像仓在源机不存在）。
     """
     # fail-closed ① 口令长度
     if len(password) < _PASSWORD_MIN_LENGTH:
@@ -440,13 +783,81 @@ async def export_site_pack(
             data={"field": "password"},
         )
     # fail-closed ② 空选择（None = 全选；显式空集合才拒绝）
-    if units is not None and not list(units):
+    owners = _selection_owners(units)
+    if owners is not None and not owners:
         raise ValidationError(_EMPTY_SELECTION_MSG, data={"reason": "empty_selection"})
 
-    state = await collect_v3_state(app, include_rclone=include_rclone)
+    # 未知标识先判掉：否则会走到口令文件 fail-closed 里，被误报成「缺口令文件」
+    if owners is not None:
+        known_repos = set(await RestoreRepo(app.state.db).repo_ids())
+        unknown = [
+            owner
+            for owner in owners
+            if owner not in _FIXED_OWNER_IDS and owner not in known_repos
+        ]
+        if unknown:
+            raise ValidationError(
+                _UNKNOWN_UNIT_MSG, data={"reason": "unit_not_found", "missing": unknown}
+            )
+
+    # ① 一份 DB 一致快照（文件面要等闭包结果出来才读）
+    state = await _load_db_state(app)
+    salt = os.urandom(_SALT_BYTES)
+    unit_set = build_units(_unit_state(state), salt)
+    if unit_set.gaps:
+        raise SitePackInvalidError(
+            "导出载荷存在结构性断链（任务引用了包内不存在的仓库）",
+            data={"reason": "structural_gap", "missing": [gap.as_dict() for gap in unit_set.gaps]},
+        )
+    # ② owner 口径 → 包内 unit_id（未知 / 同名歧义 422）
+    selected = _selected_unit_ids(unit_set, owners)
+    # ③ 依赖闭包：必需依赖自动加入并记「为什么加入」（不静默）
+    closed, reasons = _close_selection(unit_set, selected, include_rclone=include_rclone)
+    closed_owners = tuple(sorted(unit_set.by_id[uid].owner_id for uid in closed))
+    repo_owners = frozenset(
+        unit_set.by_id[uid].owner_id
+        for uid in closed
+        if unit_set.by_id[uid].kind == KIND_REPO
+    )
+    gaps = _mirror_target_gaps(state, repo_owners)
+    if gaps:
+        raise SitePackInvalidError(
+            "所选单元存在结构性断链（引用的镜像仓库在源机不存在），导出已中止",
+            data={"reason": "structural_gap", "missing": [gap.as_dict() for gap in gaps]},
+        )
+
+    # ④ 文件面：只读闭包内仓库的口令文件；闭包含 global 才采 conf
+    await _attach_passfiles(state, app.state.settings, tuple(sorted(repo_owners)))
+    await _attach_rclone(
+        state,
+        app.state.settings,
+        include=_with_rclone(include_rclone, closed_owners),
+    )
+
+    # ⑤ 防御性复核：闭包之后仍有缺口，只可能是上面的结构性断链（绝不静默放行）
+    closure = resolve_units(
+        _unit_state(state),
+        sorted(closed),
+        pack_salt=salt,
+        remote_reachable=(lambda _remote: False) if include_rclone else None,
+    )
+    if not closure.ok:
+        raise SitePackInvalidError(
+            "所选单元存在结构性断链，导出已中止（未生成任何包）",
+            data=closure.missing_payload(),
+        )
+
+    filtered = _filter_state_to_selection(state, unit_set, closed)
     # C4：Argon2id + AES-GCM 封包是 CPU 密集，W8 接线后由路由直接 await 本函数，
     # 故在这里 offload（不在事件循环线程里跑 KDF）。
-    pack = await asyncio.to_thread(build_v3_pack, state, password)
+    pack = await asyncio.to_thread(
+        build_v3_pack,
+        filtered,
+        password,
+        pack_salt=salt,
+        keep_unit_ids=closed,
+        inclusion_reasons=reasons,
+    )
     raw = canonical_json(pack)
     # fail-closed ④ 单包上限（常量默认值，不裸写在业务逻辑里）
     limit = int(SITE_PACK_MAX_BYTES)
@@ -477,14 +888,24 @@ def stage_upload(settings: Any, pack: Mapping[str, Any]) -> restore_fs.StageInfo
     """上传暂存（R-028-04）：写系统临时目录、不进 /data、顺带清过期项。
 
     调用方把 canonical_json(pack) 的字节交给本函数，使 sha256(暂存文件字节) ==
-    pack_sha256(pack)，apply 第①道复核才能对齐。返回 expires_at + ttl_seconds。
+    pack_sha256(pack)，apply 第①道复核才能对齐。
+
+    单包上限在**上传侧**也校验一次（P1-7）：只在导出侧拦会把「别人给的超大包」
+    直接写进系统临时目录——`site_pack_max_bytes` 曾是零引用的死字段。
     """
+    raw = canonical_json(pack)
+    limit = int(settings.site_pack_max_bytes or SITE_PACK_MAX_BYTES)
+    if len(raw) > limit:
+        raise ValidationError(
+            _PACK_TOO_LARGE.format(limit=limit),
+            data={"reason": "pack_too_large", "limit_bytes": limit},
+        )
     removed = restore_fs.purge_expired_staged(settings)
     if removed:
         # 只记数量，不记任何路径 / 口令 / 包原文（S3）
         pass
     return restore_fs.stage_pack(
         settings,
-        canonical_json(pack),
+        raw,
         ttl_seconds=int(settings.site_pack_stage_ttl_seconds or SITE_PACK_STAGE_TTL_SECONDS),
     )

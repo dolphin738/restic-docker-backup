@@ -7,8 +7,9 @@
 3. **test_apply_reads_only_selected_blocks**：只解选中单元的 data 块，未选单元
    一个 data 块都不读（按需解密验收）；
 4. **test_untouched_units_sha256_unchanged**：未触碰面 sha256 前后全等；
-5. **test_failed_unit_rolls_back_alone_and_leaves_no_half_state**：写集越界事务
-   整体回滚、无半状态；admin 单元触碰才清会话；
+5. **test_apply_with_failed_verify_unit_marks_run_failed_but_keeps_rollback**：写集越界
+   事务整体回滚、无半状态；任一单元自检失败 → run 记 failed 但恢复点仍可回滚；admin
+   单元触碰才清会话；
 6. 崩溃收敛三情形（committed 纯标记修复 / 自动还原 / 人工处置不自动写）；
 7. run 记录（create → running → success/failed）、恢复点 phase=committed、
    S3 报告零泄漏、错误码仍 34（W8 才立新码）。
@@ -16,21 +17,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.constants import ERROR_STATUS
-from app.db.repositories.restore_repo import RestoreRepo
+from app.constants import ERROR_STATUS, FAILURE_KIND_PASSWORD
+from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import JobConflictError, NotFoundError, SitePlanStaleError
 from app.services import restore_fs, site_restore, site_restore_apply, site_restore_plan
 from app.services.pack_v3 import canonical_json
+from app.services.rclone_crypto import resolve_pass_path
 from app.settings import Settings
 
 PASSWORD = "PackPass!2026-x"
 REPO_SECRET = b"SuperSecretRepoPass-42"
+ADMIN_HASH = "$argon2id$v=19$m=65536,t=3,p=4$packed-admin-hash"
 
 
 class _Row(dict):
@@ -39,14 +44,28 @@ class _Row(dict):
 
 
 class _DB:
-    """只读为主的 DB 替身：记录 SQL / 事务内语句，支持最小 replace_unit 写入语义。"""
+    """只读为主的 DB 替身：记录 SQL / 事务内语句，支持最小 replace_unit 写入语义。
 
-    def __init__(self, *, repo_ids=("default",), admin_present=True, active_jobs=None):
+    admin_account 的行形状必须与真实列一致（含 password_hash）：``admin_password_hash``
+    直取 ``row["password_hash"]``，替身缺列会把 P0-5 的「admin 只比 hash」自检变成
+    静默跳过——这正是核查 §8「单测注入 ≠ 生产接线」要防的那类假绿灯。
+    """
+
+    def __init__(
+        self,
+        *,
+        repo_ids=("default",),
+        admin_present=True,
+        active_jobs=None,
+        admin_hash=ADMIN_HASH,
+    ):
         self.repo_ids = tuple(repo_ids)
         self.admin_present = admin_present
+        self.admin_hash = admin_hash
         self.active_jobs = list(active_jobs or [])
         self.sql_log: list[str] = []
         self.tx_statements: list[str] = []
+        self.run_writes: list[tuple[str, tuple]] = []
         self._in_tx = False
 
     async def fetch_all(self, sql, params=()):
@@ -70,14 +89,37 @@ class _DB:
         if "PRAGMA user_version" in sql:
             return _Row(user_version=11)
         if "admin_account" in sql:
-            return _Row(n=1 if self.admin_present else 0)
+            # n 必须在首位：_scalar 的 COUNT(*) 走 row[0] 取值
+            return _Row(n=1 if self.admin_present else 0,
+                        password_hash=self.admin_hash, must_change=0)
         if "site_restore_runs" in sql:
             return None
         return _Row(n=0)
 
     async def write(self, sql, params=()):
         self.sql_log.append(sql)
+        # run 记录的真实终态只能从 UPDATE 语句里读出来（替身不存行）：按 SET 子句的
+        # 列顺序取 status 的参数，才能断言「run 终态是 failed 而不是 success」。
+        if "site_restore_runs" in sql:
+            self.run_writes.append((sql, tuple(params)))
         return None
+
+    def run_statuses(self) -> list[str]:
+        """按写入顺序回放 site_restore_runs.status（替身侧的 run 终态真值）。"""
+        out: list[str] = []
+        for sql, params in self.run_writes:
+            set_clause = sql.split("SET", 1)[-1].split("WHERE", 1)[0]
+            columns = [part.split("=")[0].strip() for part in set_clause.split(",")]
+            if "status" in columns and columns.index("status") < len(params):
+                out.append(str(params[columns.index("status")]))
+        return out
+
+    def last_run_report(self) -> dict:
+        """最后一次写进 report_json 的报告（逐单元明细就在这里）。"""
+        for sql, params in reversed(self.run_writes):
+            if "report_json" in sql and params:
+                return json.loads(params[0])
+        return {}
 
     def transaction(self):
         db = self
@@ -283,23 +325,50 @@ async def test_untouched_units_sha256_unchanged(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_failed_unit_rolls_back_alone_and_leaves_no_half_state(tmp_path):
-    """单单元 verify 失败不整体中止：其余单元照常完成，报告逐单元标注。
+async def test_apply_with_failed_verify_unit_marks_run_failed_but_keeps_rollback(tmp_path):
+    """R-028-08：任一单元自检失败 → run 记 **failed**（不是 success），恢复点仍可回滚。
 
-    §10.9.5「单单元写入失败只回退该单元并继续后续单元，整体中止仅发生在前置条件
-    失效」。这里用 restic_probe 恒 False 模拟一个仓库单元自检失败，整体仍 success。
+    失败的是「这台机器恢复后能不能用」（仓库连不上 / 管理员哈希不一致），不是「写了
+    半截」：数据已按单元原子写入、`report.units[]` 保留逐条明细与分类文案，恢复点仍是
+    ``phase=committed`` / ``status=available``，整体回滚只损失一次恢复点操作。
     """
-    app, _s, _db = _make_app(tmp_path)
+    app, settings, db = _make_app(tmp_path)
     report = await site_restore.export_site_pack(app, PASSWORD)
     _stage, table, plan = await _plan(app, report.pack)
 
+    def _probe(_repo_id: str, _url: str) -> site_restore_apply.ProbeOutcome:
+        """模拟「仓库口令错」这一类失败（P0-5 的三分类之一）。"""
+        return site_restore_apply.ProbeOutcome(
+            False, site_restore_apply.probe_failure_reason(FAILURE_KIND_PASSWORD)
+        )
+
     applied = await site_restore_apply.apply_site_restore(
-        app, plan.plan_fingerprint, table=table, restic_probe=lambda _rid: False
+        app, plan.plan_fingerprint, table=table, restic_probe=_probe,
+        run_id="run-verify-failed",
     )
 
-    assert applied.status == "success"
-    assert any(not unit["ok"] for unit in applied.units)
-    assert restore_fs.list_restore_points(app.state.settings)[0]["phase"] == "committed"
+    # ① run 终态是 failed，且落库的 report_json 里保留失败单元明细
+    assert applied.status == "failed"
+    assert db.run_statuses()[-1] == "failed"
+    assert "failed" in db.run_statuses()
+    stored = db.last_run_report()
+    assert stored["status"] == "failed"
+    assert any(not unit["ok"] for unit in stored["units"])
+    # ② 失败原因是分类文案，不是笼统「校验失败」
+    failed = [unit for unit in applied.units if not unit["ok"]]
+    assert failed and "口令" in failed[0]["reason"]
+    assert applied.error and "自检未通过" in applied.error
+    # ③ 恢复点仍 committed / available（可整体回滚）
+    point = restore_fs.list_restore_points(settings)[0]
+    assert point["phase"] == "committed"
+    assert point["status"] == "available"
+    # ④ 口令错误不等于鉴权失败：没有 401，也没有任何凭据 / 哈希泄漏
+    blob = json.dumps(applied.as_response(), ensure_ascii=False)
+    assert "401" not in blob
+    assert REPO_SECRET.decode() not in blob
+    assert PASSWORD not in blob
+    assert "argon2id" not in blob
+    assert "cred." not in blob
 
 
 @pytest.mark.asyncio
@@ -382,8 +451,243 @@ def test_converge_without_db_state_is_manual(tmp_path):
     assert results[0].verdict == site_restore_apply.CONV_MANUAL
 
 
-# ---------------------------------------------------------------- 5 run / S3 / 错误码
+# ------------------------------------------------ 4.1 启动期收敛（P0-6，真实 DB）
 
+async def _converge_app(tmp_path, *, admin_present=True) -> tuple[SimpleNamespace, object, object]:
+    """真实 Database + 被 patch 的恢复点根目录（收敛要真读真写，替身撑不住）。"""
+    from app.db.database import Database
+
+    settings = Settings(
+        data_dir=str(tmp_path / "data"),
+        passfile_root=str(tmp_path / "repos"),
+        rclone_config=str(tmp_path / "rclone.conf"),
+        site_pack_stage_ttl_seconds=1800,
+        site_plan_ttl_seconds=900,
+        site_pack_max_bytes=64 * 1024 * 1024,
+        site_restore_keep_count=3,
+    )
+    (tmp_path / "repos" / "default").mkdir(parents=True, exist_ok=True)
+    settings.passfile_path("default").write_bytes(b"old-secret")
+    restore_fs.staging_root = lambda _s: tmp_path / "stage"
+    restore_fs.restore_root = lambda _s: tmp_path / "restore"
+    restore_fs.points_root = lambda _s: tmp_path / "restore" / "points"
+    db = Database(tmp_path / "converge.db")
+    await db.connect()
+    await db.write(
+        "UPDATE repos SET url = ? WHERE id = 'default'", ("/repo/default",)
+    )
+    if admin_present:
+        await db.write(
+            "INSERT INTO admin_account (id, password_hash, must_change, bootstrap_shown, updated_at) "
+            "VALUES (1, ?, 0, 0, ?)",
+            ("$argon2id$old-hash", "2026-01-01T00:00:00Z"),
+        )
+    app = SimpleNamespace(state=SimpleNamespace(settings=settings, db=db))
+    return app, settings, db
+
+
+async def _seed_point(settings, db, *, committed: bool) -> tuple[str, str]:
+    """造一个未收敛恢复点 + 绑定它的 running run；返回 (point_id, run_id)。"""
+    repo = RestoreRepo(db)
+    ws = WriteSet(repo_ids=("default",))
+    await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("旧",))
+    old_rows = await repo.snapshot_write_set(ws)
+    await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("新",))
+    target_rows = await repo.snapshot_write_set(ws)
+    if not committed:  # 模拟「事务没提交」：DB 现场停在旧行
+        await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("旧",))
+    pid = restore_fs.create_restore_point(
+        settings, kind="restore", unit_names=["默认仓库"], plan_fingerprint="fp",
+        manifest_short="abc123def456", write_set=json.loads(ws.as_json()),
+        tables=old_rows, target=target_rows,
+        files={"passfiles/default/password": b"old-secret"},
+    )
+    run_id = await repo.create_run(
+        kind="restore", plan_fingerprint="fp", write_set=ws, restore_point_id=pid
+    )
+    await repo.update_run_report(
+        run_id, json.dumps({"run_id": run_id, "status": "running"}),
+        status="running", restore_point_id=pid,
+    )
+    return pid, run_id
+
+
+@pytest.mark.asyncio
+async def test_converge_async_confirms_committed_and_settles_run(tmp_path):
+    """DB == target → 纯标记修复 committed，并把 run 从 running 落 success（P0-6）。"""
+    app, settings, db = await _converge_app(tmp_path)
+    pid, run_id = await _seed_point(settings, db, committed=True)
+    try:
+        results = await site_restore_apply.converge_on_startup_async(app)
+
+        assert [(r.point_id, r.verdict) for r in results] == [
+            (pid, site_restore_apply.CONV_COMMITTED)
+        ]
+        assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "committed"
+        run = await RestoreRepo(db).get_run(run_id)
+        assert run["status"] == "success"
+        assert run["finished_at"]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_converge_async_restores_uncommitted_and_settles_run(tmp_path):
+    """DB == tables（未提交）→ 自动还原文件字节、phase=interrupted、run 不得留 running。"""
+    app, settings, db = await _converge_app(tmp_path)
+    pid, run_id = await _seed_point(settings, db, committed=False)
+    settings.passfile_path("default").write_bytes(b"tampered-during-crash")
+    try:
+        results = await site_restore_apply.converge_on_startup_async(app)
+
+        assert results[0].verdict == site_restore_apply.CONV_RESTORED
+        assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "interrupted"
+        assert settings.passfile_path("default").read_bytes() == b"old-secret"
+        run = await RestoreRepo(db).get_run(run_id)
+        assert run["status"] == "interrupted"
+        assert run["finished_at"]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_converge_async_interrupts_run_without_restore_point(tmp_path):
+    """崩在「建 run 之后、建恢复点之前」也要落终态，否则永久占住互斥位（P0-2 同源）。"""
+    app, _settings, db = await _converge_app(tmp_path)
+    try:
+        repo = RestoreRepo(db)
+        run_id = await repo.create_run(
+            kind="restore", plan_fingerprint="fp",
+            write_set=WriteSet(repo_ids=("default",)),
+        )
+        await repo.update_run_report(
+            run_id, json.dumps({"run_id": run_id, "status": "pending"}), status="pending"
+        )
+
+        results = await site_restore_apply.converge_on_startup_async(app)
+
+        assert results == []
+        run = await repo.get_run(run_id)
+        assert run["status"] == "interrupted"
+        assert "启动期收敛" in (run["error"] or "")
+        assert await repo.active_runs() == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_converge_async_keeps_manual_and_reports_reason(tmp_path):
+    """两份快照都不等 → manual，且 run 落 failed 并写明需人工处置（不静默）。"""
+    app, settings, db = await _converge_app(tmp_path)
+    pid, run_id = await _seed_point(settings, db, committed=True)
+    # 把 DB 改成与 target / tables 都不同的第三种现场
+    await db.write("UPDATE repos SET name = ? WHERE id = 'default'", ("被外部改过",))
+    try:
+        results = await site_restore_apply.converge_on_startup_async(app)
+
+        assert results[0].verdict == site_restore_apply.CONV_MANUAL
+        assert "人工处置" in results[0].detail
+        assert restore_fs.read_restore_point(settings, pid)["state"]["phase"] == "pending"
+        run = await RestoreRepo(db).get_run(run_id)
+        assert run["status"] == "failed"
+        assert "人工处置" in (run["error"] or "")
+    finally:
+        await db.close()
+
+
+# ---------------------------------------------------------------- 4.1 凭据落盘（P0-1）
+
+@pytest.mark.asyncio
+async def test_write_restored_files_takes_rclone_files_from_pack_and_envelope(tmp_path):
+    """§13.1 裁决：conf 取 global 的 data 块、rclone.pass 取 envelope，口令文件取信封。
+
+    断言落到「文件字节」而不是「函数被调用」：先让源机 conf 是 A，导出后把目标机
+    conf 改成 B，apply 之后必须是 A（证明 conf 真的被包内字节覆写，而不是原样没动）。
+    """
+    app, settings, _db = _make_app(tmp_path)
+    conf = Path(settings.rclone_config)
+    conf.write_bytes(b"[remote-a]\ntype = s3\n")
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+    entry = table.get(plan.plan_fingerprint)
+    data_blocks = entry.opened.decrypt_blocks(list(entry.selected_unit_ids), roles=("data",))
+    entry.rclone_pass = b"envelope-rclone-pass"      # 只有加密配置才带口令
+    conf.write_bytes(b"[remote-b]\ntype = local\n")  # 目标机现状与包内不同
+
+    written = site_restore_apply.write_restored_files(settings, entry, data_blocks)
+
+    assert written == {"passfiles": 1, "conf": 1, "rclone_pass": 1}
+    assert settings.passfile_path("default").read_bytes() == REPO_SECRET
+    assert stat.S_IMODE(settings.passfile_path("default").stat().st_mode) == 0o600
+    assert conf.read_bytes() == b"[remote-a]\ntype = s3\n"
+    assert resolve_pass_path(settings).read_bytes() == b"envelope-rclone-pass"
+
+
+@pytest.mark.asyncio
+async def test_write_restored_files_fails_closed_when_repo_unit_unmapped(tmp_path):
+    """口令映射不上就 422，绝不静默跳过（静默跳过 = 旧 P0-1 的「有行无密码文件」）。"""
+    from app.errors import SitePackInvalidError
+
+    app, settings, _db = _make_app(tmp_path)
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+    entry = table.get(plan.plan_fingerprint)
+    broken = {uid: {"data": b'{"backup_tasks": []}'} for uid in entry.selected_unit_ids}
+
+    with pytest.raises(SitePackInvalidError) as excinfo:
+        site_restore_apply.write_restored_files(settings, entry, broken)
+
+    assert excinfo.value.data["reason"] == "repo_passphrase_unmapped"
+    assert settings.passfile_path("default").read_bytes() == REPO_SECRET  # 一个字节都没写坏
+
+
+@pytest.mark.asyncio
+async def test_admin_hash_mismatch_flags_admin_unit(tmp_path):
+    """P0-5：admin 只比 password_hash；不一致必须判该单元失败（否则恢复出登录不了的账户）。"""
+    app, _s, db = _make_app(tmp_path)
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+    db.admin_hash = "$argon2id$v=19$m=65536,t=3,p=4$different-hash"
+
+    applied = await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
+
+    admin_unit = next(unit for unit in applied.units if not unit["ok"])
+    assert "管理员口令哈希" in admin_unit["reason"]
+    # 只比哈希：报告里不得出现任何一个哈希值
+    assert "argon2id" not in json.dumps(applied.as_response(), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_preflight_reprobes_target_machine_between_plan_and_apply(tmp_path):
+    """复核②必须重探测目标机（旧实现复用 plan 时的 present_units，等于自己比自己）。"""
+    app, _s, db = _make_app(tmp_path)
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+    db.repo_ids = ("r2",)  # plan 之后目标机上那个仓库没了（存在性变了）
+
+    with pytest.raises(SitePlanStaleError) as excinfo:
+        await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
+
+    assert excinfo.value.data["stale"] == ["target"]
+
+
+@pytest.mark.asyncio
+async def test_apply_cancellation_is_not_swallowed(tmp_path):
+    """取消必须是取消：落 interrupted 并原样抛出（旧实现包成 InternalError → 记成 failed）。"""
+    app, _s, _db = _make_app(tmp_path)
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+
+    async def _cancelled(_repo_id: str, _url: str):
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await site_restore_apply.apply_site_restore(
+            app, plan.plan_fingerprint, table=table, restic_probe=_cancelled
+        )
+
+
+# ---------------------------------------------------------------- 5 run / S3 / 错误码
 
 @pytest.mark.asyncio
 async def test_apply_success_records_run_and_commits_point(tmp_path):
@@ -397,10 +701,63 @@ async def test_apply_success_records_run_and_commits_point(tmp_path):
     assert applied.restore_point_id
     assert applied.untouched_ok
     assert len(applied.units) == 3
+    # 短码五处同源（P0-8）：报告 / 恢复点 / 审计与导出取同一个 manifest 指纹前缀
+    assert applied.manifest_short == report.manifest_short
+    assert len(applied.manifest_short) == 12
+    assert applied.manifest_short != report.pack["manifest"]["created_at"][:12]
     assert restore_fs.list_restore_points(app.state.settings)[0]["phase"] == "committed"
     # apply 结束即删暂存 + plan 条目失效（DEK 真丢）
     assert len(table) == 0
     assert restore_fs.staged_pack_ids(app.state.settings) == ()
+
+
+@pytest.mark.asyncio
+async def test_apply_writes_passfiles_and_rclone_files(tmp_path):
+    """P0-1：恢复必须把凭据文件真正落盘（0600），否则仓库全连不上。
+
+    现场先删掉口令文件（等价于旧实现的产出：只有 DB 行、没有密码文件），apply 后
+    必须按 envelope 的口令重建；rclone.conf 取 global 的 data 块、rclone.pass 取
+    envelope（§13.1 裁决），两者同样要回来。
+    """
+    app, settings, _db = _make_app(tmp_path)
+    conf = Path(settings.rclone_config)
+    conf.write_bytes(b"[remote-default]\ntype = s3\n")
+    pass_path = settings.passfile_path("default")
+
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+
+    # 模拟「目标机上没有口令文件」——P0-1 修复前 apply 就是这种产出（只剩 DB 行）
+    pass_path.unlink()
+    # conf 也换成别的内容：否则「apply 后 conf 仍等于原值」这条断言是恒真的
+    conf.write_bytes(b"[remote-other]\ntype = local\n")
+
+    applied = await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
+
+    assert applied.status == "success"
+    assert pass_path.read_bytes() == REPO_SECRET
+    assert stat.S_IMODE(pass_path.stat().st_mode) == 0o600
+    assert conf.read_bytes() == b"[remote-default]\ntype = s3\n"
+
+
+@pytest.mark.asyncio
+async def test_apply_keeps_rclone_pass_when_pack_does_not_carry_it(tmp_path):
+    """包内未携带 rclone.pass（conf 未加密）时不得删除目标机既有口令文件。
+
+    「没带」和「该删」是两件事：把缺省当成删除会让源机 conf 未加密的场景把目标机
+    的 conf 口令抹掉（§13.1 裁决只在包内带了口令时落盘）。
+    """
+    app, settings, _db = _make_app(tmp_path)
+    Path(settings.rclone_config).write_bytes(b"[remote-default]\ntype = s3\n")
+    rclone_pass = resolve_pass_path(settings)
+    rclone_pass.write_bytes(b"keep-me")
+
+    report = await site_restore.export_site_pack(app, PASSWORD)
+    _stage, table, plan = await _plan(app, report.pack)
+    applied = await site_restore_apply.apply_site_restore(app, plan.plan_fingerprint, table=table)
+
+    assert applied.status == "success"
+    assert rclone_pass.read_bytes() == b"keep-me"
 
 
 @pytest.mark.asyncio

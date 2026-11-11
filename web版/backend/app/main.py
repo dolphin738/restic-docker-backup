@@ -452,15 +452,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cleared = await asyncio.to_thread(_restore_fs.clear_all_staging, settings)
     if cleared:
         logger.info("启动清空 v2 全站恢复暂存包 %d 个", cleared)
-    # 崩溃收敛：读 DB 写集行（W6 的 converge_on_startup 需要 db_state 注入）。
-    # 生产侧按恢复点写集逐点读现状过于重；W6 设计允许 db_state=None 时只做「现场
-    # 判定、不自动写」，这里按 W8 接线口径先传 None（明确告知人工处置、不静默）。
-    converged = await asyncio.to_thread(_site_apply.converge_on_startup, settings, None)
+    # 崩溃收敛（P0-6）：逐恢复点按**它自己的 write_set** 从 RestoreRepo 读 DB 写集行，
+    # 再比对 db.json 的 tables / target 三态判定，并把结论落 run 终态。
+    # 旧接线传 db_state=None → 三分支只有 manual 可达（确定性收敛形同虚设）。
+    # 读不到 DB 现状时仍保持 manual，但会按恢复点逐条打印原因（不静默）。
+    converged = await _site_apply.converge_on_startup_async(app)
     for item in converged:
-        logger.warning(
-            "v2 恢复点 %s 启动期判定：%s —— %s（不自动执行任何写）",
-            item.point_id, item.verdict, item.detail,
-        )
+        if item.verdict == _site_apply.CONV_MANUAL:
+            logger.error(
+                "v2 恢复点 %s 启动期判定：%s —— %s（不自动执行任何写，需人工处置）",
+                item.point_id, item.verdict, item.detail,
+            )
+        else:
+            logger.warning(
+                "v2 恢复点 %s 启动期判定：%s —— %s",
+                item.point_id, item.verdict, item.detail,
+            )
 
     try:
         yield

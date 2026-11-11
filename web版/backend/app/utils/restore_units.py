@@ -75,6 +75,7 @@ __all__ = [
     "UnitSet",
     "assert_closure_closed",
     "build_units",
+    "mirror_repo_ids",
     "resolve_units",
 ]
 
@@ -532,6 +533,15 @@ def _is_sensitive(key: str) -> bool:
     from app.services.crypto import is_sensitive
 
     return is_sensitive(key)
+
+
+def mirror_repo_ids(task: Mapping[str, Any]) -> tuple[str, ...]:
+    """任务行的镜像仓引用（G3 边的**公开**入口；坏 JSON 按「未配置」处理）。
+
+    导出侧要判「任务引用的镜像仓在源机是否存在」（真结构性断链 → 422），必须与
+    build_units 用同一份解析逻辑，故在此开一个公开出口，不复制第二份 JSON 解析。
+    """
+    return _mirror_ids(task)
 
 
 def _mirror_ids(task: Mapping[str, Any]) -> tuple[str, ...]:

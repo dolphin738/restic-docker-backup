@@ -4063,7 +4063,7 @@
       },
       "SitePackExportRequest": {
         "additionalProperties": false,
-        "description": "E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。\n\nunits 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；\n显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。",
+        "description": "E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。\n\n``units`` 的勾选口径是 **owner 标识**：仓库单元的 ``repo_id``、固定单元的\n``\"global\"`` / ``\"admin\"``——因为 unit_id 由导出时新生成的随机 salt 派生，包还不\n存在时前端不可能预知（返回的包 / manifest 里仍是 unit_id，那是不可见句柄口径）。\nNone = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；显式空列表\n由服务层 422 拒绝（R-028-03）。缺失的必需依赖由服务端自动闭合并写入单元 meta 块的\n``auto_included`` / ``inclusion_reason``（R-028-02/14），前端据此醒目标记。",
         "properties": {
           "include_rclone": {
             "default": true,
@@ -9068,7 +9068,7 @@
     },
     "/api/site-backup/apply": {
       "post": {
-        "description": "异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。",
+        "description": "异步作业：分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。\n\n**复核必须先于建 run**：先建 pending 再复核会命中自己那行（P0-2），首次恢复即\n409 并留下永远 pending 的幽灵行。",
         "operationId": "apply_restore_api_site_backup_apply_post",
         "requestBody": {
           "content": {

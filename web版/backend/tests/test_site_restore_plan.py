@@ -58,16 +58,45 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 class _DB:
-    """只读 DB 替身：记录所有 SQL，任何写语句立即引爆（plan 零写入护栏）。"""
+    """只读 DB 替身：记录所有 SQL，任何写语句立即引爆（plan 零写入护栏）。
 
-    def __init__(self, *, repo_ids=("default",), admin_present=True, active_jobs=None):
+    ``table_counts`` / ``repo_stats`` / ``config_keys_with_value`` 用来给「覆盖项将被
+    替换的现有对象」提供目标机现状（P0-3）：真实仓储层的 plan_probe 会多跑两条
+    GROUP BY 与一条 config 键扫描，替身必须同形状回答，否则测试只能证明「没崩」。
+    """
+
+    def __init__(
+        self,
+        *,
+        repo_ids=("default",),
+        admin_present=True,
+        active_jobs=None,
+        table_counts=None,
+        repo_stats=None,
+        config_keys_with_value=(),
+    ):
         self.repo_ids = tuple(repo_ids)
         self.admin_present = admin_present
         self.active_jobs = list(active_jobs or [])
+        self.table_counts = (
+            {"admin_account": 1 if admin_present else 0}
+            if table_counts is None else dict(table_counts)
+        )
+        self.repo_stats = dict(repo_stats or {})
+        self.config_keys_with_value = tuple(config_keys_with_value)
         self.sql_log: list[str] = []
 
     async def fetch_all(self, sql, params=()):
         self.sql_log.append(sql)
+        stripped = sql.strip()
+        if stripped.startswith("SELECT repo_id, COUNT(*)"):
+            bucket = "tasks" if "FROM backup_tasks" in sql else "jobs"
+            return [
+                _Row(repo_id=repo_id, n=int(stats.get(bucket, 0)))
+                for repo_id, stats in self.repo_stats.items()
+            ]
+        if stripped.startswith("SELECT key FROM config"):
+            return [_Row(key=key) for key in self.config_keys_with_value]
         if "FROM repos" in sql:
             return [
                 _Row(id=rid, name=f"仓库 {rid}", url=f"rclone:remote-{rid}:bucket", host_tag=None,
@@ -82,8 +111,12 @@ class _DB:
 
     async def fetch_one(self, sql, params=()):
         self.sql_log.append(sql)
+        stripped = sql.strip()
         if "PRAGMA user_version" in sql:
             return _Row(user_version=11)
+        if stripped.startswith("SELECT COUNT(*) FROM "):
+            table = stripped.split("FROM ", 1)[1].strip()
+            return _Row(n=int(self.table_counts.get(table, 0)))
         if "admin_account" in sql:
             return _Row(n=1 if self.admin_present else 0)
         return _Row(n=0)
@@ -108,16 +141,39 @@ class _ConfigRepo:
         ]
 
 
-async def _export_and_stage(tmp_path: Path, *, repo_ids=("default",), admin_present=True):
+class _ConfigRepoNoCreds:
+    """没有任何「有值凭据键」的配置仓储：用来把确认档压到 L0/L1（R-028-05 口径）。"""
+
+    async def list_all(self):
+        return [
+            SimpleNamespace(key="timezone", value="UTC", source="ui", degraded=False, degraded_reason=None),
+            SimpleNamespace(key="log.level", value="INFO", source="ui", degraded=False, degraded_reason=None),
+        ]
+
+
+async def _export_and_stage(
+    tmp_path: Path,
+    *,
+    repo_ids=("default",),
+    admin_present=True,
+    units=None,
+    config_repo=None,
+    db_kwargs=None,
+):
     """用 W4 真实导出链产出一个 v3 包并上传暂存，返回 (app, settings, stage_info, pack)。"""
     settings = _settings(tmp_path)
-    p = settings.passfile_path("default")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(REPO_SECRET)
-    db = _DB(repo_ids=repo_ids, admin_present=admin_present)
-    app = SimpleNamespace(state=SimpleNamespace(settings=settings, db=db, config_repo=_ConfigRepo()))
+    for repo_id in repo_ids:
+        p = settings.passfile_path(repo_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(REPO_SECRET)
+    db = _DB(repo_ids=repo_ids, admin_present=admin_present, **(db_kwargs or {}))
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            settings=settings, db=db, config_repo=config_repo or _ConfigRepo(),
+        )
+    )
     restore_fs.staging_root = lambda _s: tmp_path / "stage"
-    report = await site_restore.export_site_pack(app, PASSWORD)
+    report = await site_restore.export_site_pack(app, PASSWORD, units=units)
     stage = site_restore.stage_upload(settings, report.pack)
     return app, settings, stage, report.pack, db
 
@@ -162,6 +218,24 @@ async def test_plan_writes_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_plan_marks_auto_included_units_from_pack_meta(tmp_path):
+    """R-028-02/14：导出侧自动闭包留下的标记必须传到 plan 报告（不再恒 False）。
+
+    只勾 ``default`` 导出时 global 被自动闭包加入包内；目标机 plan 时它属于「因依赖
+    自动加入」，报告行必须带 auto_included=true，而显式勾选的仓库行是 false。
+    """
+    app, _s, stage, _pack, _db = await _export_and_stage(tmp_path, units=["default"])
+    table = site_restore_plan.PlanTable()
+
+    plan = await site_restore_plan.plan_site_restore(app, stage.pack_id, PASSWORD, table=table)
+
+    rows = {row["kind"]: row for row in plan.selected}
+    assert set(rows) == {"repo", "global"}  # admin 既没勾也不在包里
+    assert rows["global"]["auto_included"] is True
+    assert rows["repo"]["auto_included"] is False
+
+
+@pytest.mark.asyncio
 async def test_plan_decrypts_all_meta_and_reports_three_states(tmp_path):
     app, _s, stage, pack, _db = await _export_and_stage(tmp_path)
     table = site_restore_plan.PlanTable()
@@ -173,10 +247,73 @@ async def test_plan_decrypts_all_meta_and_reports_three_states(tmp_path):
     # 全选：3 个单元全进 selected，未触碰为空
     assert len(plan.selected) == len(pack["manifest"]["units"]) == 3
     assert plan.untouched == ()
-    states = {row["state"] for row in plan.selected}
-    assert "新增" in states or "覆盖" in states
+    # 逐单元断言（§6 P2-14 的教训：`"新增" in states or "覆盖" in states` 这种宽断言
+    # 恰好放过了「三态恒新增」，不许再用）
+    states = {row["kind"]: row["state"] for row in plan.selected}
+    assert states == {"repo": "覆盖", "global": "新增", "admin": "覆盖"}
     # meta 全部解密后，显示名不是不透明 unit_id
     assert all(row["name"] != row["unit_id"] for row in plan.selected)
+
+
+@pytest.mark.asyncio
+async def test_plan_existing_repo_is_overwrite_with_counts_and_L1(tmp_path):
+    """P0-3 回归：目标机已存在同一仓库 → 覆盖 + 被替换对象计数非零 + L1。
+
+    旧实现把 owner_id 塞成不透明 unit_id 去比真实 repo_ids → 恒「新增」、L1 永不
+    触发、单击确认就能覆写目标机已有仓库。本用例的目标机与源机是同一个实例
+    （包内 default 仓库在目标机存在），故**必须是覆盖**，且覆盖项必须说得出
+    「将替换 3 个任务 / 2 条历史作业」，确认档必须被抬到 L1（有覆盖、无 admin、
+    无有值凭据）。
+    """
+    app, _s, stage, pack, _db = await _export_and_stage(
+        tmp_path,
+        admin_present=False,
+        units=["default", "global"],
+        config_repo=_ConfigRepoNoCreds(),
+        db_kwargs={
+            "table_counts": {"config": 4, "repos": 1},
+            "repo_stats": {"default": {"tasks": 3, "jobs": 2}},
+        },
+    )
+    # 包里恰好是所选的两个单元（admin 未勾 → 不在包内）
+    assert {unit["kind"] for unit in pack["manifest"]["units"]} == {"repo", "global"}
+
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, table=site_restore_plan.PlanTable()
+    )
+
+    by_kind = {row["kind"]: row for row in plan.selected}
+    assert set(by_kind) == {"repo", "global"}
+    assert by_kind["repo"]["state"] == "覆盖"
+    assert by_kind["repo"]["existing"]["tasks"] == 3
+    assert by_kind["repo"]["existing"]["jobs"] == 2
+    assert by_kind["repo"]["existing"]["passfile"]
+    assert by_kind["global"]["state"] == "覆盖"
+    assert by_kind["global"]["existing"]["config_rows"] == 4
+    assert plan.confirm_level == "L1"
+    assert plan.untouched == ()
+
+
+def test_unit_catalog_fails_closed_without_owner_fingerprint():
+    """缺归属指纹 → 422（不静默按「新增」处理，那正是 P0-3 的成因）。"""
+    with pytest.raises(SitePackInvalidError) as excinfo:
+        site_restore_plan.unit_catalog(
+            [{"unit_id": "u1", "kind": "repo"}],
+            {"u1": {"meta": json.dumps({"display_name": "仓库 A"}).encode("utf-8")}},
+        )
+    assert excinfo.value.data["reason"] == "owner_fingerprint_missing"
+
+
+def test_owner_fingerprint_is_salted_and_distinct_from_unit_id():
+    """指纹与 unit_id 同源同长但域分隔；换 salt 即不可关联（跨包不可追踪）。"""
+    from app.services.pack_v3 import owner_fingerprint, unit_id_for
+
+    salt_a = b"a" * 16
+    salt_b = b"b" * 16
+    assert owner_fingerprint(salt_a, "default") != unit_id_for(salt_a, "repo", "default")
+    assert owner_fingerprint(salt_a, "default") != owner_fingerprint(salt_b, "default")
+    assert len(owner_fingerprint(salt_a, "default")) == 12
+    assert owner_fingerprint(salt_a, "default") == owner_fingerprint(salt_a, "default")
 
 
 @pytest.mark.asyncio

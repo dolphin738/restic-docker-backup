@@ -40,8 +40,15 @@ from app.errors import (
     SitePlanStaleError,
 )
 from app.services import restore_fs
-from app.services.pack_v3 import canonical_json, manifest_sha256, open_pack
-from app.utils.restore_units import KIND_ADMIN, KIND_GLOBAL, KIND_REPO
+from app.services.crypto import cred_owner_counts
+from app.services.pack_v3 import canonical_json, manifest_sha256, open_pack, owner_fingerprint
+from app.utils.restore_units import (
+    ADMIN_OWNER_ID,
+    GLOBAL_OWNER_ID,
+    KIND_ADMIN,
+    KIND_GLOBAL,
+    KIND_REPO,
+)
 from app.utils.time import now_utc, utc_iso
 
 __all__ = [
@@ -55,6 +62,8 @@ __all__ = [
     "assert_plan_fresh",
     "confirm_level",
     "plan_site_restore",
+    "unit_catalog",
+    "unit_present_rows",
 ]
 
 # 分级确认档（§10.9.5）
@@ -154,6 +163,9 @@ class PlanEntry:
     # W8 分级确认（服务端复核档位 + L1 短码）；有默认值字段置于无默认值字段之后
     confirm_level: str = "L0"
     confirm_short: str = ""
+    # manifest.salt（base64 串）：apply 复核②重算目标机指纹时要用它派生 owner 指纹。
+    # 非机密（明文 manifest 里就有），故不随 drop_dek 清除。
+    pack_salt: str = ""
 
     def drop_dek(self) -> None:
         """到期即真丢 DEK（连同口令与已解 meta 一起清，不是打过期标记）。"""
@@ -265,30 +277,74 @@ def _target_fingerprint(probe: dict[str, Any], present_units: list[dict[str, Any
     )
 
 
-def _state_for(unit_id: str, kind: str, owner_id: str, probe: dict[str, Any]) -> str:
-    """三态：新增 / 覆盖 / 不触碰（单元在目标机是否已有对应对象）。"""
-    if kind == KIND_REPO:
-        return "覆盖" if owner_id in probe["repo_ids"] else "新增"
-    if kind == KIND_GLOBAL:
-        # 目标机有配置行即视为已有全局单元（config 恒有系统键）
-        return "覆盖" if probe["counts"]["config"] > 0 else "新增"
-    if kind == KIND_ADMIN:
-        return "覆盖" if probe["admin_present"] else "新增"
-    return "新增"
+def _state_for(fingerprint: str, present: frozenset[str]) -> str:
+    """三态：新增 / 覆盖（单元在目标机是否已有对应对象）。
+
+    判据是**owner 指纹是否落在目标机已有指纹集合里**（P0-3）：旧实现拿不透明
+    ``unit_id`` 去比真实 ``repo_ids``，两边永远不可能相等 → 恒「新增」、L1 永不
+    触发、单击确认就能覆写目标机已有仓库。指纹由同一 ``owner_fingerprint(salt, …)``
+    在导出侧（写 meta）与 plan 侧（算目标机已有集合）派生，故可比。
+    """
+    return "覆盖" if fingerprint in present else "新增"
 
 
-def _existing_objects(kind: str, owner_id: str, state: str, probe: dict[str, Any]) -> dict[str, Any]:
-    """覆盖项「将被替换的现有对象」（R-028-04；不回任何凭据值 / 条目 ID / key 名）。"""
+def _target_index(probe: dict[str, Any], pack_salt: bytes) -> dict[str, dict[str, int]]:
+    """目标机已有单元的「将被替换对象计数」，键为 owner 指纹（P0-3）。
+
+    计数口径（R-028-04 覆盖项）：任务数 / 历史作业数 / 凭据组键数；不含凭据值、
+    不含条目 ID、不含 config 键名。凭据归属只问 ``crypto.cred_owner_counts``。
+    """
+    creds = cred_owner_counts(probe.get("config_keys_with_value") or ())
+    repo_stats = probe.get("repo_stats") or {}
+    index: dict[str, dict[str, int]] = {}
+    # 以 probe["repo_ids"] 为准（不是 repo_stats 的键）：目标机存在但一条任务/作业都
+    # 没有的仓库同样算「已有」，漏掉它就会报「新增」→ 单击确认覆写（P0-3 原症状）。
+    for repo_id in probe["repo_ids"]:
+        stats = repo_stats.get(str(repo_id)) or {}
+        index[owner_fingerprint(pack_salt, str(repo_id))] = {
+            "tasks": int(stats.get("tasks", 0)),
+            "jobs": int(stats.get("jobs", 0)),
+            "creds": int(creds.get(str(repo_id), 0)),
+        }
+    if probe["counts"]["config"] > 0:
+        index.setdefault(
+            owner_fingerprint(pack_salt, GLOBAL_OWNER_ID),
+            {
+                "config_keys": int(probe["counts"]["config"]),
+                "forms": int(probe["counts"]["rclone_credential_forms"]),
+            },
+        )
+    if probe["admin_present"]:
+        index.setdefault(owner_fingerprint(pack_salt, ADMIN_OWNER_ID), {"admin_rows": 1})
+    return index
+
+
+def _existing_objects(
+    kind: str, state: str, stats: dict[str, int] | None, probe: dict[str, Any]
+) -> dict[str, Any]:
+    """覆盖项「将被替换的现有对象」（R-028-04；不回任何凭据值 / 条目 ID / key 名）。
+
+    覆盖态的计数来自目标机现状（``stats``），**不是**包内计数：用户要看到的是
+    「点下去会替掉我现有的什么」，用包内数字回答等于没答（P0-3 的第二个缺口）。
+    """
     if state != "覆盖":
         return {"hint": "目标机不存在该单元，本次为纯新增"}
+    stats = stats or {}
     if kind == KIND_REPO:
         return {
             "hint": _OVERWRITE_HINT,
-            "repo_id": owner_id,
-            "jobs_rows": "目标机该仓库的历史作业行将被清除（外键要求）",
+            "tasks": int(stats.get("tasks", 0)),
+            "jobs": int(stats.get("jobs", 0)),
+            "creds": int(stats.get("creds", 0)),
+            "passfile": "该仓库的密码文件将被覆写",
         }
     if kind == KIND_GLOBAL:
-        return {"hint": _OVERWRITE_HINT, "config_rows": probe["counts"]["config"]}
+        return {
+            "hint": _OVERWRITE_HINT,
+            "config_rows": int(stats.get("config_keys", probe["counts"]["config"])),
+            "forms": int(stats.get("forms", probe["counts"]["rclone_credential_forms"])),
+            "rclone_conf": "rclone.conf 将被覆写（包内携带配置时）",
+        }
     return {"hint": "覆写管理员账户（会话将失效，需重新登录）"}
 
 
@@ -382,7 +438,8 @@ async def plan_site_restore(
     # 5) 单元目录以 manifest.units[] 为准（W1/W2 已派生好真实 unit_id / kind / counts /
     #    requires，不从 meta 反推第二份模型——那会重新派生出不同 unit_id 让选中集全越界）。
     #    闭包判定基于 requires 边：缺哪个摊开哪个（422 data.missing），不静默自动带入。
-    catalog = _catalog_from_manifest(pack["manifest"]["units"], meta_blocks)
+    pack_salt = str(pack["manifest"]["salt"])
+    catalog = unit_catalog(pack["manifest"]["units"], meta_blocks)
     selected_ids, recommended, edges, missing = _closure_from_manifest(catalog, units)
     if missing:
         raise SitePackInvalidError(
@@ -391,6 +448,8 @@ async def plan_site_restore(
         )
 
     # 6) 三态 / 影响面 / 未触碰正面清单 / 阻碍项 / 确认档
+    target_index = _target_index(probe, pack_salt)
+    present = frozenset(target_index)
     by_id = {row["unit_id"]: row for row in catalog}
     selected_set = set(selected_ids)
     selected_rows: list[dict[str, Any]] = []
@@ -401,10 +460,14 @@ async def plan_site_restore(
             "name": row["name"],
             "kind": row["kind"],
             "counts": dict(row["counts"]),
+            "auto_included": bool(row.get("auto_included")),
         }
         if row["unit_id"] in selected_set:
-            item["state"] = _state_for(row["unit_id"], row["kind"], row["owner_id"], probe)
-            item["existing"] = _existing_objects(row["kind"], row["owner_id"], item["state"], probe)
+            fingerprint = row["owner_fingerprint"]
+            item["state"] = _state_for(fingerprint, present)
+            item["existing"] = _existing_objects(
+                row["kind"], item["state"], target_index.get(fingerprint), probe
+            )
             selected_rows.append(item)
         else:
             item["state"] = "不触碰"
@@ -413,16 +476,7 @@ async def plan_site_restore(
     # target_fingerprint 是「目标机现状」摘要，必须与本次勾选无关（§10.9.5）：
     # present_units 取**包内全部单元**在目标机是否存在，而不是 selected 子集；
     # 否则 apply 第②道「重算 target_fingerprint」会因选择不同误判 SITE_PLAN_STALE。
-    present_units = []
-    for row in catalog:
-        state = _state_for(row["unit_id"], row["kind"], row["owner_id"], probe)
-        present_units.append(
-            {
-                "unit_id": row["unit_id"],
-                "exists": state == "覆盖",
-                "counts_hash": _sha(row["counts"]),
-            }
-        )
+    present_units = unit_present_rows(catalog, probe, pack_salt)
     blockers: list[dict[str, str]] = []
     if probe["active_jobs"]:
         blockers.append({"code": "ACTIVE_JOB", "detail": "有 running/pending 作业"})
@@ -434,9 +488,11 @@ async def plan_site_restore(
     level = confirm_level(selected_rows, has_admin=has_admin, has_creds=has_creds)
 
     # 7) 四道指纹（§10.9.5）
+    # plan 侧写集用不透明 unit_id 填 repo_ids（R-028-02：标识对用户不可见），apply 从
+    # data 块重建真实 repo_id 后才真正写库；两侧只要求 admin / forms 布尔一致。
     write_set = WriteSet(
         repo_ids=tuple(
-            by_id[uid]["owner_id"]
+            uid
             for uid in selected_ids
             if uid in by_id and by_id[uid]["kind"] == KIND_REPO
         ),
@@ -476,6 +532,7 @@ async def plan_site_restore(
             present_units=tuple(present_units),
             confirm_level=level,
             confirm_short=manifest_sha[:_CONFIRM_SHORT_LEN],
+            pack_salt=pack_salt,
             opened=opened,
             expires_epoch=_now_epoch() + ttl,
             created_at=utc_iso(),
@@ -501,37 +558,78 @@ async def plan_site_restore(
     )
 
 
-def _catalog_from_manifest(
+def unit_catalog(
     units: list[dict[str, Any]], meta_blocks: dict[str, dict[str, bytes]]
 ) -> list[dict[str, Any]]:
     """以 manifest.units[] 为单元目录（真实 unit_id 由 W1/W2 派生，不重建第二份模型）。
 
     显示名优先取 meta 块的 display_name（W4 导出写进去的用户可见名），回退 kind；
-    owner_id 对 repo 单元取 unit_id 本身做不透明归属（真实 repo_id 在 data 块里，
-    plan 阶段不解 data——命中三态只需「目标机是否已有该单元」，不需要明文 repo_id）。
+    ``owner_fingerprint`` 取 meta 块里的加盐指纹（P0-3）：它是「目标机是否已有该单元」
+    唯一可比的量——真实 repo_id 只在 data 块里，plan 阶段不解 data。
+
+    缺指纹一律 422（fail-closed）：老口径的 v3 包没有这个字段，静默按「新增」处理
+    正是 P0-3 的成因（单击确认覆写已有仓库），不做这种兼容。
     """
     out: list[dict[str, Any]] = []
     for unit in units:
         uid = str(unit["unit_id"])
-        meta = json.loads(meta_blocks.get(uid, {}).get("meta", b"{}").decode("utf-8") or "{}")
+        raw_meta = meta_blocks.get(uid, {}).get("meta", b"") or b""
+        try:
+            meta = json.loads(raw_meta.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise SitePackInvalidError(
+                "备份包单元元数据损坏", data={"reason": "unit_meta_corrupt"}
+            ) from exc
+        fingerprint = str(meta.get("owner_fingerprint") or "")
+        if not fingerprint:
+            raise SitePackInvalidError(
+                "备份包缺少归属指纹，无法判定影响面；请用当前版本重新导出",
+                data={"reason": "owner_fingerprint_missing"},
+            )
         out.append(
             {
                 "unit_id": uid,
                 "kind": str(unit.get("kind") or ""),
-                "owner_id": uid,  # 不透明句柄，不回显真实 repo_id
+                "owner_fingerprint": fingerprint,
                 "name": str(meta.get("display_name") or unit.get("kind") or uid),
                 "counts": dict(unit.get("counts") or {}),
                 "requires": tuple(str(item) for item in unit.get("requires") or ()),
                 "remote": meta.get("remote"),
+                # 导出侧因依赖自动加入的标记（R-028-02/14）：由包的 meta 块带过来，
+                # 供报告「因依赖自动加入」醒目标记；理由文案只在包内（不回显句柄）。
+                "auto_included": bool(meta.get("auto_included")),
             }
         )
     return out
+
+
+def unit_present_rows(
+    catalog: list[dict[str, Any]], probe: dict[str, Any], pack_salt: str | bytes
+) -> list[dict[str, Any]]:
+    """目标机现状摘要（target_fingerprint 的唯一输入构造点）。
+
+    plan 与 apply 复核②共用本函数：apply 侧用**重新探测**的 ``probe`` 调用它，
+    才是真的「重算目标机指纹」——复用 plan 时的 present_units 等于没复核（P1-3）。
+    """
+    present = frozenset(_target_index(probe, pack_salt))
+    return [
+        {
+            "unit_id": row["unit_id"],
+            "exists": _state_for(row["owner_fingerprint"], present) == "覆盖",
+            "counts_hash": _sha(row["counts"]),
+        }
+        for row in catalog
+    ]
 
 
 def _closure_from_manifest(
     catalog: list[dict[str, Any]], selection: list[str] | None
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict[str, str], ...], list[dict[str, str]]]:
     """基于 manifest requires 边的闭包判定（与 W2 的 G3/G5 同语义，但不重建单元模型）。
+
+    与**导出侧**的差异是有意的：导出侧对必需依赖做自动闭包（R-028-02/14，见
+    ``site_restore.export_site_pack``），而这里的选择集就是「apply 将要写入的集合」，
+    在用户确认之后自动扩大写集等于「勾了什么 ≠ 动了什么」，故缺依赖仍摊开 422。
 
     Returns:
         (selected, recommended, edges, missing)。缺依赖一律摊开 422 data.missing，

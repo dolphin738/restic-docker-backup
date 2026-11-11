@@ -68,6 +68,8 @@ _OUTER_REQUIRED = frozenset({"format", "version", "manifest", "envelope", "block
 _OUTER_OPTIONAL = frozenset({"signature"})  # P2 预留，本波不读不写
 _BLOCK_AAD_PREFIX = b"restic-web-site-backup/block/v3"
 _ENVELOPE_AAD_PREFIX = b"restic-web-site-backup/envelope/v3"
+# owner 指纹的域分隔前缀：与 unit_id_for 的 "kind" 派生空间分离（同 salt 下互不相等）
+_OWNER_FP_DOMAIN = b"\x00owner\x00"
 
 
 def _b64e(raw: bytes) -> str:
@@ -126,6 +128,29 @@ def unit_id_for(pack_salt: bytes | str, kind: str, owner_id: str) -> str:
     """
     salt = _b64d(pack_salt) if isinstance(pack_salt, str) else bytes(pack_salt)
     raw = salt + kind.encode("utf-8") + b"\x00" + owner_id.encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:UNIT_ID_HEX_LEN]
+
+
+def owner_fingerprint(pack_salt: bytes | str, owner_id: str) -> str:
+    """加盐 owner 指纹：sha256(pack_salt + 域分隔 + owner_id) 前 12 位（P0-3）。
+
+    用途：让 plan 能在**不解 data 块、不出真实 repo_id** 的前提下判断「目标机上是否
+    已存在该单元」。派生式与 :func:`unit_id_for` 同源（同一 pack_salt、同一截断长度），
+    但用独立域分隔串，故两者在同一 salt 下不相等、不可互相推导。
+
+    salt 逐包随机 → 跨包不可关联；对 ``default`` 这类必然存在的高猜中率标识没有
+    额外保护（与 unit_id 同一条诚实边界，见 PRD R-028-02 〔v1.2〕）。指纹只写进
+    **加密的 meta 块**，不进明文 manifest，故不扩大明文侧的猜解面。
+
+    Args:
+        pack_salt: manifest.salt（16B 原始字节或 base64 串）。
+        owner_id: 单元归属标识（repo_id / ``global`` / ``admin``）。
+
+    Returns:
+        12 位十六进制指纹。
+    """
+    salt = _b64d(pack_salt) if isinstance(pack_salt, str) else bytes(pack_salt)
+    raw = salt + _OWNER_FP_DOMAIN + owner_id.encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:UNIT_ID_HEX_LEN]
 
 
@@ -511,6 +536,7 @@ __all__ = [
     "detect_legacy",
     "manifest_sha256",
     "open_pack",
+    "owner_fingerprint",
     "pack_sha256",
     "seal_pack",
     "split_plaintext",

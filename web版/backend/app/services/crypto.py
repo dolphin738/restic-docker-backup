@@ -300,6 +300,28 @@ def keys_of(repo_id: str, keys: Iterable[str]) -> set[str]:
     return {key for key in keys if is_sensitive(key) and owner_of(key) == repo_id}
 
 
+def cred_owner_counts(keys: Iterable[str]) -> dict[str, int]:
+    """按密钥源统计**凭据组键**数量（``cred.<repo_id>.*`` 口径，覆盖项计数用）。
+
+    与 :func:`keys_of` 同一判定（``is_sensitive`` ∧ ``owner_of``），只额外要求落在
+    凭据组前缀下：全局敏感键（``dump.password`` / ``notify.*`` / ``metrics.token``）
+    的密钥源虽也是 default 的口令文件，但它们不属于任何仓库单元，计进 default 会让
+    「覆盖仓库 default：将被替换 N 组凭据」虚高。
+
+    Args:
+        keys: 全量配置键中**有值**的那些（调用方负责过滤空值）。
+
+    Returns:
+        密钥源（repo_id）→ 凭据键数量；不含任何键名。
+    """
+    counts: dict[str, int] = {}
+    for key in keys:
+        if key.startswith(SENSITIVE_PREFIXES):
+            owner = owner_of(key)
+            counts[owner] = counts.get(owner, 0) + 1
+    return counts
+
+
 def must_be_owned(repo_id: str) -> bool:
     """该密钥源是否必须**永久**被视为「有主」（孤儿口令文件回收不得动它）。
 

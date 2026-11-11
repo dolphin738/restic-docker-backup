@@ -228,6 +228,183 @@ async def test_export_none_units_is_select_all(tmp_path):
         await app.state.db.close()
 
 
+# ------------------------------------------------ 2.1 单元级选择（P0-4 / R-028-03）
+
+
+async def _add_second_repo(app: SimpleNamespace, *, passfile: bool = True) -> None:
+    """加一个 rclone 后端仓库 r2（可选：写/不写它的口令文件）。"""
+    await app.state.db.write(
+        "INSERT INTO repos (id, name, url, created_at) VALUES ('r2', '异地仓库', ?, ?)",
+        ("rclone:remote-r2:bucket", "2026-01-01T00:00:00Z"),
+    )
+    if passfile:
+        path = app.state.settings.passfile_path("r2")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"AnotherRepoPass-77")
+
+
+async def test_export_selection_only_includes_chosen_units(tmp_path):
+    """P0-4 回归：`units` 必须真的过滤包内容（旧实现收参数却不用，包恒全量）。"""
+    app = await _new_app(tmp_path)
+    try:
+        report = await site_restore.export_site_pack(app, PASSWORD, units=["default", "global"])
+
+        kinds = sorted(unit["kind"] for unit in report.pack["manifest"]["units"])
+        assert kinds == ["global", "repo"]          # admin 未勾选 → 不在包里
+        assert len(report.units) == 2
+        assert report.pack["manifest"]["totals"]["units"] == 2
+        validate_structure(report.pack)
+        # 未选单元的数据一个字节都不在（管理员哈希是最容易泄漏的显式标记）
+        opened = open_pack(report.pack, PASSWORD)
+        blob = "".join(
+            payload.decode("utf-8", "ignore")
+            for blocks in opened.decrypt_blocks(report.units).values()
+            for payload in blocks.values()
+        )
+        assert "$argon2id$old-hash" not in blob
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_selection_carries_salted_owner_fingerprint(tmp_path):
+    """P0-3 的前置：每个单元的 meta 块都带加盐 owner 指纹（plan 靠它判三态）。"""
+    app = await _new_app(tmp_path)
+    try:
+        report = await site_restore.export_site_pack(app, PASSWORD, units=["default", "global"])
+        opened = open_pack(report.pack, PASSWORD)
+        metas = opened.decrypt_blocks(report.units, roles=("meta",))
+
+        fingerprints = {
+            json.loads(blocks["meta"].decode("utf-8"))["owner_fingerprint"] for blocks in metas.values()
+        }
+        assert len(fingerprints) == 2
+        assert all(len(fp) == 12 for fp in fingerprints)
+        # 指纹不进明文 manifest（明文侧只看得到不透明 unit_id）
+        plain = json.dumps(report.pack["manifest"], ensure_ascii=False)
+        assert all(fp not in plain for fp in fingerprints)
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_selection_fail_closed_only_checks_selected_repos(tmp_path):
+    """「只搬两个仓库」必须能绕开未选中仓库的缺口令文件（R-028-03 原意）。"""
+    app = await _new_app(tmp_path)
+    try:
+        await _add_second_repo(app, passfile=False)   # r2 没有口令文件
+        # 全选 → 仍 fail-closed 并指名 r2
+        with pytest.raises(SitePassfileIncompleteError) as excinfo:
+            await site_restore.export_site_pack(app, PASSWORD)
+        assert excinfo.value.data["repo_ids"] == ["r2"]
+        # 只选 default + global → 不查 r2，导出成功
+        report = await site_restore.export_site_pack(app, PASSWORD, units=["default", "global"])
+        kinds = sorted(unit["kind"] for unit in report.pack["manifest"]["units"])
+        assert kinds == ["global", "repo"]
+        assert report.pack["manifest"]["totals"]["repos"] == 1
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_selection_explicit_unknown_unit_is_422(tmp_path):
+    app = await _new_app(tmp_path)
+    try:
+        with pytest.raises(ValidationError) as excinfo:
+            await site_restore.export_site_pack(app, PASSWORD, units=["no-such-repo"])
+        assert excinfo.value.status == 422
+        assert excinfo.value.data["reason"] == "unit_not_found"
+        assert excinfo.value.data["missing"] == ["no-such-repo"]
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_selection_auto_includes_required_units(tmp_path):
+    """R-028-02/14：缺依赖**自动闭合并明示**，不再 422（本轮返工的核心口径）。
+
+    - G5：只勾 ``default`` → global 被自动加入，meta 块写 auto_included=true +
+      一句可展示理由（只含显示名，不含 unit_id / repo_id 句柄）；
+    - G4：只勾 rclone 后端仓库 ``r2`` → global 被自动加入（conf 需要随包带）；
+    - 显式勾选的单元写 auto_included=false，不被误标。
+    """
+    app = await _new_app(tmp_path)
+    try:
+        await _add_second_repo(app, passfile=True)
+
+        # G5：default 必须连带 global
+        g5 = await site_restore.export_site_pack(app, PASSWORD, units=["default"])
+        assert sorted(unit["kind"] for unit in g5.pack["manifest"]["units"]) == ["global", "repo"]
+        opened = open_pack(g5.pack, PASSWORD)
+        metas = {
+            uid: json.loads(blocks["meta"].decode("utf-8"))
+            for uid, blocks in opened.decrypt_blocks(g5.units, roles=("meta",)).items()
+        }
+        kinds = {unit["unit_id"]: unit["kind"] for unit in g5.pack["manifest"]["units"]}
+        auto = {uid: meta for uid, meta in metas.items() if meta["auto_included"]}
+        assert [kinds[uid] for uid in auto] == ["global"]          # 只有 global 是自动加入的
+        reason = next(iter(auto.values()))["inclusion_reason"]
+        assert "全局配置" in reason and "口令文件" in reason
+        # 理由不得回显任何句柄：repo_id / unit_id 都不许出现
+        for handle in ("default", "r2", *metas):
+            assert handle not in reason
+        # 显式勾选的 default 不被标成「自动加入」
+        explicit = next(meta for uid, meta in metas.items() if kinds[uid] == "repo")
+        assert explicit["auto_included"] is False
+        assert "inclusion_reason" not in explicit
+
+        # G4：r2 是 rclone 后端仓库，不带 global 就拿不到 conf
+        g4 = await site_restore.export_site_pack(app, PASSWORD, units=["r2"])
+        assert sorted(unit["kind"] for unit in g4.pack["manifest"]["units"]) == ["global", "repo"]
+        assert g4.pack["manifest"]["totals"]["repos"] == 1        # 只带 r2，不带 default
+        # 明确不要 conf 时 G4 不成立（用户显式选择不带 rclone 配置）
+        no_conf = await site_restore.export_site_pack(
+            app, PASSWORD, units=["r2"], include_rclone=False
+        )
+        assert [unit["kind"] for unit in no_conf.pack["manifest"]["units"]] == ["repo"]
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_selection_structural_mirror_gap_is_422(tmp_path):
+    """真结构性断链（任务引用的镜像仓在源机不存在）→ 422，自动闭包补不上也不静默放行。"""
+    from app.errors import SitePackInvalidError
+
+    app = await _new_app(tmp_path)
+    try:
+        await app.state.db.write(
+            "UPDATE backup_tasks SET mirror_repo_ids = ? WHERE id = 3", ('["ghost"]',)
+        )
+        with pytest.raises(SitePackInvalidError) as excinfo:
+            await site_restore.export_site_pack(app, PASSWORD, units=["default"])
+        assert excinfo.value.status == 422
+        assert any(
+            item["code"] == "MIRROR_REPO_MISSING" for item in excinfo.value.data["missing"]
+        )
+    finally:
+        await app.state.db.close()
+
+
+async def test_export_without_rclone_does_not_gate_on_conf_passphrase(tmp_path):
+    """不带 rclone 文件面就不采集 conf：口令不可读不该拦住「本来不带 conf」的导出。
+
+    一旦闭包把 global 带进来（G4），conf 就必须随包走——那时口令不可读才是真缺口，
+    fail-closed 必须拦住（同一个开关的两种正确表现）。
+    """
+    app = await _new_app(tmp_path)
+    (tmp_path / "rclone.conf").write_bytes(
+        b"# Encrypted rclone configuration File\nRCLONE_ENCRYPT_V0:\nAAAA\n"
+    )
+    try:
+        await _add_second_repo(app, passfile=True)
+        report = await site_restore.export_site_pack(
+            app, PASSWORD, units=["r2"], include_rclone=False
+        )
+        assert [unit["kind"] for unit in report.pack["manifest"]["units"]] == ["repo"]
+        # 反过来：要带 conf（global 被自动闭包加入）时，口令不可读必须拒绝
+        with pytest.raises(SitePassfileIncompleteError) as excinfo:
+            await site_restore.export_site_pack(app, PASSWORD, units=["r2"])
+        assert "配置口令" in excinfo.value.message
+    finally:
+        await app.state.db.close()
+
+
 async def test_no_new_error_codes_in_w4(tmp_path):
     assert len(ERROR_STATUS) == 35
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
@@ -264,6 +441,25 @@ def test_stage_upload_returns_expiry_and_cleans_expired(tmp_path, monkeypatch):
     assert (root / f"{info.pack_id}.json").is_file()
     # 权限 0600
     assert oct((root / f"{info.pack_id}.pack").stat().st_mode & 0o777) == "0o600"
+
+
+def test_stage_upload_rejects_pack_over_limit(tmp_path, monkeypatch):
+    """P1-7：上传侧必须按 settings.site_pack_max_bytes 拒绝超大包（不能只在导出侧拦）。
+
+    旧实现里 `site_pack_max_bytes` 是零引用的死字段——别人给的超大包会被原样写进
+    系统临时目录。这里把上限调到 16 字节，任何真实包都超。
+    """
+    settings = _settings(tmp_path)
+    settings.site_pack_max_bytes = 16
+    monkeypatch.setattr(restore_fs, "staging_root", lambda _s: tmp_path / "stage")
+    pack = {"format": "restic-web-site-backup", "version": 3, "x": 1}
+
+    with pytest.raises(ValidationError) as excinfo:
+        site_restore.stage_upload(settings, pack)
+
+    assert excinfo.value.data["reason"] == "pack_too_large"
+    assert excinfo.value.data["limit_bytes"] == 16
+    assert list((tmp_path / "stage").glob("*.pack")) == []  # 一个字节都不落盘
 
 
 def test_read_staged_verifies_sha256_and_lazy_cleans(tmp_path, monkeypatch):

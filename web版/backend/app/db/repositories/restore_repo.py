@@ -158,6 +158,11 @@ class RestoreRepo:
 
         用 transaction 包住多次 SELECT，保证返回的计数与活跃作业属于同一时刻
         （沿用 W11 迁入本模块的 dump_state 一致快照口径）。
+
+        P0-3 追加两项「覆盖项能不能说出被替换了什么」的原料（都只有计数 / 键名，
+        不含任何凭据值）：``repo_stats``（每仓库的任务数与历史作业数）与
+        ``config_keys_with_value``（**有值**的配置键名，供上层用 ``crypto.owner_of``
+        归桶——归属判定不在本模块，避免第二份 cred 前缀实现）。
         """
         async with self._db.transaction():
             version_row = await self._db.fetch_one("PRAGMA user_version")
@@ -181,17 +186,48 @@ class RestoreRepo:
                 tuple(ACTIVE_JOB_STATUSES),
             )
             admin_present = await self._scalar("SELECT COUNT(*) FROM admin_account") > 0
+            repo_stats = await self._per_repo_counts()
+            config_keys_with_value = tuple(
+                str(row["key"])
+                for row in await self._db.fetch_all(
+                    "SELECT key FROM config WHERE value IS NOT NULL AND value != '' ORDER BY key"
+                )
+            )
         return {
             "schema_version": int(version_row[0]) if version_row else 0,
             "counts": counts,
             "repo_ids": tuple(repo_ids),
+            "repo_stats": repo_stats,
+            "config_keys_with_value": config_keys_with_value,
             "active_jobs": [dict(row) for row in active_rows],
             "admin_present": admin_present,
         }
 
+    async def _per_repo_counts(self) -> dict[str, dict[str, int]]:
+        """每仓库的任务数 / 历史作业数（覆盖项「将被替换：N 任务」的原料）。"""
+        stats: dict[str, dict[str, int]] = {}
+        for table, bucket in (("backup_tasks", "tasks"), ("jobs", "jobs")):
+            rows = await self._db.fetch_all(
+                f"SELECT repo_id, COUNT(*) AS n FROM {table} GROUP BY repo_id"
+            )
+            for row in rows:
+                repo_id = str(row["repo_id"])
+                stats.setdefault(repo_id, {"tasks": 0, "jobs": 0})[bucket] = int(row["n"])
+        return stats
+
     async def _scalar(self, sql: str) -> int:
         row = await self._db.fetch_one(sql)
         return int(row[0]) if row else 0
+
+    async def repo_ids(self) -> tuple[str, ...]:
+        """在用仓库标识清单（导出侧「勾选是否落在真实仓库上」的前置校验，零写入）。
+
+        只读 id 一列：导出要在读口令文件**之前**就判掉未知标识，否则「勾了一个不存在
+        的仓库」会被下游误报成「该仓库缺口令文件」。
+        """
+        async with self._db.transaction():
+            rows = await self._db.fetch_all("SELECT id FROM repos ORDER BY id")
+        return tuple(str(row["id"]) for row in rows)
 
     async def dump_state(self) -> dict[str, Any]:
         """导出侧一致快照（W11：从旧 SiteRepo 迁入，v2 唯一只读快照入口）。
@@ -529,15 +565,82 @@ class RestoreRepo:
         )
         return dict(row) if row is not None else None
 
-    async def active_runs(self) -> list[dict[str, Any]]:
-        """活跃作业（互斥双保险之表内 status='running' / pending；JOB_CONFLICT 用）。"""
+    async def active_runs(self, *, exclude_run_id: str | None = None) -> list[dict[str, Any]]:
+        """活跃作业（互斥双保险之表内 status='running' / pending；JOB_CONFLICT 用）。
+
+        Args:
+            exclude_run_id: 要排除的作业 id。E75 的执行路径是「先建 pending run 再
+                跑 apply」，不复核时排除自己就会命中自身、每次 apply 都 409 并留下
+                永远 pending 的幽灵行（P0-2）；调用方必须传本次 run_id。
+        """
         placeholders = ", ".join("?" * len(RUN_ACTIVE))
-        rows = await self._db.fetch_all(
+        sql = (
             "SELECT id, kind, status, created_at FROM site_restore_runs "
-            f"WHERE status IN ({placeholders}) ORDER BY created_at",
-            tuple(RUN_ACTIVE),
+            f"WHERE status IN ({placeholders})"
         )
+        params: list[Any] = list(RUN_ACTIVE)
+        if exclude_run_id:
+            sql += " AND id != ?"
+            params.append(exclude_run_id)
+        rows = await self._db.fetch_all(sql + " ORDER BY created_at", tuple(params))
         return [dict(row) for row in rows]
+
+    async def finish_run_for_point(
+        self,
+        restore_point_id: str,
+        *,
+        status: str,
+        report_json: str,
+        error: str | None = None,
+    ) -> None:
+        """把绑定到该恢复点的活跃 run 置终态（崩溃收敛 P0-6：不许残留 pending/running）。
+
+        只动 ``status IN RUN_ACTIVE`` 的行：已经是终态的行（例如 apply 成功后的
+        success）不被启动期收敛改写。
+        """
+        placeholders = ", ".join("?" * len(RUN_ACTIVE))
+        await self._db.write(
+            "UPDATE site_restore_runs SET status = ?, report_json = ?, error = ?, "
+            f"finished_at = ? WHERE restore_point_id = ? AND status IN ({placeholders})",
+            (status, report_json, error, utc_iso(), restore_point_id, *RUN_ACTIVE),
+        )
+
+    async def interrupt_stale_runs(self, *, report_json: str, error: str) -> None:
+        """启动期把所有活跃 run 置 interrupted（P0-6 兜底：崩溃在恢复点创建之前）。
+
+        plan 表与后台任务都在进程内存里，进程退出即无存活执行者 —— 启动期看到的
+        pending/running 行必然是上一次进程的残留，若不清掉会永久阻塞后续 apply
+        （P0-2 的同源后果）。
+        """
+        placeholders = ", ".join("?" * len(RUN_ACTIVE))
+        await self._db.write(
+            "UPDATE site_restore_runs SET status = 'interrupted', report_json = ?, "
+            f"error = ?, finished_at = ? WHERE status IN ({placeholders})",
+            (report_json, error, utc_iso(), *RUN_ACTIVE),
+        )
+
+    async def admin_password_hash(self) -> str | None:
+        """当前管理员口令哈希（apply 自检只比 hash，永不比明文）。
+
+        列名直取 ``row["password_hash"]``（sqlite3.Row 支持键取值）：用 ``dict(row).get``
+        兜底会把「SQL 选错列」这类真实缺陷变成静默 None，进而让 admin 自检永远跳过。
+        """
+        row = await self._db.fetch_one(
+            "SELECT password_hash FROM admin_account WHERE id = 1"
+        )
+        if row is None:
+            return None
+        value = row["password_hash"]
+        return str(value) if value else None
+
+    async def read_point_state(self, write_set: WriteSet) -> dict[str, Any]:
+        """按恢复点写集读**当前** DB 行（崩溃收敛 P0-6 的读侧，只读零写入）。
+
+        与 :meth:`snapshot_write_set` 同源同口径（同一份 write_set → 同一批行），
+        故 ``converge_on_startup`` 可以把返回值与恢复点的 ``db.json.tables`` /
+        ``db.json.target`` 直接逐表比对：抄集 = 写集 = 比对集。
+        """
+        return await self.snapshot_write_set(write_set)
 
     async def clear_sessions(self) -> None:
         """触碰 admin 单元时清空会话（R-028-10；A1 唯一 SQL 出口）。

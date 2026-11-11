@@ -1494,8 +1494,12 @@ class ConfigImportReport(_Base):
 class SitePackExportRequest(_Base):
     """E69 v3 包导出：口令 + 可选单元清单 + rclone 开关。
 
-    units 为 None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；
-    显式空列表由服务层 422 拒绝（R-028-03）。单元标识是不透明句柄，不回显真实 repo_id。
+    ``units`` 的勾选口径是 **owner 标识**：仓库单元的 ``repo_id``、固定单元的
+    ``"global"`` / ``"admin"``——因为 unit_id 由导出时新生成的随机 salt 派生，包还不
+    存在时前端不可能预知（返回的包 / manifest 里仍是 unit_id，那是不可见句柄口径）。
+    None = 全选（整站接管预设走同一条 plan→apply 路径，无第二条代码路径）；显式空列表
+    由服务层 422 拒绝（R-028-03）。缺失的必需依赖由服务端自动闭合并写入单元 meta 块的
+    ``auto_included`` / ``inclusion_reason``（R-028-02/14），前端据此醒目标记。
     """
 
     password: str = Field(min_length=10, max_length=256)

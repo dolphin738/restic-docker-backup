@@ -19,7 +19,8 @@
   报告「已自动收敛到操作前」；都不等 → 明确告知需人工处置，不自动执行任何写。
 - **逐单元 verify**：repo 单元自检含「能连上仓库」；admin 只比 password_hash 字符串
   （永不比明文）。单单元写入失败只回退该单元并继续后续单元；整体中止仅发生在
-  「前置条件失效」（如口令目录突然不可写）。
+  「前置条件失效」（如口令目录突然不可写）。任一单元自检失败 → run 记 ``failed``，
+  恢复点仍 ``committed``/``available``（R-028-08：run failed 但恢复点可回滚）。
 
 错误码口径（硬约束 4）：W8 已立 SITE_PLAN_STALE / SITE_PACK_LEGACY
 （ERROR_STATUS 35）。plan 失效类复核（换包 / 目标变 / 过期）抛 409 SITE_PLAN_STALE +
@@ -34,13 +35,25 @@ C8（时间语义只走 utils/time）；阻塞 IO 由 asyncio.to_thread 卸载�
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.constants import (
+    FAILURE_KIND_CREDENTIALS,
+    FAILURE_KIND_LOCKED,
+    FAILURE_KIND_NETWORK,
+    FAILURE_KIND_NOT_INITIALIZED,
+    FAILURE_KIND_PASSWORD,
+    FAILURE_KIND_TIMEOUT,
+    FAILURE_KIND_UNKNOWN,
+)
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import (
     InternalError,
@@ -50,6 +63,7 @@ from app.errors import (
     SitePlanStaleError,
 )
 from app.services import restore_fs, site_restore_plan
+from app.services.pack_v3 import manifest_sha256
 from app.services.site_restore_plan import (
     STALE_PACK,
     STALE_TARGET,
@@ -59,13 +73,20 @@ from app.services.site_restore_plan import (
     assert_plan_fresh,
 )
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "ApplyReport",
     "ConvergenceResult",
+    "ProbeOutcome",
     "apply_site_restore",
     "converge_on_startup",
+    "converge_on_startup_async",
     "normalize_rows_digest",
+    "preflight_restore",
+    "probe_failure_reason",
     "snapshot_restore_files",
+    "write_restored_files",
 ]
 
 _SHORT_LEN = 12
@@ -120,6 +141,46 @@ class ConvergenceResult:
     point: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class ProbeOutcome:
+    """逐单元连通性探测结果（P0-5）。
+
+    路由注入的实现把 ``ResticCmd.probe`` 的 ``ProbeResult`` 翻成本类型；测试可以
+    直接注入 bool（真值即通过），故 :func:`_normalize_outcome` 兼容两种形状。
+    """
+
+    ok: bool
+    reason: str = "ok"
+    detail: str = ""
+
+
+# 失败三分类（密码类 / 存储不可达 / 仓库不存在）的展示文案——分类本身由
+# restic.failure_kind 给（不在这里重写关键字匹配，避免第二份判定）。
+_FAILURE_REASON: dict[str, str] = {
+    FAILURE_KIND_PASSWORD: "仓库口令错误（密码文件与仓库不匹配）",
+    FAILURE_KIND_CREDENTIALS: "仓库凭据缺失或无效（对象存储凭据不可用）",
+    FAILURE_KIND_NOT_INITIALIZED: "仓库不存在或未初始化",
+    FAILURE_KIND_NETWORK: "存储不可达（网络或端点地址错误）",
+    FAILURE_KIND_TIMEOUT: "存储不可达（探测超时）",
+    FAILURE_KIND_LOCKED: "仓库锁残留，需先解锁",
+    FAILURE_KIND_UNKNOWN: "仓库连通性校验失败",
+}
+
+
+def probe_failure_reason(kind: str) -> str:
+    """把 restic 失败分类翻成「密码类 / 存储不可达 / 仓库不存在」口径的用户文案。"""
+    return _FAILURE_REASON.get(kind, _FAILURE_REASON[FAILURE_KIND_UNKNOWN])
+
+
+def _normalize_outcome(outcome: Any) -> tuple[bool, str]:
+    """探测回调结果的统一解读（ProbeOutcome 或 bool 两种形状）。"""
+    if isinstance(outcome, ProbeOutcome):
+        return outcome.ok, ("ok" if outcome.ok else (outcome.reason or "仓库连通性校验失败"))
+    if outcome:
+        return True, "ok"
+    return False, probe_failure_reason(FAILURE_KIND_UNKNOWN)
+
+
 def normalize_rows_digest(rows: list[dict[str, Any]] | None, *, sort_key: str) -> str:
     """规范化 sha256（行按主键排序、键排序、忽略运行期列），与 W3 同口径。"""
     import hashlib
@@ -139,8 +200,36 @@ _VOLATILE = frozenset({"updated_at", "last_run_at", "last_seen_at", "dry_run_pen
 # ---------------------------------------------------------------- 四道复核
 
 
-async def _preflight(app: Any, entry: PlanEntry, table: PlanTable) -> None:
-    """apply 四道复核（缺一即拒）；③ 由调用方先做（会真丢 DEK），这里做 ①②④。"""
+def _recompute_present_units(entry: PlanEntry, probe: dict[str, Any]) -> list[dict[str, Any]]:
+    """复核②的重探测：用**当前** probe 重算 present_units（不复用 plan 时快照）。
+
+    present_units 由 owner 指纹与目标机已有指纹集合比对得出（P0-3），故 apply 侧能
+    在不解 data 块的前提下重算。meta 已丢（plan 过期 / 已被 drop_dek）时退回快照，
+    避免把「取不到」误判成「目标机变了」。
+    """
+    opened = entry.opened
+    if opened is None or not entry.unit_blocks:
+        return list(entry.present_units)
+    catalog = site_restore_plan.unit_catalog(
+        list(opened.manifest.get("units") or ()), entry.unit_blocks
+    )
+    salt = entry.pack_salt or str(opened.manifest.get("salt") or "")
+    return site_restore_plan.unit_present_rows(catalog, probe, salt)
+
+
+async def _preflight(
+    app: Any,
+    entry: PlanEntry,
+    table: PlanTable,
+    *,
+    exclude_run_id: str | None = None,
+) -> None:
+    """apply 四道复核（缺一即拒）；③ 由调用方先做（会真丢 DEK），这里做 ①②④。
+
+    Args:
+        exclude_run_id: 本次执行的 run id（E75 先建 run 再执行，复核活跃作业时
+            必须排除自己，否则每次 apply 都命中自身 → 409 + 幽灵 pending，P0-2）。
+    """
     settings = app.state.settings
     # ① 暂存文件 sha256 仍等于 pack_sha256（防换包）。
     #    直接读原始字节比对（不经 read_staged 的 sha256 懒清扫），才能把「失联」
@@ -159,11 +248,12 @@ async def _preflight(app: Any, entry: PlanEntry, table: PlanTable) -> None:
         table.drop(entry.pack_id)
         raise SitePlanStaleError(stale=[STALE_PACK], action="reupload")
 
-    # ② 重算 target_fingerprint（目标机未变）；复用 W5 的 present_units 与同款构造，
-    #    保证 plan 与 apply 两侧口径完全一致（否则永远不等会误拒）。
+    # ② 重算 target_fingerprint（目标机未变）：**用当前探测结果重算 present_units**。
+    #    旧实现复用 plan 时的 entry.present_units → 复核②退化成「和上一次自己比」，
+    #    目标机中间被改也不会被拦下（P1-3）。
     repo = RestoreRepo(app.state.db)
     probe = await repo.plan_probe()
-    current_target = _target_fingerprint(probe, list(entry.present_units))
+    current_target = _target_fingerprint(probe, _recompute_present_units(entry, probe))
     if current_target != entry.target_fingerprint:
         raise SitePlanStaleError(
             stale=[STALE_TARGET], action="replan", changed_units=[],
@@ -171,7 +261,7 @@ async def _preflight(app: Any, entry: PlanEntry, table: PlanTable) -> None:
         )
 
     # ④ 无 running/pending 全站恢复作业 + 无活跃 jobs
-    active_runs = await repo.active_runs()
+    active_runs = await repo.active_runs(exclude_run_id=exclude_run_id)
     if active_runs:
         raise JobConflictError(
             "已有全站恢复作业进行中", data={"run_id": active_runs[0]["id"]}
@@ -181,6 +271,16 @@ async def _preflight(app: Any, entry: PlanEntry, table: PlanTable) -> None:
             "有 running/pending 作业，恢复已中止",
             data={"active_jobs": [dict(row) for row in probe["active_jobs"]]},
         )
+
+
+async def preflight_restore(app: Any, entry: PlanEntry, table: PlanTable) -> None:
+    """E75 **建 run 之前**的四道复核（P0-2：自冲突根因是「先建 run 再复核」）。
+
+    路由先调本函数通过后再 create_run；apply 内部仍会带着 ``exclude_run_id`` 复核
+    一遍——两次之间目标机可能变化，且直接调 apply 的调用方（测试 / 未来内部调用）
+    必须同样被保护。
+    """
+    await _preflight(app, entry, table)
 
 
 # ---------------------------------------------------------------- 写集重建 / 数据块
@@ -270,6 +370,112 @@ def snapshot_restore_files(settings: Any, repo_ids: tuple[str, ...]) -> dict[str
     return files
 
 
+def _load_block(blocks: dict[str, bytes]) -> dict[str, Any]:
+    """把单元 data 块解成 dict（坏块按空处理，由 verify 兜住）。"""
+    raw = blocks.get("data", b"")
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _repo_passfiles(
+    entry: PlanEntry, data_blocks: dict[str, dict[str, bytes]]
+) -> dict[str, bytes]:
+    """``unit_id → 仓库口令字节`` 还原成 ``repo_id → 字节``（P0-1 的落盘前提）。
+
+    envelope 的 ``repo_passphrases`` 用不透明 ``unit_id`` 作键（R-028-02：标识对用户
+    不可见），而口令文件必须落到 ``settings.passfile_path(repo_id)``。真实 ``repo_id``
+    只在该单元自己的 data 块 ``repos[].id`` 里——一个仓库单元恰含一个仓库。
+
+    **fail-closed**：以下三种情况一律 422 而不是静默跳过——静默跳过就是
+    「有仓库行、无密码文件」，正是 P0-1 的后果（仓库全连不上）：
+    ① 选中的 repo 单元在 envelope 里没有口令；② 其 data 块解不出恰好一个 repo_id；
+    ③ 两个单元映射到同一个 repo_id（口令归属自相矛盾）。
+    """
+    kinds = {
+        str(unit.get("unit_id")): str(unit.get("kind") or "")
+        for unit in (entry.opened.manifest.get("units") or ())
+    }
+    resolved: dict[str, bytes] = {}
+    for unit_id in entry.selected_unit_ids:
+        if kinds.get(unit_id) != "repo":
+            continue
+        secret = entry.repo_passphrases.get(unit_id)
+        if not secret:
+            raise SitePackInvalidError(
+                "备份包缺少该仓库的口令，恢复后仓库不可读；请重新导出包",
+                data={"reason": "repo_passphrase_missing"},
+            )
+        repo_ids = [
+            str(row.get("id") or "")
+            for row in (_load_block(data_blocks.get(unit_id, {})).get("repos") or ())
+            if str(row.get("id") or "")
+        ]
+        if len(repo_ids) != 1:
+            raise SitePackInvalidError(
+                "备份包仓库单元结构与口令映射不一致，恢复已中止（未写入任何数据）",
+                data={"reason": "repo_passphrase_unmapped", "count": len(repo_ids)},
+            )
+        repo_id = repo_ids[0]
+        if repo_id in resolved and resolved[repo_id] != secret:
+            raise SitePackInvalidError(
+                "备份包内两个单元指向同一仓库但口令不一致，恢复已中止",
+                data={"reason": "repo_passphrase_conflict"},
+            )
+        resolved[repo_id] = secret
+    return resolved
+
+
+def _global_conf_bytes(data_blocks: dict[str, dict[str, bytes]]) -> bytes | None:
+    """global 单元的 rclone.conf 字节（None = 包内未携带，目标侧不动）。
+
+    只有 global 单元的 data 块带 ``rclone_conf_b64``（配置不是口令，可以在 data 块）；
+    ``rclone.pass`` 不在这里取（§13.1 裁决：口令只走 envelope）。
+    """
+    for _unit_id, blocks in sorted(data_blocks.items()):
+        blob = _load_block(blocks).get("rclone_conf_b64")
+        if not isinstance(blob, str) or not blob:
+            continue
+        try:
+            return base64.b64decode(blob)
+        except (binascii.Error, ValueError):
+            logger.warning("恢复包的 rclone.conf 块无法解码，跳过 conf 落盘")
+            return None
+    return None
+
+
+def write_restored_files(
+    settings: Any, entry: PlanEntry, data_blocks: dict[str, dict[str, bytes]]
+) -> dict[str, int]:
+    """把恢复出的凭据落盘（P0-1）：口令文件 / rclone.conf / rclone.pass。
+
+    没有这一步，恢复结果是「有仓库行、无密码文件」——仓库全连不上，verify 也永远
+    失败，所以本函数必须在 verify 之前、DB 事务提交之后执行（事务回滚时文件不该先
+    动）。全部走 :func:`restore_fs.atomic_write_bytes`（0600，目录 0700）。
+
+    Returns:
+        各类落盘计数（只含数量，不含任何凭据值，可直接进日志 / 报告）。
+    """
+    written = {"passfiles": 0, "conf": 0, "rclone_pass": 0}
+    for repo_id, secret in sorted(_repo_passfiles(entry, data_blocks).items()):
+        restore_fs.atomic_write_bytes(settings.passfile_path(repo_id), secret)
+        written["passfiles"] += 1
+    conf = _global_conf_bytes(data_blocks)
+    if conf is not None and settings.rclone_config:
+        restore_fs.atomic_write_bytes(Path(str(settings.rclone_config)), conf)
+        written["conf"] = 1
+    if entry.rclone_pass is not None:
+        from app.services.rclone_crypto import resolve_pass_path
+
+        restore_fs.atomic_write_bytes(resolve_pass_path(settings), entry.rclone_pass)
+        written["rclone_pass"] = 1
+    return written
+
+
 def _unit_display_names(entry: PlanEntry, unit_ids: list[str]) -> list[str]:
     """恢复点 / 审计用的单元名一律取 meta 块 display_name（R-028-02：标识不可见）。
 
@@ -298,13 +504,22 @@ async def apply_site_restore(
     restic_probe: Any = None,
     run_id: str | None = None,
 ) -> ApplyReport:
-    """异步作业入口：四道复核 → 恢复点 → 单事务替换 → verify → 热生效。
+    """异步作业入口：四道复核 → 恢复点 → 单事务替换 → verify → 热生效 → run 终态。
+
+    **run 终态口径**（R-028-08）：任一单元 ``ok=false`` → run 记 ``failed``，但恢复点
+    仍 ``phase=committed`` / ``status=available``——即「run failed 但恢复点可回滚」：
+    失败说明这台机器恢复后未必能用（仓库连不上 / 管理员哈希不一致），而写入本身已按
+    单元原子完成，整体回滚只损失一次恢复点操作。``report.units[]`` 保留逐单元明细与
+    分类文案（不含哈希 / 凭据 / 口令），取消仍记 ``interrupted`` 并原样抛
+    ``CancelledError``。
 
     Args:
         app: FastAPI 实例（app.state.settings / db / config_repo / scheduler / restic）。
         plan_fingerprint: W5 plan 回执的指纹。
         table: 进程内存 plan 表（测试注入；生产取 get_plan_table()）。
-        restic_probe: 逐单元「能连上仓库」探测回调（测试注入；W8 接 ResticCmd.build）。
+        restic_probe: 逐单元「能连上仓库」探测回调
+            ``(repo_id, repo_url) -> ProbeOutcome | bool``（E75 由路由注入
+            ``ResticCmd.probe("snapshots", ...)``；测试可直接注入 bool）。
         run_id: W8 路由为「立即回执」先建的作业 id；传入则跳过 create_run，直接
             update 该行（不产生第二条记录）。
 
@@ -314,7 +529,8 @@ async def apply_site_restore(
     plan_table = table if table is not None else site_restore_plan.get_plan_table()
     # ③ plan 未过期（过期即真丢 DEK + 409 stale）
     entry = assert_plan_fresh(plan_table, plan_fingerprint)
-    await _preflight(app, entry, plan_table)
+    # ①②④；E75 传入的 run_id 必须排除（否则命中自己建的那行 pending，P0-2）
+    await _preflight(app, entry, plan_table, exclude_run_id=run_id)
 
     settings = app.state.settings
     repo = RestoreRepo(app.state.db)
@@ -331,7 +547,9 @@ async def apply_site_restore(
     old_rows = await repo.snapshot_write_set(write_set)
     before_digest = await repo.untouched_digest(write_set)
     files = await asyncio.to_thread(snapshot_restore_files, settings, tuple(write_set.repo_ids))
-    manifest_short = entry.opened.manifest.get("created_at", "")[:_SHORT_LEN]
+    # 短码五处同源（P0-8）：导出 / plan / 恢复点 / 报告 / 审计一律取 manifest 的
+    # sha256 前 12 位；不能用 created_at（那会得到 "2026-11-11T0" 这种非指纹前缀）。
+    manifest_short = manifest_sha256(entry.opened.manifest)[:_SHORT_LEN]
 
     # W8 路由先把 run_id 回给前端（E76 续看），故允许外部传入；None 时保持 W1–W7
     # 单测口径（自己 create_run）。
@@ -344,10 +562,11 @@ async def apply_site_restore(
     report = ApplyReport(
         run_id=run_id, status="running", manifest_short=manifest_short, restore_point_id=None
     )
-    await repo.update_run_report(run_id, report.as_run_report(), status="running")
 
     point_id: str | None = None
     try:
+        # run 置 running 也在 try 内：否则这一步失败会留下永远 pending 的幽灵行（P0-2）
+        await repo.update_run_report(run_id, report.as_run_report(), status="running")
         # 建恢复点（phase=pending），db.json 存旧行 + 目标行
         point_id = await asyncio.to_thread(
             restore_fs.create_restore_point,
@@ -370,6 +589,14 @@ async def apply_site_restore(
             counts = await repo.replace_unit(tx, write_set, state)
         report.write_counts = counts
 
+        # P0-1：凭据文件落盘。必须在 verify 之前——verify 靠 RESTIC_PASSWORD_FILE
+        # 连仓库，而「有仓库行、无口令文件」正是本缺陷的后果。
+        written = await asyncio.to_thread(write_restored_files, settings, entry, data_blocks)
+        logger.info(
+            "恢复凭据已落盘：passfiles=%s conf=%s rclone_pass=%s",
+            written["passfiles"], written["conf"], written["rclone_pass"],
+        )
+
         # 机器闸门③：未触碰面 sha256 前后对比
         after_digest = await repo.untouched_digest(write_set)
         report.untouched_ok = before_digest == after_digest
@@ -380,15 +607,12 @@ async def apply_site_restore(
             )
 
         # 逐单元 verify（repo 含「能连上仓库」；admin 只比 password_hash 字符串）
+        admin_hash = await repo.admin_password_hash() if write_set.admin else None
         for unit_id in selected_ids:
-            unit_data: dict[str, Any] = {}
-            raw = data_blocks.get(unit_id, {}).get("data", b"")
-            if raw:
-                try:
-                    unit_data = json.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    unit_data = {}
-            ok, reason = await _verify_unit(unit_id, unit_data, restic_probe)
+            unit_data = _load_block(data_blocks.get(unit_id, {}))
+            ok, reason = await _verify_unit(
+                unit_id, unit_data, restic_probe, admin_hash=admin_hash
+            )
             report.units.append({"unit_id": unit_id, "ok": ok, "reason": reason})
 
         # 成功 → 纯标记修复 committed + 淘汰第 4 代
@@ -403,12 +627,42 @@ async def apply_site_restore(
 
         # 热生效（逐个钩子独立 try，一个失败不拖垮其余）
         await _hot_reload(app, write_set)
+
+        # run 终态按**逐单元自检结果**判定（R-028-08）：任一单元 ok=false 即 failed。
+        # 数据已按单元写入、恢复点已 committed（可整体回滚），所以「run failed 但恢复点
+        # 可回滚」是自洽的：失败的是「这台机器能不能用起来」，不是「写了半截」。
+        # 文案只写分类结果与计数，绝不带哈希 / 凭据 / 口令（S3）。
+        failed_units = [unit for unit in report.units if not unit["ok"]]
+        if failed_units:
+            report.status = "failed"
+            report.error = _verify_failed_error(failed_units, len(report.units))
+            await repo.update_run_report(
+                run_id, report.as_run_report(), status="failed",
+                restore_point_id=point_id, error=report.error, finish=True,
+            )
+            logger.warning(
+                "全站恢复已写入但自检未通过：failed_units=%s/%s point=%s",
+                len(failed_units), len(report.units), point_id,
+            )
+            return report
+
         report.status = "success"
         await repo.update_run_report(
             run_id, report.as_run_report(), status="success",
             restore_point_id=point_id, finish=True,
         )
         return report
+    except asyncio.CancelledError:
+        # 取消不是「失败」：落 interrupted 后**原样抛出**，让取消语义继续向上传播
+        # （旧实现把 CancelledError 包成 InternalError，取消被吞掉且状态记成 failed）。
+        report.status = "interrupted"
+        report.error = "恢复作业被中断"
+        with contextlib.suppress(Exception):
+            await repo.update_run_report(
+                run_id, report.as_run_report(), status="interrupted",
+                restore_point_id=point_id, error=report.error, finish=True,
+            )
+        raise
     except BaseException as exc:
         # 单单元失败不整体中止的语义由 replace_unit 的 ValueError 承担；整体失败
         # 只发生在前置条件失效 / 校验失败，此时事务已回滚，恢复点保留供启动期收敛。
@@ -433,23 +687,63 @@ def _safe_error(exc: BaseException) -> str:
     return str(message)[:300]
 
 
+def _verify_failed_error(failed: list[dict[str, Any]], total: int) -> str:
+    """自检失败时 run.error 的文案（R-028-08）：分类 + 计数 + 可回滚指引。
+
+    只拼 ``_verify_unit`` 给出的**分类文案**（如「仓库口令错误（密码文件与仓库不匹配）」）
+    与计数，绝不带哈希值 / 凭据值 / 口令 / 包原文（S3）。
+    """
+    reasons: list[str] = []
+    for unit in failed:
+        reason = str(unit.get("reason") or "自检未通过")
+        if reason not in reasons:
+            reasons.append(reason)
+    text = f"{len(failed)}/{total} 个恢复单元自检未通过：{'；'.join(reasons[:3])}"
+    if len(reasons) > 3:
+        text += "（其余单元失败原因同类）"
+    return f"{text}。数据已写入且恢复点可用，可整体回滚到恢复前。"[:300]
+
+
 async def _verify_unit(
-    unit_id: str, unit_data: dict[str, Any], restic_probe: Any
+    unit_id: str,
+    unit_data: dict[str, Any],
+    restic_probe: Any,
+    *,
+    admin_hash: str | None = None,
 ) -> tuple[bool, str]:
     """逐单元自检：repo 单元含「能连上仓库」；admin 只比 password_hash 字符串。
 
     unit_id 是不透明句柄（与真实 repo_id 无字面关系），故按**该单元自己的 data 块**
-    里的 repos 行做探测，不用 unit_id 去猜 repo_id。
+    里的 repos 行（id + url）做探测，不用 unit_id 去猜 repo_id。
+
+    Args:
+        restic_probe: ``(repo_id, repo_url) -> ProbeOutcome | bool``；None 表示调用方
+            没有提供探测能力（测试专用），此时不做连通性判定。
+        admin_hash: 恢复后从 DB 读回的管理员口令哈希；包内行与它不等即判失败
+            （恢复出「登录不了的管理员」比失败更糟）。永不比对明文。
     """
     if restic_probe is not None:
         for row in unit_data.get("repos") or ():
+            if not isinstance(row, dict):
+                continue
             rid = str(row.get("id") or "")
+            if not rid:
+                continue
+            url = str(row.get("url") or "")
             if asyncio.iscoroutinefunction(restic_probe):
-                ok = await restic_probe(rid)
+                outcome = await restic_probe(rid, url)
             else:
-                ok = restic_probe(rid)
+                outcome = restic_probe(rid, url)
+            ok, reason = _normalize_outcome(outcome)
             if not ok:
-                return False, "仓库连通性校验失败（密码 / 存储不可达 / 仓库不存在）"
+                return False, reason
+
+    admin_row = unit_data.get("admin_account")
+    if isinstance(admin_row, dict) and admin_row.get("password_hash"):
+        if admin_hash is None:
+            return False, "管理员账号未落库（恢复后无法登录）"
+        if str(admin_row["password_hash"]) != str(admin_hash):
+            return False, "管理员口令哈希与包内不一致"
     return True, "ok"
 
 
@@ -490,7 +784,8 @@ def converge_on_startup(
 
     Args:
         settings: 运行期配置。
-        db_state: 当前 DB 写集行（测试注入；生产由 W8 lifespan 从 RestoreRepo 读）。
+        db_state: 当前 DB 写集行（测试注入；生产走 :func:`converge_on_startup_async`，
+            由它按**每个恢复点自己的 write_set** 从 RestoreRepo 读）。
             为 None 时只做「现场判定」——返回需人工处置，不自动执行任何写。
 
     Returns:
@@ -503,36 +798,128 @@ def converge_on_startup(
         if point is None:
             results.append(ConvergenceResult(pid, CONV_MANUAL, "恢复点内容损坏，需人工处置"))
             continue
-        snapshot = point["db"]
-        target = snapshot.get("target") or {}
-        old = snapshot.get("tables") or {}
-        if db_state is None:
-            results.append(
-                ConvergenceResult(pid, CONV_MANUAL, "无法读取 DB 现场，需人工处置", point)
-            )
-            continue
+        results.append(_decide_convergence(settings, pid, point, db_state))
+    return results
 
-        target_matches = _db_matches(db_state, target)
-        old_matches = _db_matches(db_state, old)
-        if target_matches:
-            restore_fs.mark_restore_point(settings, pid, phase=restore_fs.PHASE_COMMITTED)
-            results.append(
-                ConvergenceResult(pid, CONV_COMMITTED, "已提交、只是没改成 committed；补写标记，不动数据", point)
+
+def _decide_convergence(
+    settings: Any,
+    point_id: str,
+    point: dict[str, Any],
+    db_state: dict[str, list[dict[str, Any]]] | None,
+) -> ConvergenceResult:
+    """单条恢复点的三态判定 + 落盘动作（纯决策，读 DB 的事由调用方负责）。"""
+    snapshot = point["db"]
+    target = snapshot.get("target") or {}
+    old = snapshot.get("tables") or {}
+    if db_state is None:
+        return ConvergenceResult(
+            point_id, CONV_MANUAL, "无法读取 DB 现场，需人工处置", point
+        )
+
+    if _db_matches(db_state, target):
+        restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_COMMITTED)
+        return ConvergenceResult(
+            point_id, CONV_COMMITTED, "已提交、只是没改成 committed；补写标记，不动数据", point
+        )
+    if _db_matches(db_state, old):
+        # 未提交：自动从恢复点还原文件字节（DB 原样）
+        _restore_point_files(settings, point)
+        restore_fs.mark_restore_point(settings, point_id, phase=restore_fs.PHASE_INTERRUPTED)
+        return ConvergenceResult(
+            point_id, CONV_RESTORED, "未提交，已自动收敛到操作前（DB 原样）", point
+        )
+    return ConvergenceResult(
+        point_id, CONV_MANUAL,
+        "DB 现场与两份快照都不等，需人工处置（不自动执行任何写）", point,
+    )
+
+
+# 收敛后 run 行的终态映射（P0-6：对应 run 不得残留 pending/running）
+_CONV_RUN_STATUS: dict[str, str] = {
+    CONV_COMMITTED: "success",
+    CONV_RESTORED: "interrupted",
+    CONV_MANUAL: "failed",
+}
+_ORPHAN_RUN_ERROR = "启动期收敛：上次进程已退出，作业未留下恢复点（未执行任何写）"
+
+
+def _write_set_of(point: dict[str, Any]) -> WriteSet:
+    """恢复点 state.json 里的写集（apply 落盘时写的是**真实** repo_id 口径）。"""
+    raw = (point.get("state") or {}).get("write_set") or {}
+    return WriteSet(
+        repo_ids=tuple(str(item) for item in raw.get("repo_ids") or ()),
+        config_keys=tuple(str(item) for item in raw.get("config_keys") or ()),
+        admin=bool(raw.get("admin")),
+        forms=bool(raw.get("forms")),
+    )
+
+
+async def _settle_run(
+    repo: RestoreRepo, point_id: str, verdict: str, detail: str
+) -> None:
+    """把该恢复点对应的 run 落终态（写失败不阻断启动：只记日志，不静默吞掉结论）。"""
+    status = _CONV_RUN_STATUS.get(verdict, "failed")
+    report = json.dumps(
+        {"run_id": None, "status": status, "converged": verdict, "detail": detail},
+        ensure_ascii=False,
+    )
+    with contextlib.suppress(Exception):
+        await repo.finish_run_for_point(
+            point_id,
+            status=status,
+            report_json=report,
+            error=None if status == "success" else detail,
+        )
+
+
+async def converge_on_startup_async(app: Any) -> list[ConvergenceResult]:
+    """生产侧启动期收敛（P0-6）：逐恢复点按**它自己的 write_set** 读 DB 现状再判定。
+
+    旧接线给 :func:`converge_on_startup` 传 ``db_state=None``，三分支只有 manual
+    可达——「确定性收敛」形同虚设。这里补齐读侧：写集行由
+    :meth:`RestoreRepo.read_point_state` 读（SQL 只在仓储层），判定结果同时落 run
+    终态；读不到就保持 manual 并**明确记录**原因（不静默）。
+
+    另外兜底：崩溃发生在「建 run 之后、建恢复点之前」时，那条 run 没有任何恢复点可
+    对应，启动期一律置 interrupted，否则它会永久占住互斥位（P0-2 的同源后果）。
+
+    Args:
+        app: FastAPI 实例（app.state.settings / db）。
+
+    Returns:
+        每个未收敛恢复点一条结果（三种判决都带 detail）。
+    """
+    settings = app.state.settings
+    repo = RestoreRepo(app.state.db)
+    results: list[ConvergenceResult] = []
+    for summary in restore_fs.pending_restore_points(settings):
+        pid = str(summary["point_id"])
+        point = await asyncio.to_thread(restore_fs.read_restore_point, settings, pid)
+        if point is None:
+            result = ConvergenceResult(pid, CONV_MANUAL, "恢复点内容损坏，需人工处置")
+            await _settle_run(repo, pid, result.verdict, result.detail)
+            results.append(result)
+            continue
+        try:
+            db_state: dict[str, list[dict[str, Any]]] | None = await repo.read_point_state(
+                _write_set_of(point)
             )
-        elif old_matches:
-            # 未提交：自动从恢复点还原文件字节（DB 原样）
-            _restore_point_files(settings, point)
-            restore_fs.mark_restore_point(settings, pid, phase=restore_fs.PHASE_INTERRUPTED)
-            results.append(
-                ConvergenceResult(pid, CONV_RESTORED, "未提交，已自动收敛到操作前（DB 原样）", point)
+        except Exception as exc:
+            logger.warning(
+                "恢复点 %s 读不到 DB 写集现状（%s），转人工处置", pid, type(exc).__name__
             )
-        else:
-            results.append(
-                ConvergenceResult(
-                    pid, CONV_MANUAL,
-                    "DB 现场与两份快照都不等，需人工处置（不自动执行任何写）", point,
-                )
-            )
+            db_state = None
+        result = _decide_convergence(settings, pid, point, db_state)
+        await _settle_run(repo, pid, result.verdict, result.detail)
+        results.append(result)
+    with contextlib.suppress(Exception):
+        await repo.interrupt_stale_runs(
+            report_json=json.dumps(
+                {"status": "interrupted", "error": _ORPHAN_RUN_ERROR}, ensure_ascii=False
+            ),
+            error=_ORPHAN_RUN_ERROR,
+        )
     return results
 
 

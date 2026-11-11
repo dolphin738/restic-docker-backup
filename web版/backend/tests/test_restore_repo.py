@@ -386,6 +386,20 @@ async def test_create_get_and_active_runs(tmp_path):
     assert json.loads(row["write_set_json"])["repo_ids"] == ["default"]
     assert row["report_json"] == "{}"
     assert [active["id"] for active in await repo.active_runs()] == [run_id]
+    # P0-2：E75 先建 pending 再复核，必须能排除自己那行，否则每次 apply 都自冲突
+    assert await repo.active_runs(exclude_run_id=run_id) == []
+    await db.close()
+
+
+async def test_active_runs_excludes_only_itself(tmp_path):
+    """排除自身不等于放开互斥：别的在跑作业仍要拦住（P0-2 的反向断言）。"""
+    db = await _new_db(tmp_path)
+    repo = RestoreRepo(db)
+    mine = await repo.create_run(kind="restore", plan_fingerprint="fp-a", write_set=_codes_for_default())
+    other = await repo.create_run(kind="restore", plan_fingerprint="fp-b", write_set=_codes_for_default())
+
+    remaining = [row["id"] for row in await repo.active_runs(exclude_run_id=mine)]
+    assert remaining == [other]
     await db.close()
 
 

@@ -23,6 +23,7 @@ W8 边界：旧 A 级端点 E70 inspect / E71 import 随本波下线，代码上
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import Any
@@ -31,7 +32,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.auth.dependencies import require_bootstrap_done, require_session
-from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT
+from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT, REPO_PROBE_TIMEOUT_SECONDS
 from app.db.repositories.restore_repo import RUN_TERMINAL, RestoreRepo
 from app.errors import NotFoundError, SitePackLegacyError, ValidationError
 from app.schemas.api_schemas import (
@@ -55,6 +56,7 @@ from app.services import (
     site_restore_rollback,
 )
 from app.services.pack_v3 import detect_legacy
+from app.services.restic import ResticCmd
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +203,50 @@ async def plan_restore(payload: SitePlanRequest, request: Request) -> SitePlanRe
     return SitePlanReport(**_as_plan_response(report))
 
 
+def _restic_probe(request: Request):
+    """逐单元仓库连通性探测（P0-5）：走 ``ResticCmd.probe("snapshots")``。
+
+    apply 在写完口令文件之后调用本回调；失败按「密码类 / 存储不可达 / 仓库不存在」
+    三分类（分类由 ``ResticCmd`` 的 ``failure_kind`` 给，本函数只做文案翻译）。
+    """
+    restic: ResticCmd = request.app.state.restic
+
+    async def probe(repo_id: str, repo_url: str) -> site_restore_apply.ProbeOutcome:
+        if not repo_url:
+            return site_restore_apply.ProbeOutcome(False, "仓库地址缺失（包内 url 为空）")
+        result = await restic.probe(
+            "snapshots",
+            repo_url=repo_url,
+            repo_id=repo_id,
+            timeout_seconds=float(REPO_PROBE_TIMEOUT_SECONDS),
+        )
+        if result.exit_code == 0:
+            return site_restore_apply.ProbeOutcome(True)
+        kind = result.kind()
+        return site_restore_apply.ProbeOutcome(
+            False, site_restore_apply.probe_failure_reason(kind), kind
+        )
+
+    return probe
+
+
+def _safe_run_error(exc: BaseException) -> str:
+    """后台作业异常 → run.error（只取可操作原因，不带凭据 / 包原文 / 堆栈）。"""
+    return str(getattr(exc, "message", None) or "恢复执行失败")[:300]
+
+
+async def _finalize_run(
+    repo: RestoreRepo, run_id: str, *, status: str, error: str
+) -> None:
+    """把 run 置终态（P0-2）：任何异常都不许留下幽灵 pending 阻塞后续 apply。"""
+    report = json.dumps(
+        {"run_id": run_id, "status": status, "error": error},
+        ensure_ascii=False,
+    )
+    with contextlib.suppress(Exception):
+        await repo.update_run_report(run_id, report, status=status, error=error, finish=True)
+
+
 @router.post(
     "/site-backup/apply",
     response_model=SiteApplyReport,
@@ -208,25 +254,36 @@ async def plan_restore(payload: SitePlanRequest, request: Request) -> SitePlanRe
     dependencies=_PROTECTED,
 )
 async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteApplyReport:
-    """异步作业：分级确认 → 先建 run 记录 → 后台起 apply → 立即回 run_id。"""
+    """异步作业：分级确认 → 四道复核 → 建 run → 后台 apply → 立即回 run_id。
+
+    **复核必须先于建 run**：先建 pending 再复核会命中自己那行（P0-2），首次恢复即
+    409 并留下永远 pending 的幽灵行。
+    """
     table = _plan_table(request)
     entry = site_restore_plan.assert_plan_fresh(table, payload.plan_fingerprint)
     _assert_confirm(payload, entry)
+    await site_restore_apply.preflight_restore(request.app, entry, table)
 
     repo = _run_repo(request)
     run_id = await repo.create_run(
         kind="restore", plan_fingerprint=payload.plan_fingerprint,
         write_set=entry.write_set,
     )
-    await repo.update_run_report(
-        run_id, json.dumps({"run_id": run_id, "status": "pending"}, ensure_ascii=False),
-        status="pending",
-    )
+    try:
+        await repo.update_run_report(
+            run_id, json.dumps({"run_id": run_id, "status": "pending"}, ensure_ascii=False),
+            status="pending",
+        )
+    except Exception as exc:  # run 已建但没被后台任务接手 → 必须落终态（P0-2）
+        logger.exception("恢复作业登记失败")
+        await _finalize_run(repo, run_id, status="failed", error=_safe_run_error(exc))
+        raise
 
     async def _run() -> None:
         try:
             applied = await site_restore_apply.apply_site_restore(
                 request.app, payload.plan_fingerprint, table=table, run_id=run_id,
+                restic_probe=_restic_probe(request),
             )
             if applied.status == "success":
                 await request.app.state.audit.record(
@@ -239,8 +296,12 @@ async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteAppl
                     },
                     result="ok",
                 )
-        except Exception:
+        except asyncio.CancelledError:
+            await _finalize_run(repo, run_id, status="interrupted", error="恢复作业被中断")
+            raise
+        except Exception as exc:
             logger.exception("全站恢复后台作业失败：%s", payload.plan_fingerprint[:12])
+            await _finalize_run(repo, run_id, status="failed", error=_safe_run_error(exc))
 
     asyncio.create_task(_run())
     return SiteApplyReport(

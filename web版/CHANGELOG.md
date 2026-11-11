@@ -4,6 +4,17 @@
 
 ## 未发布（2026-11-10）
 
+**批次 A：让 v2 恢复真能跑（P0-1 / P0-2 / P0-5 / P0-8 / P1-7，2026-11-11）**
+
+- **P0-1 恢复写入口令文件与 conf**（`site_restore_apply.py`）：新增 `write_restored_files()`，在 DB 事务提交之后、verify 之前落盘——`repo_passphrases`（envelope，键是不透明 `unit_id`）经各单元 data 块 `repos[].id` 还原**真实 repo_id** 后写 `settings.passfile_path()`（0600/目录 0700）；`rclone.conf` 取 global 单元 data 块的 `rclone_conf_b64`；`rclone.pass` 取 `PlanEntry.rclone_pass`（§13.1 裁决）。包内未携带 `rclone.pass` 时**不动**目标文件（「没带」≠「该删」）。旧实现只 `replace_unit` 写 DB 行 → 恢复出「有仓库行、无密码文件」，仓库全连不上。
+- **P0-2 E75 自冲突与幽灵 pending**（`restore_repo.py` / `site_restore_v2.py`）：`active_runs(exclude_run_id=...)` 排除自身；新增 `preflight_restore()`，**四道复核前移到 `create_run` 之前**（复核通过才建 run，apply 内部再带 `exclude_run_id` 复核一遍）；后台任务任何异常都经 `_finalize_run()` 把 run 落 `failed`（取消落 `interrupted`），不再只 `logger.exception` 留幽灵行。
+- **P0-5 verify 接真探测**（`site_restore_v2.py` / `site_restore_apply.py`）：路由注入 `ResticCmd.probe("snapshots")` 的探测回调（超时取 `REPO_PROBE_TIMEOUT_SECONDS`），新增 `ProbeOutcome` 与 `probe_failure_reason()`，失败按**密码类 / 存储不可达 / 仓库不存在**三分类（分类沿用 `restic.failure_kind`，不写第二份关键字匹配）；admin 单元改为比 DB 回读的 `password_hash`（新增 `RestoreRepo.admin_password_hash()`），永不比明文。旧实现路由不传 probe → `_verify_unit` 直接 `True/"ok"`，恰好掩盖 P0-1。
+- **P0-8 短码口径**：apply 的 `manifest_short` 从 `manifest["created_at"][:12]`（形如 `2026-11-11T0`）改为 `manifest_sha256(manifest)[:12]`，与导出 / plan / 恢复点 / 审计五处同源。
+- **P1-7 上传侧包上限**（`site_restore.py::stage_upload`）：按 `settings.site_pack_max_bytes` 真实拦截（422 `pack_too_large`），不再让 `site_pack_max_bytes` 当零引用死字段——旧实现只在导出侧用常量拦。
+- **测试**（新增 5 条 + 改 1 条）：`test_apply_writes_passfiles_and_rclone_files`（口令文件重建 + 0600 + conf 回来）、`test_apply_keeps_rclone_pass_when_pack_does_not_carry_it`、`test_active_runs_excludes_only_itself`、`test_stage_upload_rejects_pack_over_limit`、**`test_apply_first_run_is_not_409_and_reaches_terminal`**（真实 DB 走完 导出→暂存→plan→apply，断言 200 + run 落 `success` + 无幽灵 pending）、apply 单测补短码五处一致断言、`test_failed_unit_rolls_back_alone...` 改为注入 `ProbeOutcome` 并断言三分类文案。
+- **验证**：WSL 全量 pytest **1499 passed / 1 failed（契约 json 落后）→ 重生契约后 29 契约/红线用例全绿**；`ruff check app tests` All checks passed；`verify_redlines.sh` **20/20**；契约重生 `paths=81 / schemas=124`，仅 E75 的 description 文本变化（docstring 同步）。
+- **未完成（批次 A 的原判据）**：**真机 11 步端到端验收尚未执行**（需要真实仓库 + restic 二进制）——`docs/代码核查-v2实施落地-2026-11-11.md` §10 步骤 1–11 仍是批次 A 的收口条件；批次 B1（三态 / 单元选择 / 收敛 / 倒计时）未开工。
+
 **v2 实施落地代码核查：7 个 P0，「已落地」结论不成立（docs，不提交）**
 
 - **触发**：owner「请核查全部实施项在真实代码中的落实情况……请以实际代码为准，不要依赖文档或提交说明」。

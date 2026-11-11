@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 
@@ -180,6 +181,150 @@ async def test_apply_expired_plan_returns_site_plan_stale(site_app):
     body = resp.json()
     assert body["code"] == "SITE_PLAN_STALE"
     assert body["data"]["stale"] == ["expired"]
+
+
+@pytest.mark.asyncio
+async def test_apply_first_run_is_not_409_and_reaches_terminal(site_app):
+    """P0-2 回归：E75 先建 pending run，但复核必须排除自身——首跑不得 409。
+
+    旧实现里 `active_runs()` 会命中自己刚建的那行 + 异常只记日志不留终态，结果是
+    「首次恢复必 409 且永久锁死」。本用例走真实 DB 的完整链路（导出 → 暂存 → plan →
+    apply），断言 200 + run 最终进入终态。
+    """
+    ns = site_app
+    await finish_bootstrap(ns)
+    pack = (
+        await ns.client.post("/api/site-backup/export", json={"password": PASSWORD}, headers=ORIGIN)
+    ).json()
+    staged = await ns.client.post("/api/site-backup/packs", json={"pack": pack}, headers=ORIGIN)
+    assert staged.status_code == 200, staged.text
+    plan = (
+        await ns.client.post(
+            "/api/site-backup/plan",
+            json={"pack_id": staged.json()["pack_id"], "password": PASSWORD},
+            headers=ORIGIN,
+        )
+    )
+    assert plan.status_code == 200, plan.text
+    plan_body = plan.json()
+
+    resp = await ns.client.post(
+        "/api/site-backup/apply",
+        json={
+            "plan_fingerprint": plan_body["plan_fingerprint"],
+            "confirm_short": plan_body["confirm_short"],
+            "ack_snapshots": True,
+        },
+        headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text  # 不是 409 JOB_CONFLICT
+    run_id = resp.json()["run_id"]
+
+    status = "pending"
+    for _ in range(200):
+        row = await ns.app.state.db.fetch_one(
+            "SELECT status FROM site_restore_runs WHERE id = ?", (run_id,)
+        )
+        status = row["status"]
+        if status in ("success", "failed", "interrupted"):
+            break
+        await asyncio.sleep(0.05)
+    # 绝不停在 pending/running。终态取值由逐单元自检决定（R-028-08）：本用例的
+    # RESTIC_BINARY 指向 python 解释器而不是 restic，连通性自检必然失败，故终态是
+    # failed（旧实现无论自检结果一律记 success，那正是这条返工的成因）。
+    assert status == "failed"
+    # 没有幽灵 pending 行阻塞后一次 apply
+    leftovers = await ns.app.state.db.fetch_all(
+        "SELECT id FROM site_restore_runs WHERE status = 'pending'"
+    )
+    assert [row["id"] for row in leftovers] == []
+
+
+@pytest.mark.asyncio
+async def test_export_unit_selection_filters_the_pack(site_app):
+    """P0-4 端到端：E69 的 `units` 必须真的裁剪包内容（旧实现收参数却不用）。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    full = (
+        await ns.client.post("/api/site-backup/export", json={"password": PASSWORD}, headers=ORIGIN)
+    ).json()
+    assert sorted(unit["kind"] for unit in full["manifest"]["units"]) == [
+        "admin", "global", "repo",
+    ]
+
+    only_global = await ns.client.post(
+        "/api/site-backup/export",
+        json={"password": PASSWORD, "units": ["global"]},
+        headers=ORIGIN,
+    )
+    assert only_global.status_code == 200, only_global.text
+    pack = only_global.json()
+    assert [unit["kind"] for unit in pack["manifest"]["units"]] == ["global"]
+    assert pack["manifest"]["totals"]["units"] == 1
+
+    empty = await ns.client.post(
+        "/api/site-backup/export", json={"password": PASSWORD, "units": []}, headers=ORIGIN
+    )
+    assert empty.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_lifespan_runs_async_convergence(monkeypatch):
+    """P0-6 接线回归：lifespan 必须调用 **async** 收敛（旧接线传 db_state=None）。
+
+    只断言「接线」——旧实现无论恢复到什么现场都只能判 manual，这条用例会把
+    「又回去传 None」钉成红色。
+    """
+    from app.services import site_restore_apply
+
+    calls: list[object] = []
+
+    async def _fake(app):
+        calls.append(app)
+        return []
+
+    monkeypatch.setattr(site_restore_apply, "converge_on_startup_async", _fake)
+    from app.main import create_app
+
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        pass
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_restic_probe_rejects_empty_url_and_forwards_repo_identity(site_app):
+    """P0-5 探测回调：签名 (repo_id, repo_url) 与 _verify_unit 一致；url 空要有明确原因。"""
+    from types import SimpleNamespace
+
+    from app.routers.site_restore_v2 import _restic_probe
+    from app.services.restic import ProbeResult
+
+    calls: list[tuple[str, str, str]] = []
+
+    class _Restic:
+        async def probe(self, verb, *, repo_url, repo_id, timeout_seconds, args=None):
+            calls.append((verb, repo_url, repo_id))
+            if "broken" in repo_url:
+                return ProbeResult(exit_code=1, lines=["Fatal: wrong password or no key found"])
+            return ProbeResult(exit_code=0)
+
+    site_app.app.state.restic = _Restic()
+    probe = _restic_probe(SimpleNamespace(app=site_app.app))
+
+    empty = await probe("repo-1", "")
+    assert empty.ok is False
+    assert "url" in empty.reason
+    assert calls == []  # url 空不发起 restic 调用
+
+    ok = await probe("repo-1", "/repo/1")
+    assert ok.ok is True
+    assert calls == [("snapshots", "/repo/1", "repo-1")]
+
+    bad = await probe("repo-1", "/broken/repo")
+    assert bad.ok is False
+    assert "口令" in bad.reason          # 密码类三分类之一
+    assert bad.detail                  # 保留结构化 kind，供 UI 分支
 
 
 @pytest.mark.asyncio
