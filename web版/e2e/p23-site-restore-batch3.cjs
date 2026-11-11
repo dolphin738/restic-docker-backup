@@ -38,13 +38,14 @@ const PACK = {
   signature: 'sig-placeholder',
 };
 
-// state 用后端真实中文取值（site_restore_plan.py:331/373/517：「覆盖」/「新增」/「不触碰」），
-// existing 字段名与 _existing_objects（:365-391）逐字对齐——不按英文臆造。
-const UNIT_ROW = (id, name, kind, state, extra = {}) => ({
+// 打磨 #10 之后三态是机读码（site_restore_plan.py STATE_ADDED/STATE_OVERWRITTEN/
+// STATE_UNTOUCHED = added/overwritten/untouched），中文文案由前端 i18n 决定；
+// existing 字段名与 _existing_objects 逐字对齐——不按英文臆造。
+const UNIT_ROW = (id, name, kind, stateCode, extra = {}) => ({
   unit_id: id,
   name,
   kind,
-  state,
+  state_code: stateCode,
   counts: { tasks: 3, creds: 2, config_keys: 0, passfiles: 1 },
   existing: {},
   auto_included: false,
@@ -60,24 +61,24 @@ const PLAN = {
   ttl_seconds: 100,
   expires_at: NOW,
   selected: [
-    UNIT_ROW('u-default', '默认仓库', 'repo', '覆盖', {
+    UNIT_ROW('u-default', '默认仓库', 'repo', 'overwritten', {
       existing: {
         hint: '目标机已存在该单元，本次将被覆盖',
         tasks: 3, jobs: 12, creds: 2, passfile: '该仓库的密码文件将被覆写',
       },
     }),
-    UNIT_ROW('u-global', '全局配置', 'global', '覆盖', {
+    UNIT_ROW('u-global', '全局配置', 'global', 'overwritten', {
       auto_included: true,
       existing: {
         hint: '目标机已存在该单元，本次将被覆盖',
         config_rows: 5, forms: 1, rclone_conf: 'rclone.conf 将被覆写（包内携带配置时）',
       },
     }),
-    UNIT_ROW('u-admin', '管理员账户', 'admin', '覆盖', {
+    UNIT_ROW('u-admin', '管理员账户', 'admin', 'overwritten', {
       existing: { hint: '覆写管理员账户（会话将失效，需重新登录）' },
     }),
   ],
-  untouched: [UNIT_ROW('u-555', '555仓库', 'repo', '不触碰')],
+  untouched: [UNIT_ROW('u-555', '555仓库', 'repo', 'untouched')],
   recommended: [],
   edges: [{ from: 'u-default', to: 'u-global', reason: 'G5:default_global' }],
   blockers: [],
@@ -392,6 +393,9 @@ async function gotoCard(ctx, errors) {
   check('#2 覆盖项「将被替换」明细可见', replaceText.length === 3 && joinedReplace.includes('将被替换'), joinedReplace.slice(0, 110));
   check('#2 替换明细取目标机现状数字', joinedReplace.includes('3 个任务') && joinedReplace.includes('12 条执行历史') && joinedReplace.includes('5 项配置'), joinedReplace.slice(0, 140));
   check('#2 未触碰正面清单', (await page.locator('[data-testid="untouched-list"]').innerText()).includes('555仓库'));
+  // 打磨 #10：桩数据只给 state_code、不给任何中文 state —— 仍渲染成「覆盖」才说明判定已解耦
+  const stateTags = await page.locator('[data-testid="state-tag"]').allInnerTexts();
+  check('打磨#10 只给 state_code 也渲染出覆盖态', stateTags.length === 3 && stateTags.every((x) => x === '覆盖'), stateTags.join('/'));
 
   // #3 admin 行会话警告
   check('#3 admin 行会话警告', (await page.locator('[data-testid="admin-warning"]').count()) === 1);
