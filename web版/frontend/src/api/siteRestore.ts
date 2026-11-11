@@ -6,9 +6,10 @@
  * 这里不另起 fetch、不持有 EventSource、不加 query 凭据（S4/S5/S8）。
  *
  * E77（runs/{id}/stream）是 SSE：按项目纪律「组件不直接持有 EventSource、SSE
- * 数据不进响应式树」，其订阅由 W10 的 useJobStream 承接；本层只提供**续看**
- * 的轮询端点 getSiteRestoreRun（设计 §10.9.5：GET /runs 才是刷新页面唯一真源，
- * SSE 只是加速），不在此构造 EventSource。
+ * 数据不进响应式树」，其订阅由批次 3 的 composables/useSiteRunStream 承接（专用
+ * 帧型 progress / report / done，不用绑死 /api/jobs 的 useJobStream）；本层只提供
+ * **续看**的轮询端点 getSiteRestoreRun（设计 §10.9.5：GET /runs 才是刷新页面唯一
+ * 真源，SSE 只是加速），不在此构造 EventSource。
  *
  * S3：口令只经请求体往返，不落 localStorage / sessionStorage、不进 URL、不进日志。
  * 有效期一律由响应的 ttl_seconds 渲染（R-028-11：UI 不写死字面时长）。
