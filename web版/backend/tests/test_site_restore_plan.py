@@ -710,3 +710,63 @@ async def test_plan_warning_when_near_expiry():
         confirm_level="L0", write_set_digest="w",
     )
     assert report.warning() == "即将过期，请尽快执行或重新预检"
+
+
+# ---------------------------------------------------------------- S1-6 目标机 default 口令前置
+
+
+def _blocker_manifest(global_creds: int) -> dict:
+    return {
+        "schema_version": 1,
+        "rclone": {"included": False, "conf_encrypted": False},
+        "units": [
+            {"kind": "repo", "counts": {"creds": 1}},
+            {"kind": "global", "counts": {"creds": global_creds}},
+        ],
+    }
+
+
+def test_default_passfile_missing_blocks_global_sensitive_pack():
+    """判据 18：有全局敏感键 + 目标机无 default 口令 → blocker；补上口令后消失（双向）。"""
+    probe = {"active_jobs": [], "schema_version": 10}
+    manifest = _blocker_manifest(global_creds=2)
+
+    missing = site_restore_plan._collect_blockers(
+        probe, manifest, {"default_passfile_present": False}
+    )
+    codes = {item["code"] for item in missing}
+    assert "DEFAULT_PASSFILE_MISSING" in codes, missing
+    blocker = next(item for item in missing if item["code"] == "DEFAULT_PASSFILE_MISSING")
+    assert blocker["action"] and "默认仓库" in blocker["detail"]
+
+    present = site_restore_plan._collect_blockers(
+        probe, manifest, {"default_passfile_present": True}
+    )
+    assert "DEFAULT_PASSFILE_MISSING" not in {item["code"] for item in present}
+    # 反向：其余阻碍项不得被这次改动顺手带出来（不是「无条件报错」）。
+    assert missing == [blocker]
+
+
+def test_default_passfile_missing_not_reported_without_global_sensitive():
+    """判据 19：无全局敏感值（或包内无 global 单元）时绝不误伤「只搬仓库」场景。"""
+    probe = {"active_jobs": [], "schema_version": 10}
+    for manifest in (
+        _blocker_manifest(global_creds=0),
+        {"schema_version": 1, "units": [{"kind": "repo", "counts": {"creds": 1}}]},
+        {"schema_version": 1, "units": []},
+    ):
+        blockers = site_restore_plan._collect_blockers(
+            probe, manifest, {"default_passfile_present": False}
+        )
+        assert "DEFAULT_PASSFILE_MISSING" not in {item["code"] for item in blockers}, blockers
+
+
+def test_passfile_usable_requires_non_empty_file(tmp_path):
+    """「存在」不等于「可用」：空文件会让 crypto 抛 CredentialKeyUnavailableError。"""
+    path = tmp_path / "default" / "password"
+    assert site_restore_plan._passfile_usable(path) is False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+    assert site_restore_plan._passfile_usable(path) is False
+    path.write_bytes(b"a-strong-default-passphrase")
+    assert site_restore_plan._passfile_usable(path) is True

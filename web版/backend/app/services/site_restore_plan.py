@@ -35,6 +35,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from app.constants import DEFAULT_REPO_ID
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import (
     JobConflictError,
@@ -786,12 +787,41 @@ def _target_conf_encrypted(settings: Any) -> bool:
         return False
 
 
+def _passfile_usable(path: Path) -> bool:
+    """口令文件是否可用（存在 + 非空）；与 ``crypto._derive_key_for_info`` 同口径。"""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:  # pragma: no cover - 坏挂载兜底
+        return False
+
+
 def _fs_blocker_inputs(settings: Any) -> dict[str, bool]:
     """阻碍项需要的文件面现状（阻塞 IO：调用方必须 ``asyncio.to_thread``）。"""
     return {
         "passfile_dir_writable": _dir_writable(settings.passfile_root),
         "conf_encrypted": _target_conf_encrypted(settings),
+        # 批次 4 S1-6：全局敏感键用 default 口令文件加封，缺它会在 apply 写入阶段
+        # 抛 CredentialKeyUnavailableError（预检必须提前拦，不能让用户点了才炸）。
+        "default_passfile_present": _passfile_usable(settings.passfile_path(DEFAULT_REPO_ID)),
     }
+
+
+def _has_global_sensitive_values(manifest: dict[str, Any]) -> bool:
+    """包内是否含有值的**全局敏感键**（只读明文 manifest，不解 data 块）。
+
+    ``build_units`` 给 global 单元写的 ``counts.creds`` 正是「非 cred.* 前缀、敏感、
+    有值」的键数；这些键的密钥源恒是 default 口令文件（``crypto.py:339``）。
+    """
+    for unit in manifest.get("units") or ():
+        if unit.get("kind") != KIND_GLOBAL:
+            continue
+        counts = unit.get("counts") or {}
+        try:
+            if int(counts.get("creds") or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _kdf_weaker(kdf: Any) -> bool:
@@ -846,6 +876,19 @@ def _collect_blockers(
                 "code": "PASSFILE_DIR_NOT_WRITABLE",
                 "detail": "目标机密码文件目录不可写（不存在 / 父级不是目录 / 无写权限）",
                 "action": "修正 PASSFILE_ROOT 的挂载与权限后重新预检（否则写入阶段必失败）",
+            }
+        )
+    # S1-6：blocker code 复用既有阻碍项通道（plan 200 + blockers[]），**不新增
+    # HTTP 错误码**，故 ERROR_STATUS 不变；判据要求「无全局敏感键时不得误报」。
+    if _has_global_sensitive_values(manifest) and not fs_state.get("default_passfile_present", True):
+        blockers.append(
+            {
+                "code": "DEFAULT_PASSFILE_MISSING",
+                "detail": "目标机尚未设置默认仓库口令，包内的全局敏感项无法加密写入",
+                "action": (
+                    "先在目标机创建默认仓库并设置口令（或改用整站接管，让包内默认仓库单元一同恢复），"
+                    "再重新预检"
+                ),
             }
         )
     rclone = manifest.get("rclone") or {}
