@@ -78,6 +78,8 @@ from app.services.crypto import CryptoProvider, EncryptionState
 from app.services.env_sync import load_credentials, sync_env_overrides, sync_env_repo_overrides
 from app.services.job_runner import JobRunner
 from app.services.log_control import apply_log_level
+from app.services.maintenance import MaintenanceService, build_items
+from app.services.maintenance_view import MaintenanceViewService
 from app.services.notifier import Notifier
 from app.services.parser import OutputParser
 from app.services.path_mapper import PathMapper
@@ -324,6 +326,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # retention 构造更早（挂调度器需要它），故此处回填而非构造参数。
     retention._lifecycle = repo_lifecycle
 
+    # M0 统一清理框架（设计 §4）：9 项清单一处组装，生产每日维护 / dump 独立触发器 /
+    # 每小时会话清理都经同一个 MaintenanceService 入口（异常隔离 + 一条汇总审计）。
+    maintenance = MaintenanceService(
+        audit=audit,
+        items=build_items(
+            retention=retention,
+            settings=settings,
+            sessions=sessions,
+            config=config_repo,
+            audit=audit,
+        ),
+    )
+
+    # M3 总览只读视图（E83/E84）：与清理动作解耦，只做计数 / 目录遍历 / 查上次维护审计。
+    maintenance_view = MaintenanceViewService(
+        maintenance=maintenance,
+        usage=MaintenanceRepo(db),
+        config=config_repo,
+        audit=audit,
+        settings=settings,
+        restore_repo=restore_repo,
+    )
+
     # 调度器（R-013 本批落地，增量设计 §4）：per-task cron + 启动补跑 + 动态重载 + 维护任务域
     scheduler = SchedulerService(
         task_repo,
@@ -332,8 +357,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings=settings,
         jobs=job_repo,
         retention=retention,
-        # dump.cleanup 每日维护兜底的审计埋点（缺省 None 时埋点跳过）
+        # dump.cleanup 埋点已随 M0 收进 maintenance.dump_cleanup（单项同源）
         audit=audit,
+        maintenance=maintenance,
     )
     scheduler_ref.append(scheduler)
 

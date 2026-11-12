@@ -31,7 +31,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.constants import (
-    AUDIT_DUMP_CLEANUP,
     BEHAVIOR_CHECK_ENABLED_KEY,
     BEHAVIOR_CHECK_SAMPLE_RATIO_KEY,
     BEHAVIOR_CHECK_SUBSET_DENOMINATOR_KEY,
@@ -41,8 +40,6 @@ from app.constants import (
     CHECK_SUBSET_DENOMINATOR_DEFAULT,
     CHECK_SUBSET_DENOMINATOR_MAX,
     CHECK_SUBSET_DENOMINATOR_MIN,
-    DUMP_RETENTION_DAYS_DEFAULT,
-    DUMP_RETENTION_DAYS_KEY,
     MONTHLY_FULL_DAY_DEFAULT,
     MONTHLY_FULL_DAY_MAX,
     MONTHLY_FULL_DAY_MIN,
@@ -52,9 +49,9 @@ from app.db.repositories.audit_repo import AuditRepo
 from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.task_repo import Task, TaskRepo
-from app.services.dump import DumpService
 from app.services.env_sync import passfile_status
 from app.services.job_runner import JobRunner
+from app.services.maintenance import MaintenanceService, dump_cleanup
 from app.services.retention import RetentionService
 from app.settings import Settings, get_settings
 from app.utils.time import now_utc, parse_iso, resolve_timezone, utc_iso
@@ -81,6 +78,9 @@ _MAINTENANCE_PREFIX = "maintenance-"
 MAINTENANCE_RETENTION_CRON = "40 3 * * *"    # 每日 retention（R-020）
 MAINTENANCE_CHECK_DAILY_CRON = "30 4 * * *"  # 每日抽样 check（R-017，check_enabled=1 才挂载）
 MAINTENANCE_DUMP_CLEANUP_CRON = "50 3 * * *"  # 每日 dump 产物清理兜底（R-019）
+# M0：过期会话行运行期清理（设计 §4.3；此前仅 lifespan 启动清一次）。
+# 仍用 maintenance- 前缀、不新增 cron 配置域（§4.4），只是同一域内的新 job id。
+MAINTENANCE_SESSIONS_CRON = "0 * * * *"      # 每小时整点
 # 月度全量 check：``0 4 <monthly_full_day> * *``（behavior.monthly_full_day 当日 04:00；
 # check_enabled=1 才挂载，构造见 :meth:`mount_maintenance_jobs`）
 
@@ -281,6 +281,7 @@ class SchedulerService:
         jobs: JobRepo,
         retention: RetentionService,
         audit: AuditRepo | None = None,
+        maintenance: MaintenanceService | None = None,
     ) -> None:
         """构造调度器。
 
@@ -296,6 +297,9 @@ class SchedulerService:
                 设计 §3.4/§3.5）。
             audit: 审计仓储（``dump.cleanup`` 埋点用；缺省 None 时埋点跳过——
                 测试基座可不注入，行为差异仅少一条审计行）。
+            maintenance: M0 统一清理框架入口；注入后每日维护 / dump / 会话清理
+                全部走注册表（逐项异常隔离 + 一条汇总审计）。未注入时降级到
+                ``retention.cleanup_once`` 与**同一个**单项实现（测试基座，行为不变）。
         """
         self._tasks = tasks
         self._runner = runner
@@ -304,6 +308,7 @@ class SchedulerService:
         self._jobs = jobs
         self._retention = retention
         self._audit = audit
+        self._maintenance = maintenance
         self._scheduler = AsyncIOScheduler()
         # config 快照（next_fire_time 为同步签名，无法直接 await config 读取；
         # 由 reload()/catchup_on_startup() 入口刷新——cron_default/timezone 本批无 UI）
@@ -369,10 +374,11 @@ class SchedulerService:
     async def mount_maintenance_jobs(self) -> None:
         """挂载每日维护任务（``maintenance-*`` 前缀分域，``replace_existing`` 幂等）。
 
-        本批（批次 B）挂载四类：
-        - ``maintenance-retention``（R-020，恒挂载）；
+        挂载五类：
+        - ``maintenance-retention``（R-020 / M0 统一清理入口，恒挂载）；
         - ``maintenance-dump-cleanup``（R-019 产物清理兜底，恒挂载——dump 未启用时
-          ``dump_dir`` 为空，清理为无害 no-op）；
+          ``dump_dir`` 为空，清理为无害 no-op；M0 起走注册表 ``dump`` 单项）；
+        - ``maintenance-sessions``（M0：过期会话行每小时清理；启动期仍由 lifespan 清一次）；
         - ``maintenance-check-sample``（R-017 每日 n/t 滚动扫描，``check_enabled=1``
           且周期天数 ``check_subset_denominator > 0`` 才挂载——t=0 = 不扫描、只月度全量）；
         - ``maintenance-check-full``（R-017 月度全量，**独立开关**
@@ -401,6 +407,16 @@ class SchedulerService:
             trigger=_cron_trigger(MAINTENANCE_DUMP_CLEANUP_CRON, timezone=self._tz),
             args=(),
             id=f"{_MAINTENANCE_PREFIX}dump-cleanup",
+            replace_existing=True,
+        )
+
+        # M0：sessions 运行期清理（此前只有 lifespan 启动一次，长跑容器只积累）
+        keep.add(f"{_MAINTENANCE_PREFIX}sessions")
+        self._scheduler.add_job(
+            self._fire_sessions,
+            trigger=_cron_trigger(MAINTENANCE_SESSIONS_CRON, timezone=self._tz),
+            args=(),
+            id=f"{_MAINTENANCE_PREFIX}sessions",
             replace_existing=True,
         )
 
@@ -474,46 +490,48 @@ class SchedulerService:
             logger.exception("调度提交 check 失败：kind=%s", kind)
 
     async def _fire_dump_cleanup(self) -> None:
-        """每日 dump 产物清理兜底（R-019）：按 ``dump.retention_days`` 清一轮并记审计。"""
+        """每日 dump 产物清理兜底（R-019）：走统一注册表的 ``dump`` 单项。
+
+        M0：清理与 ``dump.cleanup`` 埋点已收进 ``maintenance.dump_cleanup``，
+        注册表与未注入的测试基座**调用同一个函数**，不存在第二份实现。
+        """
         try:
-            service = DumpService(self._config, self._settings)
-            days = await self._dump_retention_days()
-            deleted, freed = await asyncio.to_thread(service.cleanup, days)
-            if deleted:
-                logger.info("每日维护 dump 产物清理：deleted=%s freed_bytes=%s", deleted, freed)
-            if self._audit is not None and (deleted or freed):
-                await self._audit.record(
-                    AUDIT_DUMP_CLEANUP,
-                    target=str(self._settings.dump_dir),
-                    detail={"deleted": deleted, "freed_bytes": freed, "keep_days": days},
-                    result="ok",
-                )
+            if self._maintenance is not None:
+                await self._maintenance.run_item("dump")
+            else:
+                await dump_cleanup(self._config, self._settings, self._audit, now_utc())
         except Exception:  # noqa: BLE001 - 维护失败不应拖垮调度器（援 _fire_retention 口径）
             logger.exception("每日维护 dump 产物清理失败")
 
-    async def _dump_retention_days(self) -> int:
-        """读取 ``dump.retention_days``（非法值 WARNING 回退缺省；<=0 = 不启用）。"""
-        raw = await self._config.get_value(DUMP_RETENTION_DAYS_KEY)
-        if raw is None or str(raw).strip() == "":
-            return DUMP_RETENTION_DAYS_DEFAULT
+    async def _fire_sessions(self) -> None:
+        """M0：每小时清过期会话行（启动期仍由 lifespan 清一次）。"""
         try:
-            return int(str(raw).strip())
-        except ValueError:
-            logger.warning(
-                "dump.retention_days 配置非法：%r，回退缺省 %s", raw, DUMP_RETENTION_DAYS_DEFAULT
-            )
-            return DUMP_RETENTION_DAYS_DEFAULT
+            if self._maintenance is None:
+                return  # 测试基座未注入注册表：无 sessions 依赖，静默跳过
+            report = await self._maintenance.run_item("sessions")
+            if report.deleted:
+                logger.info("每小时维护清理过期会话 %s 条", report.deleted)
+        except Exception:  # noqa: BLE001 - 维护失败不应拖垮调度器
+            logger.exception("每小时维护会话清理失败")
 
     async def _fire_retention(self) -> None:
-        """每日维护回调：执行 retention 清理；异常隔离记日志，不中断调度循环。"""
+        """每日维护回调：M0 统一清理入口；异常隔离记日志，不中断调度循环。"""
         try:
-            report = await self._retention.cleanup_once()
-            logger.info(
-                "每日维护 retention 已执行：jobs=%s log_files=%s freed_bytes=%s",
-                report.jobs_deleted,
-                report.log_files_deleted,
-                report.log_bytes_freed,
-            )
+            if self._maintenance is not None:
+                report = await self._maintenance.run()
+                logger.info(
+                    "每日维护统一清理已执行：items=%s deleted=%s freed_bytes=%s failures=%s",
+                    len(report.items), report.deleted, report.freed_bytes, len(report.failures),
+                )
+            else:
+                # 测试基座降级：仍调 RetentionService 的兼容入口（既有断言依赖它）
+                legacy = await self._retention.cleanup_once()
+                logger.info(
+                    "每日维护 retention 已执行：jobs=%s log_files=%s freed_bytes=%s",
+                    legacy.jobs_deleted,
+                    legacy.log_files_deleted,
+                    legacy.log_bytes_freed,
+                )
         except Exception:  # noqa: BLE001 - 维护失败不应拖垮调度器（援 _submit 单任务隔离口径）
             logger.exception("每日维护 retention 清理失败")
 

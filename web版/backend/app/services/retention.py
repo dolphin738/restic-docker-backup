@@ -171,11 +171,16 @@ class RetentionService:
             jobs 清理的 :class:`RetentionReport`（审计统计见各自审计条目）。
         """
         moment = now or now_utc()
-        report = await self._cleanup_jobs(moment)
-        await self._archive_and_purge_audit(moment)
-        await self._cleanup_old_archives(moment)
-        # 归档生命周期（删除保护方案 §5）：与审计保留同一挂载点，不另开调度域
-        await self.cleanup_archives(now=moment)
+        # M0：与统一清理注册表共用**同一批** scope 方法，不存在第二份清理实现。
+        # 生产每日维护改走 MaintenanceService.run()（逐项异常隔离 + 一条汇总审计）；
+        # 本入口保留给任务历史页 / 既有测试基座，清理判定与 M1 收口时逐项一致。
+        report = await self.cleanup_jobs_scope(moment)
+        await self.archive_audit_scope(moment)
+        await self.old_archives_scope(moment)
+        await self.archive_lifecycle_scope(moment)
+        if self._restore_repo is not None:
+            await self.site_restore_runs_scope(moment)
+            await self.restore_points_scope(moment)
         return report
 
     async def cleanup_jobs_only(self, *, now: datetime | None = None) -> RetentionReport:
@@ -189,12 +194,51 @@ class RetentionService:
             :class:`RetentionReport`。
         """
         moment = now or now_utc()
-        return await self._cleanup_jobs(moment)
+        return await self.cleanup_jobs_scope(moment)
+
+    # ------------------------------------------------------------------ M0 统一清理框架：scope 出口
+
+    # M3：所有 scope 统一支持 ``dry_run``——筛选逻辑照跑、删除/写入/审计全部跳过。
+    # 默认 False，故既有调度与任务历史页行为零变化。
+
+    async def cleanup_jobs_scope(self, moment: datetime, *, dry_run: bool = False) -> RetentionReport:
+        """jobs 行 + 任务日志单项（注册表 ``jobs`` / 任务历史页「立即清理」共用）。"""
+        return await self._cleanup_jobs(moment, dry_run=dry_run)
+
+    async def archive_audit_scope(self, moment: datetime, *, dry_run: bool = False) -> AuditArchiveReport:
+        """审计归档 + 受控 purge 单项（fail-safe：归档失败即跳过删除）。"""
+        return await self._archive_and_purge_audit(moment, dry_run=dry_run)
+
+    async def old_archives_scope(self, moment: datetime, *, dry_run: bool = False) -> tuple[int, int]:
+        """过期压缩归档文件单项，返回 ``(deleted, freed_bytes)``。"""
+        return await self._cleanup_old_archives(moment, dry_run=dry_run)
+
+    async def archive_lifecycle_scope(self, moment: datetime, *, dry_run: bool = False) -> ArchiveCleanupReport:
+        """归档生命周期四档单项（与审计保留同一挂载点）。"""
+        return await self.cleanup_archives(now=moment, dry_run=dry_run)
+
+    async def site_restore_runs_scope(self, moment: datetime, *, dry_run: bool = False) -> int:
+        """M1 缺口 ①：超期终态全站恢复作业行单项，返回删除行数。
+
+        仓储未注入（测试基座）时零删除，与 ``cleanup_once`` 的既有降级一致。
+        """
+        if self._restore_repo is None:
+            return 0
+        return await self._cleanup_site_restore_runs(moment, dry_run=dry_run)
+
+    async def restore_points_scope(self, moment: datetime, *, dry_run: bool = False) -> list[str]:
+        """M1 缺口 ②：每日周期恢复点淘汰单项，返回被删 point_id 列表。"""
+        if self._restore_repo is None:
+            return []
+        return await self._cleanup_restore_points(moment, dry_run=dry_run)
 
     # ------------------------------------------------------------------ jobs 清理
 
-    async def _cleanup_jobs(self, moment: datetime) -> RetentionReport:
-        """清理 jobs 行 + 孤儿/过期任务日志，并记 ``retention.cleanup`` 审计。"""
+    async def _cleanup_jobs(self, moment: datetime, *, dry_run: bool = False) -> RetentionReport:
+        """清理 jobs 行 + 孤儿/过期任务日志，并记 ``retention.cleanup`` 审计。
+
+        M3 dry-run：共用候选判定，跳过所有 DELETE / unlink / 埋点。
+        """
         jobs_days = await self._resolve_days(RETENTION_JOBS_DAYS_KEY, RETENTION_JOBS_DAYS_DEFAULT)
         if jobs_days <= 0:
             logger.info("retention.jobs_days=%s（不启用），跳过 jobs 清理", jobs_days)
@@ -203,9 +247,11 @@ class RetentionService:
             RETENTION_LOGS_DAYS_KEY, jobs_days, fallback_key=RETENTION_JOBS_DAYS_KEY
         )
         cutoff_jobs = utc_iso(moment - timedelta(days=jobs_days))
-        removed_log_paths = await self._jobs.purge_older_than(cutoff_jobs)
+        removed_log_paths = await self._jobs.purge_older_than(cutoff_jobs, dry_run=dry_run)
         # 行已删，其日志成孤儿：无论 mtime 是否过 logs 阈值一并移除（行没了，日志没有保留价值）
-        orphan_freed = await asyncio.to_thread(_unlink_paths_sync, removed_log_paths)
+        orphan_freed = await asyncio.to_thread(
+            _unlink_paths_sync, removed_log_paths, dry_run=dry_run
+        )
 
         # 活跃任务的日志受保护（病态老化亦然——running/pending 行绝不受 retention 影响）
         protected = frozenset(str(Path(job.log_path)) for job in await self._jobs.list_active())
@@ -216,7 +262,11 @@ class RetentionService:
         else:
             cutoff_logs = moment - timedelta(days=logs_days)
             deleted_paths, freed = await asyncio.to_thread(
-                _purge_old_logs_sync, self._settings.jobs_dir, cutoff_logs.timestamp(), protected
+                _purge_old_logs_sync,
+                self._settings.jobs_dir,
+                cutoff_logs.timestamp(),
+                protected,
+                dry_run=dry_run,
             )
 
         report = RetentionReport(
@@ -226,18 +276,19 @@ class RetentionService:
             jobs_days=jobs_days,
             logs_days=logs_days,
         )
-        await self._audit.record(
-            AUDIT_RETENTION_CLEANUP,
-            target="retention",
-            detail={
-                "jobs_deleted": report.jobs_deleted,
-                "log_files_deleted": report.log_files_deleted,
-                "log_bytes_freed": report.log_bytes_freed,
-                "jobs_days": report.jobs_days,
-                "logs_days": report.logs_days,
-            },
-            result="ok",
-        )
+        if not dry_run:
+            await self._audit.record(
+                AUDIT_RETENTION_CLEANUP,
+                target="retention",
+                detail={
+                    "jobs_deleted": report.jobs_deleted,
+                    "log_files_deleted": report.log_files_deleted,
+                    "log_bytes_freed": report.log_bytes_freed,
+                    "jobs_days": report.jobs_days,
+                    "logs_days": report.logs_days,
+                },
+                result="ok",
+            )
         logger.info(
             "每日 retention jobs 清理完成：jobs=%s log_files=%s freed_bytes=%s",
             report.jobs_deleted,
@@ -255,7 +306,7 @@ class RetentionService:
             return Path(str(raw).strip())
         return self._settings.audit_archive_dir
 
-    async def _archive_and_purge_audit(self, moment: datetime) -> AuditArchiveReport:
+    async def _archive_and_purge_audit(self, moment: datetime, *, dry_run: bool = False) -> AuditArchiveReport:
         """归档超期审计行并清理（fail-safe：归档失败跳过 purge）。
 
         1. 计算 ``audit_days`` 阈值；``<=0`` 不启用（永不删审计）；

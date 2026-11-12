@@ -1089,6 +1089,7 @@ async def test_mount_maintenance_jobs_is_idempotent(tmp_path):
     assert sorted(str(job.id) for job in maintenance) == [
         "maintenance-dump-cleanup",
         "maintenance-retention",
+        "maintenance-sessions",  # M0：过期会话行每小时清理
     ]
 
     await scheduler.shutdown()
