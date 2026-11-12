@@ -1649,7 +1649,13 @@ class SiteRunReport(_Base):
 
 
 class SiteRestorePointOut(_Base):
-    """E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。"""
+    """E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。
+
+    M1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；
+    ``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——
+    ``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），
+    前端不能凭文案猜。墓碑行（``status_code=evicted``）两者恒为中性值。
+    """
 
     point_id: str
     created_at: str | None
@@ -1657,6 +1663,14 @@ class SiteRestorePointOut(_Base):
     unit_names: list[str]
     status_code: str
     kind: str | None
+    evict_requested_at: str | None = None
+    can_request_evict: bool = False
+
+
+class SiteEvictRequest(_Base):
+    """E82 恢复点「待清理」打标 / 撤销（一个 toggle 覆盖两个方向）。"""
+
+    requested: bool
 
 
 class SiteRollbackReport(_Base):

@@ -4063,6 +4063,21 @@
         "title": "SiteApplyRequest",
         "type": "object"
       },
+      "SiteEvictRequest": {
+        "additionalProperties": false,
+        "description": "E82 恢复点「待清理」打标 / 撤销（一个 toggle 覆盖两个方向）。",
+        "properties": {
+          "requested": {
+            "title": "Requested",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requested"
+        ],
+        "title": "SiteEvictRequest",
+        "type": "object"
+      },
       "SitePackClearReport": {
         "additionalProperties": false,
         "description": "E80 立即清除暂存：引用该 pack_id 的 plan 立即失效。",
@@ -4323,8 +4338,13 @@
       },
       "SiteRestorePointOut": {
         "additionalProperties": false,
-        "description": "E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。",
+        "description": "E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。\n\nM1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；\n``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——\n``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），\n前端不能凭文案猜。墓碑行（``status_code=evicted``）两者恒为中性值。",
         "properties": {
+          "can_request_evict": {
+            "default": false,
+            "title": "Can Request Evict",
+            "type": "boolean"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -4335,6 +4355,17 @@
               }
             ],
             "title": "Created At"
+          },
+          "evict_requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evict Requested At"
           },
           "kind": {
             "anyOf": [
@@ -9351,6 +9382,59 @@
           }
         },
         "summary": "E78 恢复点列表（时间 / 短码 / 单元显示名 / 状态）",
+        "tags": [
+          "site-backup"
+        ]
+      }
+    },
+    "/api/site-backup/restore-points/{point_id}/evict-request": {
+      "post": {
+        "description": "M1 D-1′：打标本身**不删任何东西**，实际删除只在每日周期复核后执行。\n\n只允许 ``phase=manual``（事故现场）打标；``pending`` / ``interrupted`` 与它\n同为 ``unavailable``，故后端按 phase 判定而不信前端状态码。撤销直接删标记键，\n目录不存在 / state.json 损坏 → 404（不伪造点、不建目录）。",
+        "operationId": "request_point_eviction_api_site_backup_restore_points__point_id__evict_request_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "point_id",
+            "required": true,
+            "schema": {
+              "title": "Point Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteEvictRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteRestorePointOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E82 恢复点待清理打标 / 撤销（仅 manual 现场；删除前一直可撤销）",
         "tags": [
           "site-backup"
         ]

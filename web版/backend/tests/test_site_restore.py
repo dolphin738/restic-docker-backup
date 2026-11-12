@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.constants import ERROR_STATUS, SITE_PACK_STAGE_TTL_SECONDS
+from app.constants import ERROR_STATUS, EVICT_REASON_KEEP_COUNT, SITE_PACK_STAGE_TTL_SECONDS
 from app.db.database import Database
 from app.errors import SitePassfileIncompleteError, ValidationError
 from app.services import restore_fs, site_restore
@@ -577,7 +577,10 @@ def test_evict_keeps_three_generations(tmp_path, monkeypatch):
     ]
     evicted = restore_fs.evict_restore_points(settings)
 
-    assert evicted == [ids[0]]  # 目录按 point_id 倒序，最早的最先淘汰
+    # M1：淘汰结果升级为 PointEviction（多带 reason / phase_at_evict 供墓碑落库），
+    # 被删的 id 顺序与旧口径一致。
+    assert [item.point_id for item in evicted] == [ids[0]]  # 目录按 point_id 倒序，最早的最先淘汰
+    assert evicted[0].reason == EVICT_REASON_KEEP_COUNT
     remaining = {p["point_id"] for p in restore_fs.list_restore_points(settings)}
     assert remaining == set(ids[1:])
     assert len(remaining) == settings.site_restore_keep_count == 3

@@ -250,10 +250,17 @@ AUDIT_SITE_IMPORT = "site.import"
 # v2 整体替换（ADR 0004 D10 / 设计 §10.9.8）：回滚是独立危险动作，不复用 site.import
 # + data.kind（审计查询要解 JSON 才能分辨导入与回滚，违背「只增不改」下的可追溯性）。
 AUDIT_SITE_ROLLBACK = "site.rollback"
+# M1 存储清理（设计 §3.2.2）：删除恢复点目录（含凭据副本）不可逆，入 S6 危险清单（31 → 32）。
+# 埋点只在删除成功后记一条汇总，detail 只含计数 / reason 分布 / 是否周期，零凭据与零路径（S3）。
+AUDIT_RESTORE_POINT_PURGE = "restore_point.purge"
 AUDIT_TASK_CREATE = "task.create"
 AUDIT_TASK_UPDATE = "task.update"
 AUDIT_TASK_DELETE = "task.delete"
 AUDIT_RETENTION_CLEANUP = "retention.cleanup"  # R-020 每日维护：任务历史/日志清理（调度器触发）
+# M0 统一清理框架的**汇总留痕**（设计 §4.2）：不是新的删除能力——删除动作本身仍由
+# retention.cleanup / audit.cleanup / dump.cleanup / restore_point.purge 各自埋点，
+# 故不入 S6 危险清单（仍 32 项）。detail 只含项名 / 计数 / 失败项数，零路径零凭据（S3）。
+AUDIT_MAINTENANCE_CLEANUP = "maintenance.cleanup"
 AUDIT_DUMP_CLEANUP = "dump.cleanup"  # R-019 每日维护兜底：dump 产物清理（调度器触发）
 AUDIT_TAG_UPDATE = "tag.update"  # A3 快照版本标签修改（打/去标签）
 AUDIT_REPAIR_RUN = "repair.run"  # B1 自愈：仓库索引/卷修复（restic repair index/packs，危险操作留痕）
@@ -482,6 +489,20 @@ RETENTION_RCLONE_ARCHIVE_DAYS_DEFAULT = 365
 # **RESTIC_PASSWORD_FILE 全局共用时整段跳过**（删它会毁掉全部仓库的可读性）。
 RETENTION_REPO_PASSFILE_DAYS_KEY = "retention.repo_passfile_days"
 RETENTION_REPO_PASSFILE_DAYS_DEFAULT = 30
+
+# M1 存储清理（《存储清理与保留策略设计》v1.1 §3.1/§3.2）：两个此前无清理入口/维度不全的面。
+# - site_restore_runs_days：apply / 回滚作业行保留天数（缺省 90，对齐 jobs_days）；
+# - site_restore_points_days：恢复点目录按 created_at 的保留天数（缺省 30）。
+# 两者一律 ``<=0`` = 不启用自动清理（fail-safe，与 retention.audit_days 同语义）。
+RETENTION_SITE_RESTORE_RUNS_DAYS_KEY = "retention.site_restore_runs_days"
+RETENTION_SITE_RESTORE_RUNS_DAYS_DEFAULT = 90
+RETENTION_SITE_RESTORE_POINTS_DAYS_KEY = "retention.site_restore_points_days"
+RETENTION_SITE_RESTORE_POINTS_DAYS_DEFAULT = 30
+
+# 恢复点墓碑 reason 短码（迁移 0012 / §3.2.4）：只记为什么被淘汰，不记任何内容或路径。
+EVICT_REASON_KEEP_COUNT = "keep_count"    # 代数挤占
+EVICT_REASON_AGE = "age"                 # 超出保留天数
+EVICT_REASON_MARKED = "marked"           # 人工打标后由每日周期复核删除
 
 # 缓存占用统计（E25，Q14 基线）：du 超时 + 30s 进程内结果缓存（援 E30 REPO_STATUS_CACHE_SECONDS 先例）
 CACHE_USAGE_TIMEOUT_SECONDS = 30.0

@@ -1264,8 +1264,18 @@ export interface SiteRestorePointOut {
   created_at: string | null
   manifest_short: string | null
   unit_names: string[]
+  /** available / used / unavailable / marked（M1 打标）/ evicted（M1 墓碑） */
   status_code: string
   kind: string | null
+  /** M1：state.json 打标时间；撤销后缺省或 null */
+  evict_requested_at?: string | null
+  /** M1：仅 phase=manual 的现场为 true，前端不猜 phase */
+  can_request_evict: boolean
+}
+
+/** E82 恢复点待清理打标 / 撤销（一个 toggle 覆盖两个方向）。 */
+export interface SiteEvictRequest {
+  requested: boolean
 }
 
 /** E79 回滚回执：被用代 + 新代 + 淘汰清单 + 未触碰面对账结果。 */

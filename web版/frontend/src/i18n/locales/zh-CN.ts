@@ -1788,7 +1788,11 @@ export default {
       pointsTitle: '恢复点',
       pointsEmpty: '暂无恢复点',
       pointsKeyHint: '本机恢复点依赖 site-restore.key，请随 /repos 卷一并备份；密钥丢失后全部恢复点不可读。',
-      pointStatus: { available: '可回滚', used: '已被使用', evicted: '已被淘汰', unavailable: '不可回滚' },
+      pointStatus: { available: '可回滚', used: '已被使用', evicted: '已被淘汰', unavailable: '不可回滚', marked: '待清理' },
+      markEvictBtn: '标记可清理',
+      unmarkEvictBtn: '撤销标记',
+      markedHint: '需人工处置的现场不会自动淘汰；标记后将于每日清理时删除（最长 24 小时），删除前可随时撤销。',
+      evictRequestOk: '已更新清理标记。',
       rollbackOk: '已回滚，并留下新的一代恢复点。',
       rollbackBoundary:
         '回滚把这些单元恢复到本次操作之前的状态，因此本次之后对这些单元的手工改动会丢失；未触碰单元的手工改动不受影响。也不回退 restic 快照——本次之后跑过的备份仍在仓库里。',

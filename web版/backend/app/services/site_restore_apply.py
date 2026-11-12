@@ -65,7 +65,7 @@ from app.errors import (
     SitePassfileIncompleteError,
     SitePlanStaleError,
 )
-from app.services import restore_fs, site_restore_plan
+from app.services import restore_fs, site_restore_cleanup, site_restore_plan
 from app.services.pack_v3 import manifest_sha256
 from app.services.site_restore_plan import (
     STALE_PACK,
@@ -952,7 +952,14 @@ async def apply_site_restore(
             restore_fs.mark_restore_point, settings, point_id,
             phase=restore_fs.PHASE_COMMITTED, status="available",
         )
-        await asyncio.to_thread(restore_fs.evict_restore_points, settings)
+        # M1：淘汰改走编排层——同一个 rmtree 出口之外补墓碑与 restore_point.purge
+        # 审计；非周期路径只按代数淘汰，manual / marked 一律跳过。
+        await site_restore_cleanup.evict_points(
+            repo=RestoreRepo(app.state.db),
+            settings=settings,
+            audit=getattr(app.state, "audit", None),
+            periodic=False,
+        )
         # P1-2：暂存包 / plan 条目的清理移到 finally，覆盖**所有**终态（见下方）。
 
         # 热生效（逐个钩子独立 try，一个失败不拖垮其余）；B1-4：真清了会话才回 logged_out

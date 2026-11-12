@@ -1806,7 +1806,11 @@ export default {
       pointsTitle: 'Restore points',
       pointsEmpty: 'No restore points yet',
       pointsKeyHint: 'Restore points on this machine depend on site-restore.key — back it up together with the /repos volume; losing the key makes every restore point unreadable.',
-      pointStatus: { available: 'Available', used: 'Used', evicted: 'Evicted', unavailable: 'Unavailable' },
+      pointStatus: { available: 'Available', used: 'Used', evicted: 'Evicted', unavailable: 'Unavailable', marked: 'Pending cleanup' },
+      markEvictBtn: 'Mark for cleanup',
+      unmarkEvictBtn: 'Undo mark',
+      markedHint: 'An incident scene is never evicted automatically. Once marked it is removed during the daily cleanup (within 24 hours); you can undo the mark at any time before deletion.',
+      evictRequestOk: 'Cleanup mark updated.',
       rollbackOk: 'Rolled back; a new restore point was kept.',
       rollbackBoundary:
         'Rolling back returns these units to their state before this run, so manual changes made to them after the run are lost; manual changes to untouched units are unaffected. restic snapshots are not rolled back — backups made after the run remain in the repositories.',

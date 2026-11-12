@@ -677,6 +677,65 @@ class RestoreRepo:
             (report_json, error, utc_iso(), *RUN_ACTIVE),
         )
 
+    # ---------------------------------------------------------------- M1 存储清理（批次 6）
+
+    async def purge_runs_older_than(self, cutoff: str, *, dry_run: bool = False) -> list[str]:
+        """按 ``created_at`` 清理超期的**终态**作业行，返回被删的 run id（M1 缺口 ①）。
+
+        活跃态（``running`` / ``pending``）永不删——与 ``JobRepo.purge_older_than``
+        对 jobs 的口径一致：病态老化的运行中作业也不能被保留期抹掉。删除语句带
+        二次状态谓词，防止「读到 id」与「真正删」之间状态被改成活跃。
+
+        本方法是 ``site_restore_runs`` 的**唯一受控删除出口**（A1：SQL 不散到服务层）；
+        ``retention.site_restore_runs_days <= 0`` 的不启用判定在调用方，不在本层。
+        """
+        rows = await self._db.fetch_all(
+            "SELECT id FROM site_restore_runs WHERE created_at < ? "
+            "AND status NOT IN (?, ?) ORDER BY created_at",
+            (cutoff, *RUN_ACTIVE),
+        )
+        ids = [str(row["id"]) for row in rows]
+        if not ids:
+            return []
+        if not dry_run:
+            # M3 dry-run：候选 SELECT 共用，只跳过 DELETE（活跃态二次谓词仍属删除路径）
+            placeholders = ", ".join("?" * len(ids))
+            await self._db.write(
+                f"DELETE FROM site_restore_runs WHERE id IN ({placeholders}) "
+                "AND status NOT IN (?, ?)",
+                (*ids, *RUN_ACTIVE),
+            )
+        return ids
+
+    async def record_point_evictions(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """写恢复点淘汰墓碑（迁移 0012）；同一点重复淘汰幂等，不产生第二行。
+
+        ``rows`` 每项含 ``point_id / evicted_at / reason / phase_at_evict``；调用方
+        已把 reason 归一到 ``constants.EVICT_REASON_*`` 短码，本层不校验内容但绝不
+        接受凭据、目录路径或包原文（S3）。
+        """
+        for row in rows:
+            await self._db.write(
+                "INSERT OR IGNORE INTO site_restore_point_evictions "
+                "(point_id, evicted_at, reason, phase_at_evict) VALUES (?, ?, ?, ?)",
+                (
+                    str(row["point_id"]), str(row["evicted_at"]),
+                    str(row["reason"]), str(row["phase_at_evict"]),
+                ),
+            )
+
+    async def list_point_evictions(self) -> list[dict[str, Any]]:
+        """列出全部墓碑（按淘汰时间倒序），供恢复点列表派生 ``evicted`` 行。
+
+        本表**不参与任何保留期清理**（M0 统一框架已落地，但按设计 §7 仍不引入
+        墓碑自身的清理语义），故返回全量；墓碑行只有四个短码字段，体积可忽略。
+        """
+        rows = await self._db.fetch_all(
+            "SELECT point_id, evicted_at, reason, phase_at_evict "
+            "FROM site_restore_point_evictions ORDER BY evicted_at DESC"
+        )
+        return [dict(row) for row in rows]
+
     async def admin_password_hash(self) -> str | None:
         """当前管理员口令哈希（apply 自检只比 hash，永不比明文）。
 

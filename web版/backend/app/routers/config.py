@@ -47,7 +47,10 @@ from app.constants import (
     RETENTION_AUDIT_ARCHIVE_DIR_KEY,
     RETENTION_AUDIT_DAYS_KEY,
     RETENTION_JOBS_DAYS_KEY,
+    RETENTION_REPO_ARCHIVE_DAYS_KEY,
     RETENTION_REPO_PASSFILE_DAYS_KEY,
+    RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
+    RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
 )
 from app.db.repositories.config_repo import ConfigRepo
 from app.errors import CredentialKeyUnavailableError, ValidationError
@@ -392,7 +395,9 @@ def _validate_patch_values(patch: dict[str, str | None]) -> None:
         # 故一并纳入写侧校验，避免坏值落库后只在每日维护读取时 WARNING 回退默认值。
         elif key in (
             RETENTION_JOBS_DAYS_KEY, RETENTION_AUDIT_DAYS_KEY, RETENTION_AUDIT_ARCHIVE_DAYS_KEY,
-            RETENTION_REPO_PASSFILE_DAYS_KEY,
+            RETENTION_REPO_ARCHIVE_DAYS_KEY, RETENTION_REPO_PASSFILE_DAYS_KEY,
+            # M1 存储清理两个新键：坏值落库会让每日维护静默不清理或误清理，同组前置 422
+            RETENTION_SITE_RESTORE_RUNS_DAYS_KEY, RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
         ):
             if not value.isdigit():
                 raise ValidationError(

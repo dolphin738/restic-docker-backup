@@ -56,12 +56,18 @@ from app.constants import (
     RETENTION_REPO_PASSFILE_DAYS_KEY,
     RETENTION_REPO_TOMBSTONE_DAYS_DEFAULT,
     RETENTION_REPO_TOMBSTONE_DAYS_KEY,
+    RETENTION_SITE_RESTORE_POINTS_DAYS_DEFAULT,
+    RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
+    RETENTION_SITE_RESTORE_RUNS_DAYS_DEFAULT,
+    RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
 )
 from app.db.repositories.audit_repo import AuditRepo, AuditRow
 from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.rclone_archive_repo import RcloneArchiveRepo
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID, ReposRepo
+from app.db.repositories.restore_repo import RestoreRepo
+from app.services import site_restore_cleanup
 from app.services.crypto import keys_of, must_be_owned
 from app.settings import Settings, get_settings
 from app.utils.passfile import reap_orphan_passfiles, remove_passfile
@@ -130,6 +136,7 @@ class RetentionService:
         repos: ReposRepo | None = None,
         rclone_archives: RcloneArchiveRepo | None = None,
         lifecycle=None,
+        restore_repo: RestoreRepo | None = None,
     ) -> None:
         """构造保留服务。
 
@@ -141,6 +148,8 @@ class RetentionService:
             repos: 仓库仓储（归档生命周期；不注入则整段跳过）。
             rclone_archives: rclone 配置归档仓储。
             lifecycle: 仓库生命周期编排器（候选 1）——不注入时归档到期退回仓储直调。
+            restore_repo: M1 存储清理的仓储出口；不注入时两段新清理整段跳过
+                （与 ``repos`` / ``rclone_archives`` 同款可选端口，测试基座零行为变化）。
         """
         self._jobs = jobs
         self._config = config
@@ -151,6 +160,7 @@ class RetentionService:
         self._repos = repos
         self._rclone_archives = rclone_archives
         self._lifecycle = lifecycle
+        self._restore_repo = restore_repo
 
     async def cleanup_once(self, *, now: datetime | None = None) -> RetentionReport:
         """执行一次**完整**每日维护：jobs 清理 + 审计归档/清理 + 旧归档清理。
@@ -464,6 +474,52 @@ class RetentionService:
                 len(report.passfiles_reaped),
             )
         return report
+
+    # ------------------------------------------------------------------ M1 存储清理（批次 6）
+
+    async def _cleanup_site_restore_runs(self, moment: datetime, *, dry_run: bool = False) -> int:
+        """缺口 ①：按 ``created_at`` 清理超期的**终态**全站恢复作业行。
+
+        活跃态（``running`` / ``pending``）的排除在 ``RestoreRepo.purge_runs_older_than``
+        内二次判定，仓储层是唯一受控删除出口；``<=0`` = 不启用（fail-safe）。
+        复用既有 ``retention.cleanup`` 审计动作，不新增危险动作（S6 只 +1 项）。
+        """
+        days = await self._resolve_days(
+            RETENTION_SITE_RESTORE_RUNS_DAYS_KEY, RETENTION_SITE_RESTORE_RUNS_DAYS_DEFAULT
+        )
+        if days <= 0:
+            logger.info("retention.site_restore_runs_days=%s（不启用），跳过作业行清理", days)
+            return 0
+        cutoff = utc_iso(moment - timedelta(days=days))
+        removed = await self._restore_repo.purge_runs_older_than(cutoff, dry_run=dry_run)
+        if removed and not dry_run:
+            await self._audit.record(
+                AUDIT_RETENTION_CLEANUP,
+                target="site_restore_runs",
+                detail={"rows_deleted": len(removed), "cutoff": cutoff},
+                result="ok",
+            )
+            logger.info("全站恢复作业行清理完成：%s 行", len(removed))
+        return len(removed)
+
+    async def _cleanup_restore_points(self, moment: datetime, *, dry_run: bool = False) -> list[str]:
+        """缺口 ②：每日周期按「代数 ∪ 时间」清理恢复点，并复核删除 ``marked`` 现场。
+
+        ``retention.site_restore_points_days <= 0`` 时由编排层整段零删除（fail-safe，
+        验收 ⑥）；非周期（apply / 回滚）的代数淘汰不走这里。
+        """
+        days = await self._resolve_days(
+            RETENTION_SITE_RESTORE_POINTS_DAYS_KEY, RETENTION_SITE_RESTORE_POINTS_DAYS_DEFAULT
+        )
+        return await site_restore_cleanup.evict_points(
+            repo=self._restore_repo,
+            settings=self._settings,
+            audit=self._audit,
+            periodic=True,
+            points_days=days,
+            now=moment,
+            dry_run=dry_run,
+        )
 
     # ------------------------------------------------------------------ 配置读取
 

@@ -1,5 +1,5 @@
 /**
- * 全站备份 / 恢复 v2 数据层（W9，E69 / E73–E81；E81 由 api/siteUnits.ts 承接）。
+ * 全站备份 / 恢复 v2 数据层（W9，E69 / E73–E82；E81 由 api/siteUnits.ts 承接）。
  *
  * 所有写 / 读端点统一走 http.ts::request 唯一出口：cookie 鉴权（credentials:
  * include）与 CSRF 同源校验由服务端 _PROTECTED + CSRFOriginMiddleware 承担，
@@ -19,6 +19,7 @@ import { request } from './http'
 import type {
   SiteApplyReport,
   SiteApplyRequest,
+  SiteEvictRequest,
   SitePackClearReport,
   SitePackExportRequest,
   SitePackUploadReport,
@@ -67,9 +68,23 @@ export function getSiteRestoreRun(runId: string): Promise<SiteRunReport> {
   return request<SiteRunReport>(`/api/site-backup/runs/${encodeURIComponent(runId)}`)
 }
 
-/** E78 GET /restore-points：恢复点列表（只回显示名 / 状态，不回不透明 unit_id）。 */
+/** E78 GET /restore-points：恢复点列表（只回显示名 / 状态，不回不透明 unit_id）。
+ * M1：另含 marked / evicted 两态与 can_request_evict 判据，墓碑行由后端派生。 */
 export function listSiteRestorePoints(): Promise<SiteRestorePointOut[]> {
   return request<SiteRestorePointOut[]>('/api/site-backup/restore-points')
+}
+
+/** E82 POST /restore-points/{id}/evict-request：打标 / 撤销待清理（本身不删任何东西）。
+ * 实际删除只在每日维护周期复核标记与 phase 后执行，撤销在删除前一直有效。 */
+export function requestPointEviction(
+  pointId: string,
+  requested: boolean,
+): Promise<SiteRestorePointOut> {
+  const body: SiteEvictRequest = { requested }
+  return request<SiteRestorePointOut>(
+    `/api/site-backup/restore-points/${encodeURIComponent(pointId)}/evict-request`,
+    { method: 'POST', body },
+  )
 }
 
 /** E79 POST /restore-points/{id}/rollback：成功后回滚（自身也留新的一代）。 */

@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   planCalls: [] as Array<Record<string, unknown>>,
   applyCalls: [] as Array<Record<string, unknown>>,
   rollbackCalls: [] as string[],
+  evictCalls: [] as Array<{ id: string; requested: boolean }>,
   points: [] as Array<Record<string, unknown>>,
   planReport: null as Record<string, unknown> | null,
 }))
@@ -45,6 +46,10 @@ vi.mock('@/api/siteRestore', () => ({
   getSiteRestoreRun: vi.fn(async () => ({ status: 'success', report_json: '{}' })),
   listSiteRestorePoints: vi.fn(async () => mocks.points),
   rollbackSiteRestore: vi.fn(async (id: string) => { mocks.rollbackCalls.push(id); return { point_id: id, new_point_id: 'n1', status: 'success' } }),
+  requestPointEviction: vi.fn(async (id: string, requested: boolean) => {
+    mocks.evictCalls.push({ id, requested })
+    return { point_id: id, status_code: requested ? 'marked' : 'unavailable', can_request_evict: true }
+  }),
   SITE_V3_PACK_FORMAT: 'restic-web-site-backup',
   SITE_V3_PACK_VERSION: 3,
 }))
@@ -153,6 +158,7 @@ beforeEach(() => {
   mocks.planCalls.length = 0
   mocks.applyCalls.length = 0
   mocks.rollbackCalls.length = 0
+  mocks.evictCalls.length = 0
   mocks.points = []
   mocks.planReport = null
 })
@@ -640,5 +646,85 @@ describe('打磨 #10：三态只看机读码，文案全走 i18n', () => {
       .toBe(zhCN.settings.siteRestore.untouchedEmpty)
     expect(plan.text()).not.toContain(zhCN.settings.siteRestore.pointStatus.unavailable)
     plan.unmount()
+  })
+})
+
+describe('M1 存储清理：恢复点打标 / 撤销 / 墓碑行', () => {
+  const point = (overrides: Record<string, unknown> = {}) => ({
+    point_id: '20261112T010000Z-aaa111',
+    created_at: '2026-11-12T01:00:00Z',
+    manifest_short: 'ab12cd34',
+    unit_names: ['默认仓库'],
+    status_code: 'unavailable',
+    kind: 'restore',
+    evict_requested_at: null,
+    can_request_evict: true,
+    ...overrides,
+  })
+
+  it('manual 现场给「标记可清理」；点击只调一次 requested=true，不触发回滚', async () => {
+    mocks.points = [point()]
+    const wrapper = mountPoints()
+    await flushPromises()
+    const btn = wrapper.find('[data-testid="point-evict-toggle"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain(zhCN.settings.siteRestore.markEvictBtn)
+    expect(wrapper.find('[data-testid="point-rollback"]').exists()).toBe(false)
+    await btn.trigger('click')
+    await flushPromises()
+    expect(mocks.evictCalls).toEqual([{ id: '20261112T010000Z-aaa111', requested: true }])
+    expect(mocks.rollbackCalls).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('marked 点显示「待清理」+ 撤销按钮 + 每日清理提示；点击撤销传 false', async () => {
+    mocks.points = [point({ status_code: 'marked', evict_requested_at: '2026-11-12T02:00:00Z' })]
+    const wrapper = mountPoints()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="point-row"]')[0].text())
+      .toContain(zhCN.settings.siteRestore.pointStatus.marked)
+    const hint = wrapper.find('[data-testid="points-marked-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('每日清理')
+    const btn = wrapper.find('[data-testid="point-evict-toggle"]')
+    expect(btn.text()).toContain(zhCN.settings.siteRestore.unmarkEvictBtn)
+    await btn.trigger('click')
+    await flushPromises()
+    expect(mocks.evictCalls).toEqual([{ id: '20261112T010000Z-aaa111', requested: false }])
+    wrapper.unmount()
+  })
+
+  it('反向：可回滚点与墓碑行都不给打标入口；墓碑显示「已被淘汰」', async () => {
+    mocks.points = [
+      point({ point_id: 'p-available', status_code: 'available', can_request_evict: false }),
+      point({ point_id: 'p-evicted', status_code: 'evicted', can_request_evict: false, unit_names: [] }),
+    ]
+    const wrapper = mountPoints()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="point-evict-toggle"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="point-rollback"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.pointStatus.evicted)
+    expect(wrapper.find('[data-testid="points-marked-hint"]').exists()).toBe(false)
+    expect(mocks.evictCalls).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('marked 文案全走 i18n：切英文后同一状态码换文案、按钮仍可撤销', async () => {
+    mocks.points = [point({ status_code: 'marked', evict_requested_at: '2026-11-12T02:00:00Z' })]
+    const wrapper = mountPoints()
+    await flushPromises()
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.pointStatus.marked)
+    try {
+      setLocale('en-US')
+      await flushPromises()
+      expect(wrapper.text()).toContain(enUS.settings.siteRestore.pointStatus.marked)
+      expect(wrapper.text()).not.toContain(zhCN.settings.siteRestore.pointStatus.marked)
+      expect(wrapper.find('[data-testid="point-evict-toggle"]').text())
+        .toContain(enUS.settings.siteRestore.unmarkEvictBtn)
+    } finally {
+      setLocale('zh-CN')
+      await flushPromises()
+    }
+    wrapper.unmount()
   })
 })

@@ -283,6 +283,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 保留服务（R-020）与缓存服务（R-021）：retention 挂调度器每日维护任务；
     # cache_service 由 E25 路由经 app.state 消费
     # 删除保护方案 §5：归档生命周期（归档期 / 墓碑 / rclone 归档三个保留期）挂同一个维护任务
+    restore_repo = RestoreRepo(db)
     retention = RetentionService(
         job_repo,
         config_repo,
@@ -290,6 +291,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings,
         repos=repos_repo,
         rclone_archives=rclone_archive_repo,
+        # M1 存储清理：接上 site_restore_runs 与恢复点两项每日清理（§9 批次 6）
+        restore_repo=restore_repo,
     )
     cache_service = CacheService(settings)
     # 覆盖比对服务（R-015 E20 预览 + 原位恢复审计计数；stateless，只持有依赖）

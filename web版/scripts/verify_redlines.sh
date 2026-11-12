@@ -204,6 +204,16 @@ done
 if ! grep -q "^AUDIT_SITE_ROLLBACK = " backend/app/constants.py 2>/dev/null; then
   violation 'S6 缺少审计动作常量 AUDIT_SITE_ROLLBACK（v2 回滚埋点悬空）'
 fi
+# 反向锚点（M1 存储清理 / 规范 S6 31 → 32）：删除恢复点目录（含凭据副本）不可逆，
+# 常量必须与埋点代码同批落地，防「规范登记了、代码里悬空」——与上面各组同手法。
+if ! grep -q "^AUDIT_RESTORE_POINT_PURGE = " backend/app/constants.py 2>/dev/null; then
+  violation 'S6 缺少审计动作常量 AUDIT_RESTORE_POINT_PURGE（M1 恢复点清理埋点悬空）'
+fi
+# 反向锚点（M0 统一清理框架）：maintenance.cleanup 是调度层汇总留痕，不是新危险动作
+# （清单仍 32 项），但常量必须存在，防动作名悬空。不增 ok 段，红线仍 20/20。
+if ! grep -q "^AUDIT_MAINTENANCE_CLEANUP = " backend/app/constants.py 2>/dev/null; then
+  violation 'S6 缺少审计动作常量 AUDIT_MAINTENANCE_CLEANUP（M0 汇总留痕悬空）'
+fi
 
 # 反向锚点（W11 破立同批）：旧 A 级 v1.5 全站面必须已物理删除、v2 路由在位。
 # 原 Q14（audit_detail 收 partial/sections）属旧段级语义，v2 换轴为恢复单元 +

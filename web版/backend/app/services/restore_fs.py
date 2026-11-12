@@ -27,25 +27,35 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import shutil
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.constants import (
+    EVICT_REASON_AGE,
+    EVICT_REASON_KEEP_COUNT,
+    EVICT_REASON_MARKED,
+)
 from app.services import site_restore_key as point_key
 from app.utils.time import now_utc, utc_iso
 from app.utils.ulid import new_ulid
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "PHASE_COMMITTED",
     "PHASE_INTERRUPTED",
     "PHASE_MANUAL",
     "PHASE_PENDING",
+    "PointEviction",
     "StageInfo",
     "atomic_write_bytes",
     "atomic_write_json",
@@ -61,6 +71,7 @@ __all__ = [
     "read_restore_point",
     "read_staged",
     "restore_root",
+    "set_evict_request",
     "stage_pack",
     "staged_pack_ids",
     "staging_root",
@@ -455,6 +466,43 @@ def mark_restore_point(settings: Any, point_id: str, *, phase: str, status: str 
     return True
 
 
+def _read_state_file(settings: Any, point_id: str) -> dict[str, Any] | None:
+    """直接读磁盘上的 state.json（不经列表视图）；坏文件 / 坏 json 返回 None。
+
+    M1 的 ``marked`` 删除要求「删除前重新读一次」——``list_restore_points`` 是
+    一次扫描出的快照，不能作为不可逆删除的最终依据。
+    """
+    path = points_root(settings) / point_id / _STATE_FILENAME
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def set_evict_request(settings: Any, point_id: str, *, requested: bool) -> bool:
+    """给恢复点打 / 撤「待清理」标记（M1 D-1′），返回是否写成功。
+
+    **三条硬约束**（设计 §3.2.3）：
+    1. 绝不新增 ``phase`` 值——``pending_restore_points`` 与 ``_point_state`` 都按
+       既有 phase 严格判定，加新值会造成启动期重复判定与误判；
+    2. 标记只写 ``state.json`` 的**平行字段** ``evict_requested_at``，恢复点在 DB
+       里没有主记录，且**不得**借用 ``status`` 传标记；
+    3. 撤销直接删键（不是写空串），使「是否存在」成为唯一判据。
+
+    可读但坏 json 的点返回 False（由路由转 404），不伪造标记、不建新目录。
+    """
+    state = _read_state_file(settings, point_id)
+    if state is None:
+        return False
+    if requested:
+        state["evict_requested_at"] = utc_iso()
+    else:
+        state.pop("evict_requested_at", None)
+    atomic_write_json(points_root(settings) / point_id / _STATE_FILENAME, state)
+    return True
+
+
 def list_restore_points(settings: Any) -> list[dict[str, Any]]:
     """按 point_id 倒序列出恢复点摘要（时间 / 短码 / 涉及单元 / 状态，R-028-07）。"""
     root = points_root(settings)
@@ -475,6 +523,8 @@ def list_restore_points(settings: Any) -> list[dict[str, Any]]:
                 "kind": state.get("kind"),
                 "phase": state.get("phase"),
                 "status": state.get("status", "available"),
+                # M1：打标是 state.json 的平行字段，不新增 phase、不借 status
+                "evict_requested_at": state.get("evict_requested_at"),
             }
         )
     return out
@@ -490,19 +540,95 @@ def pending_restore_points(settings: Any) -> list[dict[str, Any]]:
     return [point for point in list_restore_points(settings) if point["phase"] not in settled]
 
 
-def evict_restore_points(settings: Any, keep: int | None = None) -> list[str]:
-    """保留最新 keep 代，第 4 代自动淘汰（settings.site_restore_keep_count，不裸写数字）。
+@dataclass(frozen=True)
+class PointEviction:
+    """一次恢复点淘汰的事实（供墓碑与审计使用；不含路径、目录内容或凭据）。"""
+
+    point_id: str
+    reason: str
+    phase_at_evict: str
+
+
+# utc_iso() 固定输出形如 2026-10-10T01:38:00Z，字典序即时间序，故直接比字符串，
+# 不引入第二套时区解析（C8：时间语义只走 app/utils/time.py）。
+_ISO_UTC_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def _is_older_than(created_at: Any, cutoff: str) -> bool:
+    """created_at 严格早于 cutoff 才算超期；格式不可信一律判「未超期」→ 保留（fail-safe）。"""
+    text = str(created_at or "")
+    return bool(_ISO_UTC_PATTERN.fullmatch(text)) and text < cutoff
+
+
+def evict_restore_points(
+    settings: Any,
+    keep: int | None = None,
+    *,
+    points_days: int = 0,
+    now: datetime | None = None,
+    periodic: bool = False,
+    dry_run: bool = False,
+) -> list[PointEviction]:
+    """恢复点淘汰的**唯一删除出口**（M1 / 设计 v1.1 §3.2）。
+
+    两条路径共用本函数，区别只在 ``periodic``：
+
+    - **非周期**（apply / 回滚成功后）：只按代数淘汰 ``settings.site_restore_keep_count``
+      代；``manual`` 与 ``marked`` 一律跳过，不按时间删，也不处理人工打标。
+    - **每日周期**（``maintenance-retention``）：按「最新 N 代 **∪** ``points_days`` 天内」
+      并集保留；``manual`` 双豁免（不因代数 / 时间删）；``marked`` 的 ``manual`` 点
+      **重新读一次 state.json** 复核标记与 phase 后才删。``points_days <= 0`` 时整段
+      零删除（fail-safe，验收 ⑥）。
+
+    并集含义：超期但在最新 N 代内 → 留；超 N 代但仍在保留天数内 → 留；两者都超
+    → 删。``created_at`` 缺失 / 格式不可信 → 视为未超期而保留，宁可多留不误删。
+
+    M3 dry-run：``dry_run=True`` 时**共用上述全部筛选判定**（含 ``manual`` 双豁免、
+    ``marked`` 周期复核），只跳过 ``rmtree``；返回候选列表供总览预览，编排层据此
+    不写墓碑、不埋审计。
 
     Returns:
-        被淘汰的 point_id 列表（新→旧）；keep<=0 表示不启用清理。
+        :class:`PointEviction` 列表（新→旧；dry-run 时为候选），供编排层写墓碑与审计；
+        调用方只要 id 列表时取 ``e.point_id``。
     """
-    limit = int(keep if keep is not None else settings.site_restore_keep_count)
-    if limit <= 0:
-        return []
+    keep_n = int(keep if keep is not None else settings.site_restore_keep_count)
+    days = int(points_days)
+    if (periodic and days <= 0) or (keep_n <= 0 and days <= 0):
+        return []  # 不启用：坏配置宁可不清理，也不误删现场
+    cutoff = utc_iso((now or now_utc()) - timedelta(days=days)) if days > 0 else None
     points = list_restore_points(settings)
-    evicted: list[str] = []
-    for point in points[limit:]:
+    evicted: list[PointEviction] = []
+    for index, point in enumerate(points):
         pid = str(point["point_id"])
-        shutil.rmtree(points_root(settings) / pid, ignore_errors=True)
-        evicted.append(pid)
+        phase = str(point.get("phase") or "")
+        marked = bool(point.get("evict_requested_at"))
+
+        if marked:
+            # 打标点（不论当前 phase）：非周期路径一律跳过；周期路径必须**重新读一次
+            # state.json** 复核标记与 phase 后才删。复核不通过绝不回落到普通淘汰——
+            # 否则「标记残留 + phase 已变」会在周期里被当成超期点悄悄删掉。
+            if not periodic:
+                continue
+            fresh = _read_state_file(settings, pid)
+            if fresh is None:
+                logger.warning("恢复点 %s 的 state.json 不可读，跳过本轮打标删除", pid)
+                continue
+            if str(fresh.get("phase") or "") != PHASE_MANUAL or not fresh.get("evict_requested_at"):
+                # 标记被撤销 / phase 已变 → 不删（删除前复核，fail-closed）
+                continue
+            reason = EVICT_REASON_MARKED
+        elif phase == PHASE_MANUAL:
+            # 未打标的事故现场：**双豁免**，不因代数被挤掉、也不因超期被删。
+            continue
+        else:
+            aged = cutoff is not None and _is_older_than(point.get("created_at"), cutoff)
+            keep_by_generation = keep_n > 0 and index < keep_n
+            keep_by_age = cutoff is not None and not aged
+            if keep_by_generation or keep_by_age:
+                continue
+            reason = EVICT_REASON_AGE if aged else EVICT_REASON_KEEP_COUNT
+
+        if not dry_run:
+            shutil.rmtree(points_root(settings) / pid, ignore_errors=True)
+        evicted.append(PointEviction(pid, reason, phase))
     return evicted

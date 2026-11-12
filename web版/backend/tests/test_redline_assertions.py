@@ -173,6 +173,8 @@ def test_s6_audit_action_constants_exist():
         "AUDIT_RCLONE_CONF_ENCRYPT", "AUDIT_RCLONE_CONF_REKEY",
         "AUDIT_RCLONE_CONF_DECRYPT", "AUDIT_RCLONE_CONF_UNLOCK",
         "AUDIT_SITE_ROLLBACK",  # v1.23 / v2 W7：回滚是独立危险动作，常量不得悬空
+        "AUDIT_RESTORE_POINT_PURGE",  # M1 批次 6：删除恢复点目录（含凭据副本）不可逆，S6 31 → 32
+        "AUDIT_MAINTENANCE_CLEANUP",  # M0 批次 7：汇总留痕（不入危险清单，仍 32 项），常量不得悬空
     ):
         assert re.search(rf"^{action} =", constants, re.M), f"S6 缺少审计动作常量 {action}"
 

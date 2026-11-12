@@ -5,8 +5,8 @@
  * - 列表只回显示名 / 短码 / 状态（后端不回不透明 unit_id，R-028-02）；
  * - 回滚按钮旁必须逐字展示 PRD 定稿的三句边界（不改写、不缩略）；
  * - 回滚自身也生成新的一代：成功后 bump version，容器通知刷新列表；
- * - 状态「已被淘汰」由 W10 UI 按「曾见过但已不在列表」呈现（W4 只删目录、
- *   不留墓碑），列表本身天然不含该行——本组件不伪造行。
+ * - M1：「已被淘汰」由后端墓碑表派生真实行；manual 现场可打标「待清理」，
+ *   打标本身不删目录，真正删除在每日清理周期（文案不承诺具体钟点）。
  * - 打磨 #10 / P2-8 收口：状态判定只读机读码 status_code，文案全走 i18n；
  *   后端不再回中文字面量，切语言不会再让回滚按钮静默消失。
  */
@@ -16,7 +16,7 @@ import { useI18n } from 'vue-i18n'
 
 import ConfirmGate from '@/components/ConfirmGate.vue'
 import { isAppError } from '@/api/http'
-import { listSiteRestorePoints, rollbackSiteRestore } from '@/api/siteRestore'
+import { listSiteRestorePoints, requestPointEviction, rollbackSiteRestore } from '@/api/siteRestore'
 import type { SiteRestorePointOut } from '@/api/types'
 
 const props = defineProps<{ version: number }>()
@@ -28,6 +28,7 @@ const message = useMessage()
 const points = ref<SiteRestorePointOut[]>([])
 const loading = ref(false)
 const rollingBack = ref<string | null>(null)
+const marking = ref<string | null>(null)
 const errorText = ref('')
 
 // 确认门（AGENTS.md「危险操作复用 ConfirmGate.vue」；owner 2026-11-12 裁决接入）：
@@ -104,11 +105,27 @@ function formatPointTime(iso: string | null): string {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
 }
 
+/** M1：打标 / 撤销只改 state.json 标记，删除由每日周期执行；撤销在删除前一直有效。 */
+async function toggleEvict(point: SiteRestorePointOut): Promise<void> {
+  marking.value = point.point_id
+  errorText.value = ''
+  try {
+    await requestPointEviction(point.point_id, point.status_code !== 'marked')
+    message.success(t('settings.siteRestore.evictRequestOk'))
+    await refresh()
+  } catch (err) {
+    showError(err)
+  } finally {
+    marking.value = null
+  }
+}
+
 /** 机读码 → i18n 键 / tag 颜色（单一映射，statusLabel 与 statusType 共用）。 */
 const STATUS_VIEW: Record<string, { key: string; type: 'success' | 'warning' | 'default' }> = {
   available: { key: 'settings.siteRestore.pointStatus.available', type: 'success' },
   used: { key: 'settings.siteRestore.pointStatus.used', type: 'warning' },
   evicted: { key: 'settings.siteRestore.pointStatus.evicted', type: 'default' },
+  marked: { key: 'settings.siteRestore.pointStatus.marked', type: 'warning' },
 }
 const UNKNOWN_VIEW = { key: 'settings.siteRestore.pointStatus.unavailable', type: 'default' as const }
 function statusView(code: string): { key: string; type: 'success' | 'warning' | 'default' } {
@@ -145,7 +162,27 @@ watch(() => props.version, () => { void refresh() })
       >
         {{ t('settings.siteRestore.rollbackBtn') }}
       </n-button>
+      <n-button
+        v-if="point.can_request_evict"
+        size="tiny"
+        :loading="marking === point.point_id"
+        data-testid="point-evict-toggle"
+        @click="toggleEvict(point)"
+      >
+        {{ point.status_code === 'marked' ? t('settings.siteRestore.unmarkEvictBtn') : t('settings.siteRestore.markEvictBtn') }}
+      </n-button>
     </div>
+
+    <!-- M1：待清理点的处置说明——只说「每日清理 / 最长 24 小时」，不承诺具体钟点 -->
+    <n-alert
+      v-if="points.some(p => p.status_code === 'marked')"
+      type="warning"
+      :show-icon="false"
+      class="site-restore__boundary"
+      data-testid="points-marked-hint"
+    >
+      {{ t('settings.siteRestore.markedHint') }}
+    </n-alert>
 
     <!-- S1-1 / S1-7 运维提示：key 与口令文件同卷，丢失即全部恢复点不可读 -->
     <n-alert type="info" :show-icon="false" class="site-restore__boundary" data-testid="points-key-hint">

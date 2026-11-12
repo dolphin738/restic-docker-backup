@@ -61,6 +61,10 @@ services:
       #SITE_PLAN_WARN_REMAINING_SECONDS: "120"
       # v3 包单块明文切分阈值（字节），默认 4 MiB；改大可减块数、改小可限单块内存峰值。
       #SITE_PACK_BLOCK_MAX_BYTES: "4194304"
+      # 全站恢复作业行保留天数，默认 90；见架构文档 §4.3 config 键表 / §7.10 阈值约定。
+      #RETENTION_SITE_RESTORE_RUNS_DAYS: "90"
+      # 恢复点目录保留天数，默认 30；与 SITE_RESTORE_KEEP_COUNT 取并集保留。
+      #RETENTION_SITE_RESTORE_POINTS_DAYS: "30"
       # 非 root 档部署时由 entrypoint 用于自动 chown（root 档下默认 0:0，无需设置）
       # PUID: "1000"
       # PGID: "1000"

@@ -1,6 +1,6 @@
 """全站备份 / 恢复 v2 路由（W8，E69 / E73–E81；设计 §10.9.5 / ADR 0004）。
 
-十端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
+十一端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
 main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 
 - E69 POST /api/site-backup/export            导出 v3 包（附件下载）
@@ -13,6 +13,7 @@ main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 - E79 POST /api/site-backup/restore-points/{id}/rollback  成功后回滚
 - E80 DELETE /api/site-backup/packs/{id}     立即清除暂存
 - E81 GET  /api/site-backup/unit-graph      导出侧依赖图（owner 级 requires，只读）
+- E82 POST /api/site-backup/restore-points/{id}/evict-request  待清理打标 / 撤销（M1）
 
 纪律：S3（口令只在请求体、报告/审计/日志/异常零凭据）、S4/S5/S8（全挂鉴权 +
 首启门，SSE 与普通 API 同 cookie、无 query token）、A1（路由不碰 DB，作业现状经
@@ -39,6 +40,7 @@ from app.errors import JobConflictError, NotFoundError, SitePackLegacyError, Val
 from app.schemas.api_schemas import (
     SiteApplyReport,
     SiteApplyRequest,
+    SiteEvictRequest,
     SitePackClearReport,
     SitePackExportRequest,
     SitePackUploadReport,
@@ -475,7 +477,12 @@ def _sse_frame(event: str, data: dict[str, Any], event_id: int) -> str:
     dependencies=_PROTECTED,
 )
 async def list_restore_points(request: Request) -> list[SiteRestorePointOut]:
-    rows = await asyncio.to_thread(site_restore_rollback.list_points, request.app.state.settings)
+    # M1：墓碑行由仓储注入（本层不碰 SQL），列表把「已被淘汰」作为真实行回给 UI，
+    # 不再让前端靠「曾见过但已不在列表」臆测。磁盘真值优先，同 id 不重复。
+    evictions = await _run_repo(request).list_point_evictions()
+    rows = await asyncio.to_thread(
+        site_restore_rollback.list_points, request.app.state.settings, evictions=evictions
+    )
     return [SiteRestorePointOut(**row) for row in rows]
 
 
@@ -488,6 +495,57 @@ async def list_restore_points(request: Request) -> list[SiteRestorePointOut]:
 async def rollback_restore(point_id: str, request: Request) -> SiteRollbackReport:
     report = await site_restore_rollback.rollback_site_restore(request.app, point_id)
     return SiteRollbackReport(**report.as_response())
+
+
+@router.post(
+    "/site-backup/restore-points/{point_id}/evict-request",
+    response_model=SiteRestorePointOut,
+    summary="E82 恢复点待清理打标 / 撤销（仅 manual 现场；删除前一直可撤销）",
+    dependencies=_PROTECTED,
+)
+async def request_point_eviction(
+    point_id: str,
+    payload: SiteEvictRequest,
+    request: Request,
+) -> SiteRestorePointOut:
+    """M1 D-1′：打标本身**不删任何东西**，实际删除只在每日周期复核后执行。
+
+    只允许 ``phase=manual``（事故现场）打标；``pending`` / ``interrupted`` 与它
+    同为 ``unavailable``，故后端按 phase 判定而不信前端状态码。撤销直接删标记键，
+    目录不存在 / state.json 损坏 → 404（不伪造点、不建目录）。
+    """
+    settings = request.app.state.settings
+    summaries = await asyncio.to_thread(restore_fs.list_restore_points, settings)
+    target = next((row for row in summaries if str(row["point_id"]) == point_id), None)
+    if target is None:
+        raise NotFoundError(
+            "恢复点不存在或已损坏，请刷新列表后重试",
+            data={"reason": "point_unavailable", "point_id": point_id},
+        )
+    if str(target.get("phase") or "") != restore_fs.PHASE_MANUAL:
+        raise ValidationError(
+            "只有需人工处置的现场可以标记清理",
+            data={"reason": "phase_not_manual", "point_id": point_id},
+        )
+    written = await asyncio.to_thread(
+        restore_fs.set_evict_request, settings, point_id, requested=payload.requested
+    )
+    if not written:
+        raise NotFoundError(
+            "恢复点状态不可读，请刷新列表后重试",
+            data={"reason": "point_state_unreadable", "point_id": point_id},
+        )
+    evictions = await _run_repo(request).list_point_evictions()
+    rows = await asyncio.to_thread(
+        site_restore_rollback.list_points, settings, evictions=evictions
+    )
+    row = next((item for item in rows if item["point_id"] == point_id), None)
+    if row is None:  # 打标成功却读不回来：不静默返回空行
+        raise NotFoundError(
+            "恢复点状态不可读，请刷新列表后重试",
+            data={"reason": "point_state_unreadable", "point_id": point_id},
+        )
+    return SiteRestorePointOut(**row)
 
 
 __all__ = ["router"]

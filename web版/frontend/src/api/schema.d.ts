@@ -1702,6 +1702,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/site-backup/restore-points/{point_id}/evict-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E82 恢复点待清理打标 / 撤销（仅 manual 现场；删除前一直可撤销）
+         * @description M1 D-1′：打标本身**不删任何东西**，实际删除只在每日周期复核后执行。
+         *
+         *     只允许 ``phase=manual``（事故现场）打标；``pending`` / ``interrupted`` 与它
+         *     同为 ``unavailable``，故后端按 phase 判定而不信前端状态码。撤销直接删标记键，
+         *     目录不存在 / state.json 损坏 → 404（不伪造点、不建目录）。
+         */
+        post: operations["request_point_eviction_api_site_backup_restore_points__point_id__evict_request_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/site-backup/restore-points/{point_id}/rollback": {
         parameters: {
             query?: never;
@@ -4067,6 +4091,14 @@ export interface components {
             plan_fingerprint: string;
         };
         /**
+         * SiteEvictRequest
+         * @description E82 恢复点「待清理」打标 / 撤销（一个 toggle 覆盖两个方向）。
+         */
+        SiteEvictRequest: {
+            /** Requested */
+            requested: boolean;
+        };
+        /**
          * SitePackClearReport
          * @description E80 立即清除暂存：引用该 pack_id 的 plan 立即失效。
          */
@@ -4182,10 +4214,22 @@ export interface components {
         /**
          * SiteRestorePointOut
          * @description E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。
+         *
+         *     M1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；
+         *     ``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——
+         *     ``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），
+         *     前端不能凭文案猜。墓碑行（``status_code=evicted``）两者恒为中性值。
          */
         SiteRestorePointOut: {
+            /**
+             * Can Request Evict
+             * @default false
+             */
+            can_request_evict: boolean;
             /** Created At */
             created_at: string | null;
+            /** Evict Requested At */
+            evict_requested_at?: string | null;
             /** Kind */
             kind: string | null;
             /** Manifest Short */
@@ -7384,6 +7428,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteRestorePointOut"][];
+                };
+            };
+        };
+    };
+    request_point_eviction_api_site_backup_restore_points__point_id__evict_request_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                point_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteEvictRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteRestorePointOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

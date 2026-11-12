@@ -119,7 +119,7 @@ async def test_migration_0011_creates_table_and_advances_version(tmp_path):
     db = Database(tmp_path / "m.db")
     await db.connect()
 
-    assert await db.user_version() == 11
+    assert await db.user_version() == 12  # M1：0012 墓碑表推进 schema 版本
     tables = {
         str(row["name"])
         for row in await db.fetch_all("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -141,7 +141,7 @@ async def test_migration_0011_is_idempotent(tmp_path):
     await db.connect()
     assert await db.migrate() == 0
     assert await db.migrate() == 0
-    assert await db.user_version() == 11
+    assert await db.user_version() == 12  # M1：0012 墓碑表推进 schema 版本
     await db.close()
 
 
@@ -152,7 +152,7 @@ async def test_migration_0011_reconnect_does_not_reapply(tmp_path):
     await db1.close()
     db2 = Database(path)
     await db2.connect()
-    assert await db2.user_version() == 11
+    assert await db2.user_version() == 12
     assert await db2.migrate() == 0
     await db2.close()
 
@@ -168,6 +168,25 @@ async def test_migration_index_exists(tmp_path):
     await db.close()
 
 
+async def test_migration_0012_creates_tombstone_table(tmp_path):
+    """M1：墓碑表独立建表、字段齐全、重跑幂等（不写进 site_restore_runs）。"""
+    db = Database(tmp_path / "m.db")
+    await db.connect()
+    assert await db.user_version() == 12
+    tables = {
+        str(row["name"])
+        for row in await db.fetch_all("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert "site_restore_point_evictions" in tables
+    columns = {
+        str(row["name"])
+        for row in await db.fetch_all("PRAGMA table_info(site_restore_point_evictions)")
+    }
+    assert {"point_id", "evicted_at", "reason", "phase_at_evict"} <= columns
+    assert await db.migrate() == 0
+    await db.close()
+
+
 # ---------------------------------------------------------------- ② plan_probe 零写入
 
 
@@ -180,7 +199,7 @@ async def test_plan_probe_returns_snapshot_with_zero_writes(tmp_path):
     after = await repo.untouched_digest(WriteSet())
 
     assert before == after  # plan_probe 零业务写入
-    assert snapshot["schema_version"] == 11
+    assert snapshot["schema_version"] == 12  # plan_probe 直接读 PRAGMA user_version
     assert snapshot["counts"]["repos"] == 2
     assert snapshot["counts"]["backup_tasks"] == 2
     assert snapshot["counts"]["jobs"] == 2
