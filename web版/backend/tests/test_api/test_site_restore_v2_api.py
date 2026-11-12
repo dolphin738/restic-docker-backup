@@ -1,7 +1,7 @@
 """W8 v2 全站备份 / 恢复 API 集成（E69 / E73–E80）。
 
 守护口径（ADR 0004 波次表 W8 验证门）：
-1. **S4/S5/S8**：九端点未登录一律 401；写方法跨站 Origin 403 CSRF_ORIGIN；
+1. **S4/S5/S8**：十端点未登录一律 401；写方法跨站 Origin 403 CSRF_ORIGIN；
 2. **E73 旧包拒绝**：不输口令即按明文外层结构 422 SITE_PACK_LEGACY（三段式 data）；
 3. **错误码 35**：+SITE_PACK_LEGACY / +SITE_PLAN_STALE / −SITE_TARGET_NOT_EMPTY；
 4. **契约**：paths=82、schemas=125（批次 4 `S1-4` 新增 `unit-graph` 只读端点，纯新增），旧 E70/E71 不在 openapi.json；

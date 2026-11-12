@@ -1264,7 +1264,6 @@ export interface SiteRestorePointOut {
   created_at: string | null
   manifest_short: string | null
   unit_names: string[]
-  status: string
   status_code: string
   kind: string | null
 }

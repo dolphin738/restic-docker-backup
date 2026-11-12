@@ -4192,8 +4192,6 @@ export interface components {
             manifest_short: string | null;
             /** Point Id */
             point_id: string;
-            /** Status */
-            status: string;
             /** Status Code */
             status_code: string;
             /** Unit Names */

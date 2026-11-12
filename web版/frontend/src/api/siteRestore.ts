@@ -1,5 +1,5 @@
 /**
- * 全站备份 / 恢复 v2 数据层（W9，E69 / E73–E80）。
+ * 全站备份 / 恢复 v2 数据层（W9，E69 / E73–E81；E81 由 api/siteUnits.ts 承接）。
  *
  * 所有写 / 读端点统一走 http.ts::request 唯一出口：cookie 鉴权（credentials:
  * include）与 CSRF 同源校验由服务端 _PROTECTED + CSRFOriginMiddleware 承担，

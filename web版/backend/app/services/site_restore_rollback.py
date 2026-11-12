@@ -3,7 +3,8 @@
 职责（设计 §10.9.6 / ADR 0004 决策 5 / PRD R-028-07 / US-028-06）：
 
 - :func:`list_points` —— 恢复点列表（时间 / manifest 短码 / 涉及单元**显示名** /
-  状态：可回滚 / 已被使用 / 已被淘汰）。R-028-02 的「单元标识对用户不可见」在此
+  机读状态码 `status_code`：available / used / unavailable；文案由前端 i18n 决定）。
+  R-028-02 的「单元标识对用户不可见」在此
   收口：列表只回 state.json 的 `unit_names`（W6 已改为 meta 的 display_name）。
 - :func:`rollback_site_restore` —— 成功后也可回滚：①前置（点存在 / 可回滚 /
   无活跃作业 / 无其它在跑的恢复）②**先留新的一代**（回滚前现场，滚错了还能滚
@@ -47,6 +48,12 @@ __all__ = [
 
 STATUS_AVAILABLE = "available"   # 可回滚
 STATUS_USED = "used"             # 已被使用（回滚用掉的一代）
+
+# E78 列表的机读状态码（打磨 #10 / P2-8 收口）：前端一律按 status_code 判定，
+# 展示文案只由 i18n 的 pointStatus.* 决定，后端不再产中文字面量当协议值。
+POINT_AVAILABLE = "available"
+POINT_USED = "used"
+POINT_UNAVAILABLE = "unavailable"
 
 
 @dataclass
@@ -127,8 +134,8 @@ def _point_state(settings: Any, point_id: str) -> dict[str, Any] | None:
 def list_points(settings: Any) -> list[dict[str, Any]]:
     """恢复点列表（R-028-07）：时间 / 短码 / 涉及单元**显示名** / 状态。
 
-    状态映射：`phase=committed` + `status=available` → 可回滚；`status=used`
-    → 已被使用（目录保留、`phase` 仍为 committed，避免启动期误判为未收敛点）；
+    状态映射：`phase=committed` + `status=available` → `available`；`status=used`
+    → `used`（目录保留、`phase` 仍为 committed，避免启动期误判为未收敛点）；
     被淘汰的目录已不存在，故列表天然不含
     「已被淘汰」行——W10 UI 按「曾见过但已不在列表」呈现该状态（W4 的
     `evict_restore_points` 只删目录、不留墓碑，本层不伪造行）。
@@ -138,19 +145,18 @@ def list_points(settings: Any) -> list[dict[str, Any]]:
         phase = str(row.get("phase") or "")
         status = str(row.get("status") or STATUS_AVAILABLE)
         if status == STATUS_USED:
-            ui_status = "已被使用"
+            ui_code = POINT_USED
         elif phase == restore_fs.PHASE_COMMITTED:
-            ui_status = "可回滚"
+            ui_code = POINT_AVAILABLE
         else:
-            ui_status = "不可回滚"  # pending / interrupted / manual：启动期未收敛
+            ui_code = POINT_UNAVAILABLE  # pending / interrupted / manual：启动期未收敛
         out.append(
             {
                 "point_id": str(row["point_id"]),
                 "created_at": row.get("created_at"),
                 "manifest_short": row.get("manifest_short"),
                 "unit_names": list(row.get("unit_names") or ()),
-                "status": ui_status,
-                "status_code": status if status != STATUS_AVAILABLE else phase,
+                "status_code": ui_code,
                 "kind": row.get("kind"),
             }
         )

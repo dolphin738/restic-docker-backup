@@ -1655,7 +1655,6 @@ class SiteRestorePointOut(_Base):
     created_at: str | None
     manifest_short: str | None
     unit_names: list[str]
-    status: str
     status_code: str
     kind: str | None
 

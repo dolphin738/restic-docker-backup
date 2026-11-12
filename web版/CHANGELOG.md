@@ -4,6 +4,26 @@
 
 ## 未发布（2026-11-10）
 
+**审查收口 · 提交 A：恢复点状态改机读码 + E81/R-028-12 文档同步 + site-restore.key 提示（2026-11-12）**
+
+> 依据本轮审查（Standards / Spec 双轴）第 1、2、3 条：`#10` 只做了 plan 侧，恢复点侧仍是「中文字面量当协议值」；E81 端点漏进 §5.1；`R-028-12` 被并进「符合预期未做」而掩盖；§9.6 风险② 的前端运维提示未落地。**代码 + 契约 + 文档 + 探针一条线收口，不自行提交/push**。
+
+- **后端**：`SiteRestorePointOut` 删 `status` 字段，只回 `status_code`（`available` / `used` / `unavailable`）；`site_restore_rollback.py` 删三处中文 `ui_status`，新增 `POINT_*` 常量；契约重生 `paths=82` / `schemas=125` 计数零漂移（只删一个字段，不新增组件）。
+- **前端**：`PanelPoints.vue` 的 `statusLabel` / `statusType` / 回滚按钮的 `v-if` 一律改读 `point.status_code`，映射合并成单一 `STATUS_VIEW`；中英 i18n 新增 `pointsKeyHint`，恢复点区常驻「本机恢复点依赖 `site-restore.key`，请随 `/repos` 卷一并备份」提示；`types.ts` / `schema.d.ts` / `site-restore-plan-points.spec.ts` / `p23` 桩数据同步。
+- **文档**：架构设计文档 v1.22 → **v1.23**——§5.1「W8 接线」九端点校准为十端点并**补登 E81 `GET /api/site-backup/unit-graph`**、E78 行改记机读 `status_code`；核查报告 §4 把 `R-028-12`（P1 并排差异明细，**缺失待排期**）从 `R-028-15`（rekey，owner 已裁不做）拆开如实登记；核查报告 §9.6 风险② 标为已落地；`main.py` / 路由 / `siteRestore.ts` 的端点计数同步为 10。
+- **测试**：后端 `test_site_restore_rollback.py` 断言改读 `status_code` 并反向断言「列表不再回 `status` 字段」；前端 spec 增「key 运维提示在屏」；`.e2e/site_e2e.py` 步 9/10 与 `p23` 桩数据同步读 `status_code`（探针造数不再伪造中文 `status`）。
+
+**审查收口 · 提交 A 追加：回滚按钮接入 ConfirmGate.vue（2026-11-12 owner 裁决）**
+
+> 起因：AGENTS.md「危险操作复用 ConfirmGate.vue」与 PRD 增量 P4「回滚入口 + 三句边界」两种口径并存，审查阶段提 owner 裁决；owner 定为**接入**。
+
+- **落点**：`PanelPoints.vue`（恢复点列表）与 `PanelPlan.vue`（报告区）两处回滚按钮统一接 `ConfirmGate`——无关键词两步（预览 = 恢复点名 + PRD 边界三句逐字 → 二次确认，对齐 A7 原位恢复口径），`confirm-type=error`；`awaitResult` 开启，弹窗内展示 执行中 → 成功/失败，不靠 toast 一闪而过。i18n 新增 `settings.siteRestore.rollbackGate.*`（title / desc / running，中英双份）。
+- **测试**：spec 增/改 4 条——按钮打开门（未确认不调 API）、预览含点名与边界、确认后才调 E79、取消不调用；两处 `n-modal` teleport 到 body 的用例改 `attachTo` + 用完 `remove()`（防残留门污染后续 `document.body` 查询）。前端全量 vitest **696/696**、`vue-tsc` 0 错。
+- **真机复跑（2026-11-12）**：`p23` 探针 **72/72 PASS**（dev server 用 5180，连续两轮；首轮 65/72 的 7 条 FAIL 全是 dev server 冷启动编译未完成的时序噪声，暖机复跑全绿）；`status_code` 与 `site-restore.key` 提示、确认门相关断言均在真机取证通过。产物落 `.e2e/p23-site-restore-batch3/`（gitignore）。
+- **文档**：交接 §7 补裁决记录；本段即 CHANGELOG 登记。
+
+> **两笔共用的门禁实测（2026-11-12）**：WSL 全量 `pytest` **1583 passed**、`ruff check app tests` 全绿、`verify_redlines.sh` **20/20**、前端全量 vitest **696/696（72 文件）**、`vue-tsc --noEmit` 0 错、`scripts/check_dockerignore.py` 通过、契约 `paths=82` / `schemas=125` 计数零漂移、`git diff --check` 干净。**真机 `p23` 探针 72/72 PASS**（2026-11-12 复跑，dev server 用 5180；含 `status_code` / `site-restore.key` 提示 / 确认门取证）。
+
 **打磨清单 `#10`（最后一条）：三态改机读码 + 未触碰空态（2026-11-12，契约变更 + 真机 70/70 PASS）**
 
 > owner「直接换 + 空态文案」：不留兼容字段，直接把 `state` 换成 `state_code`。起因是原口径把**中文文案当业务码**——后端回 `"覆盖"`，前端 4 处拿中文字符串比较；文案改一个字就静默降级成「全部不触碰」，覆盖明细与 L1 档提示同时消失，用户会当成纯新增而单击确认覆写目标机已有仓库（P0-3 同类事故入口）。

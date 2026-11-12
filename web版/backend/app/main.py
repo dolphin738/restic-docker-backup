@@ -508,7 +508,7 @@ def create_app() -> FastAPI:
     app.include_router(ops_router.router, dependencies=protected)        # E21 forget 预览（R-016）
     app.include_router(checks_router.router, dependencies=protected)     # E22 check 结果（R-017，批次 B）
     app.include_router(restore_router.router, dependencies=protected)    # E19
-    # W8：v2 全站备份/恢复（E69 / E73–E80，9 端点）。旧 E70 inspect / E71 import 已下线，
+    # W8：v2 全站备份/恢复（E69 / E73–E81，10 端点）。旧 E70 inspect / E71 import 已下线，
     # 代码上不存在第二条恢复路径；旧模块仍在磁盘上但未被注册，故契约重生不再出现。
     app.include_router(site_restore_v2_router.router, dependencies=protected)
     # E37/E38（R-024）：不挂全局 protected——E37 指标端点自有鉴权（Bearer 令牌或

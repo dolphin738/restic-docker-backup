@@ -1780,8 +1780,14 @@ export default {
       reportOk: '恢复完成。',
       reportFailed: '恢复失败，已保留恢复点供启动期收敛。',
       rollbackBtn: '回滚到本次之前',
+      rollbackGate: {
+        title: '回滚到本次之前',
+        desc: '即将回滚恢复点 {name} 生成之后的全部写入。此操作不可逆并写入审计。',
+        running: '正在回滚，已留新的一代恢复点…',
+      },
       pointsTitle: '恢复点',
       pointsEmpty: '暂无恢复点',
+      pointsKeyHint: '本机恢复点依赖 site-restore.key，请随 /repos 卷一并备份；密钥丢失后全部恢复点不可读。',
       pointStatus: { available: '可回滚', used: '已被使用', evicted: '已被淘汰', unavailable: '不可回滚' },
       rollbackOk: '已回滚，并留下新的一代恢复点。',
       rollbackBoundary:

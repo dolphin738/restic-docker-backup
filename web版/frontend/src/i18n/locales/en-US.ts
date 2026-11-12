@@ -1798,8 +1798,14 @@ export default {
       reportOk: 'Restore complete.',
       reportFailed: 'Restore failed; the restore point was kept for startup convergence.',
       rollbackBtn: 'Roll back to before this run',
+      rollbackGate: {
+        title: 'Roll back to before this run',
+        desc: 'This will revert every write made after restore point {name}. The action is irreversible and audited.',
+        running: 'Rolling back; a new restore point was kept…',
+      },
       pointsTitle: 'Restore points',
       pointsEmpty: 'No restore points yet',
+      pointsKeyHint: 'Restore points on this machine depend on site-restore.key — back it up together with the /repos volume; losing the key makes every restore point unreadable.',
       pointStatus: { available: 'Available', used: 'Used', evicted: 'Evicted', unavailable: 'Unavailable' },
       rollbackOk: 'Rolled back; a new restore point was kept.',
       rollbackBoundary:

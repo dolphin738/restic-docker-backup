@@ -108,7 +108,7 @@ function runRow(report: SiteApplyReport | Record<string, unknown>, status = 'suc
   }
 }
 
-function mountPlan(plan: SitePlanReport | null = null) {
+function mountPlan(plan: SitePlanReport | null = null, attachTo?: Element) {
   const pinia = createPinia()
   setActivePinia(pinia)
   return mount(NConfigProvider, {
@@ -119,10 +119,11 @@ function mountPlan(plan: SitePlanReport | null = null) {
       }),
     },
     global: { plugins: [i18n, pinia] },
+    attachTo: attachTo as never,
   })
 }
 
-function mountPoints(version = 0) {
+function mountPoints(version = 0, attachTo?: Element) {
   const pinia = createPinia()
   setActivePinia(pinia)
   return mount(NConfigProvider, {
@@ -133,6 +134,7 @@ function mountPoints(version = 0) {
       }),
     },
     global: { plugins: [i18n, pinia] },
+    attachTo: attachTo as never,
   })
 }
 
@@ -297,7 +299,11 @@ describe('PanelPlan（批次 3 #4 / #7–#12）', () => {
     vi.useFakeTimers()
     const full = terminalReport(true)
     vi.mocked(getSiteRestoreRun).mockResolvedValueOnce(runRow(full))
-    const wrapper = mountPlan(planReport('L0'))
+    // 确认门经 n-modal teleport 到 body：attachTo 才能在门内断言，且用完必清理，
+    // 否则残留的门会被后续用例的 document.body 查询误命中
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const wrapper = mountPlan(planReport('L0'), host)
     await clickApply(wrapper)
     await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
@@ -320,14 +326,26 @@ describe('PanelPlan（批次 3 #4 / #7–#12）', () => {
 
     // #12：会话被清 → 抑制位保持（报告不被 401 冲掉）
     expect(useUiStore().suppressAuthRedirect).toBe(true)
-    // #11：报告区回滚直接调用 E79
+    // #11：报告区回滚先过确认门（预览 → 二次确认），确认后才调用 E79
     await wrapper.find('[data-testid="report-rollback"]').trigger('click')
+    await flushPromises()
+    expect(mocks.rollbackCalls).toEqual([])
+    // 门经 n-modal teleport 到 body：按钮要到 document.body 上找
+    expect(document.body.textContent).toContain(zhCN.settings.siteRestore.rollbackBoundary)
+    const next = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === zhCN.confirm.next)
+    expect(next).toBeDefined()
+    next!.click()
+    await flushPromises()
+    const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === zhCN.confirm.confirmBtn)
+    expect(confirmBtn).toBeDefined()
+    confirmBtn!.click()
     await flushPromises()
     expect(mocks.rollbackCalls).toEqual(['2026-11-11T02:31:00Z'])
     // #9 / #12：点「前往登录」显式复位
     await wrapper.find('[data-testid="go-login"]').trigger('click')
     expect(useUiStore().suppressAuthRedirect).toBe(false)
     wrapper.unmount()
+    host.remove()
     vi.useRealTimers()
   })
 
@@ -359,19 +377,79 @@ describe('PanelPoints（W10）', () => {
     expect(wrapper.find('[data-testid="rollback-boundary"]').text()).toContain(zhCN.settings.siteRestore.rollbackBoundary)
   })
 
-  it('可回滚行有回滚按钮，已被使用行没有；回滚调用 API', async () => {
+  it('恢复点区展示 site-restore.key 运维提示（S1-1 / S1-7 风险②）', async () => {
+    const wrapper = mountPoints()
+    await flushPromises()
+    const hint = wrapper.find('[data-testid="points-key-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('site-restore.key')
+    expect(hint.text()).toContain('/repos')
+  })
+
+  it('可回滚行有回滚按钮，已被使用行没有（判定只看 status_code）', async () => {
     mocks.points = [
-      { point_id: 'pt1', created_at: '2026-11-11', manifest_short: 'ab12cd34', unit_names: ['默认仓库'], status: '可回滚', status_code: 'committed', kind: 'restore' },
-      { point_id: 'pt2', created_at: '2026-11-10', manifest_short: '9f8e7d6c', unit_names: ['全局'], status: '已被使用', status_code: 'used', kind: 'restore' },
+      { point_id: 'pt1', created_at: '2026-11-11', manifest_short: 'ab12cd34', unit_names: ['默认仓库'], status_code: 'available', kind: 'restore' },
+      { point_id: 'pt2', created_at: '2026-11-10', manifest_short: '9f8e7d6c', unit_names: ['全局'], status_code: 'used', kind: 'restore' },
     ]
     const wrapper = mountPoints()
     await flushPromises()
     expect(wrapper.findAll('[data-testid="point-row"]')).toHaveLength(2)
-    const btn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.siteRestore.rollbackBtn)
-    expect(btn).toBeDefined()
-    await btn!.trigger('click')
-    await flushPromises()
-    expect(mocks.rollbackCalls).toEqual(['pt1'])
+    const btns = wrapper.findAll('[data-testid="point-rollback"]')
+    expect(btns).toHaveLength(1)
+  })
+
+  it('回滚按钮打开确认门：预览含恢复点名与边界三句；确认后才调 API', async () => {
+    mocks.points = [
+      { point_id: 'pt1', created_at: '2026-11-11', manifest_short: 'ab12cd34', unit_names: ['默认仓库'], status_code: 'available', kind: 'restore' },
+    ]
+    // n-modal teleport 到 body：必须 attachTo document 才能断言门内按钮
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const wrapper = mountPoints(0, el)
+    try {
+      await flushPromises()
+      await wrapper.find('[data-testid="point-rollback"]').trigger('click')
+      await flushPromises()
+      expect(mocks.rollbackCalls).toEqual([]) // 未确认不得调用 API
+      // 预览步：点名 + 边界三句在确认门内逐字展示
+      expect(document.body.textContent).toContain('ab12cd34')
+      expect(document.body.textContent).toContain(zhCN.settings.siteRestore.rollbackBoundary)
+      // 二次确认（ConfirmGate 无关键词两步：第 1 步「下一步」→ 第 2 步「确认执行」）
+      const next = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === zhCN.confirm.next)
+      expect(next).toBeDefined()
+      next!.click()
+      await flushPromises()
+      const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === zhCN.confirm.confirmBtn)
+      expect(confirmBtn).toBeDefined()
+      confirmBtn!.click()
+      await flushPromises()
+      expect(mocks.rollbackCalls).toEqual(['pt1'])
+    } finally {
+      wrapper.unmount()
+      el.remove()
+    }
+  })
+
+  it('确认门内取消不调 API', async () => {
+    mocks.points = [
+      { point_id: 'pt1', created_at: '2026-11-11', manifest_short: 'ab12cd34', unit_names: ['默认仓库'], status_code: 'available', kind: 'restore' },
+    ]
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const wrapper = mountPoints(0, el)
+    try {
+      await flushPromises()
+      await wrapper.find('[data-testid="point-rollback"]').trigger('click')
+      await flushPromises()
+      const cancel = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === zhCN.common.cancel)
+      expect(cancel).toBeDefined()
+      cancel!.click()
+      await flushPromises()
+      expect(mocks.rollbackCalls).toEqual([])
+    } finally {
+      wrapper.unmount()
+      el.remove()
+    }
   })
 
   it('version 变化触发列表刷新', async () => {
@@ -505,7 +583,7 @@ describe('打磨 #4 #5 #6 #7 #8（预检提示 / 阻碍项去处 / 三色 tag / 
 describe('打磨 #9：恢复点时间按本地时区显示', () => {
   it('ISO 时间渲染为 MM-DD HH:mm，原始值留在 title', async () => {
     mocks.points = [
-      { point_id: 'p1', created_at: '2026-11-10T02:31:00Z', unit_names: ['默认仓库'], manifest_short: 'ab12', status: '可回滚' },
+      { point_id: 'p1', created_at: '2026-11-10T02:31:00Z', unit_names: ['默认仓库'], manifest_short: 'ab12', status_code: 'available' },
     ]
     const wrapper = mountPoints()
     await flushPromises()

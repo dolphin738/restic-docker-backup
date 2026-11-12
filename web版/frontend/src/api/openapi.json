@@ -4362,10 +4362,6 @@
             "title": "Point Id",
             "type": "string"
           },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
           "status_code": {
             "title": "Status Code",
             "type": "string"
@@ -4383,7 +4379,6 @@
           "created_at",
           "manifest_short",
           "unit_names",
-          "status",
           "status_code",
           "kind"
         ],

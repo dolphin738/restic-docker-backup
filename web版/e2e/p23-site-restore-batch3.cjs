@@ -135,7 +135,7 @@ const COMMON = {
   unitGraph: { units: [], edges: [], advisories: [] },
   points: [{
     point_id: '20261112T000000-abc123', created_at: NOW, unit_names: ['默认仓库'],
-    manifest_short: '1bd10c7045b8', status: '可回滚',
+    manifest_short: '1bd10c7045b8', status_code: 'available',
   }],
 };
 
@@ -354,6 +354,11 @@ async function gotoCard(ctx, errors) {
   // 打磨 #9：恢复点时间按本地时区显示（MM-DD HH:mm），原始 ISO 留给 title
   const pointTime = await page.locator('[data-testid="point-time"]').first().innerText().catch(() => '');
   check('打磨#9 恢复点时间为本地 MM-DD HH:mm', /^\d{2}-\d{2} \d{2}:\d{2}$/.test(pointTime), pointTime);
+
+  // 打磨 #10 / P2-8：状态判定只看机读码；桩数据已删掉中文 status 字段
+  check('打磨#10 恢复点状态按 status_code 渲染', (await page.locator('[data-testid="point-row"]').first().innerText()).includes('可回滚'));
+  check('打磨#10 恢复点区有 site-restore.key 运维提示',
+    (await page.locator('[data-testid="points-key-hint"]').innerText()).includes('site-restore.key'));
 
   // #6 包摘要 7 项 + 清单短码
   await page.locator('[data-testid="pack-file"]').setInputFiles({

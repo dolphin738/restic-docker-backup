@@ -21,6 +21,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { isAppError } from '@/api/http'
+import ConfirmGate from '@/components/ConfirmGate.vue'
 import PasswordInput from '@/components/PasswordInput.vue'
 import {
   applySiteRestore,
@@ -406,18 +407,39 @@ async function onApply(): Promise<void> {
 }
 
 // ---------------------------------------------------------------- 报告区动作（#9 / #11）
-async function onRollback(): Promise<void> {
+// 报告区回滚走与恢复点列表同一套确认门（无关键词两步 + awaitResult 结果阶段）；
+// 打开时从报告行取恢复点名，成功后 emit('applied') 由容器刷新列表。
+const gateShow = ref(false)
+const gatePhase = ref<'running' | 'done' | 'failed' | null>(null)
+const gateResult = ref('')
+const gateTitle = t('settings.siteRestore.rollbackGate.title')
+
+function openRollbackGate(): void {
+  if (!report.value?.restore_point_id) return
+  gatePhase.value = null
+  gateResult.value = ''
+  gateShow.value = true
+}
+
+async function onGateConfirm(): Promise<void> {
   const id = report.value?.restore_point_id
   if (!id) return
   rollingBack.value = true
   errorText.value = ''
+  gatePhase.value = 'running'
   try {
     await rollbackSiteRestore(id)
+    gatePhase.value = 'done'
+    gateResult.value = t('settings.siteRestore.reportRollbackOk')
     message.success(t('settings.siteRestore.reportRollbackOk'))
     emit('applied') // 容器据此刷新恢复点列表（回滚自身留新的一代）
+    gateShow.value = false
   } catch (err) {
+    gatePhase.value = 'failed'
     showError(err)
+    gateResult.value = t('settings.siteRestore.reportRollbackFailed')
     message.error(t('settings.siteRestore.reportRollbackFailed'))
+    gateShow.value = false
   } finally {
     rollingBack.value = false
   }
@@ -646,7 +668,7 @@ onScopeDispose(() => {
             type="error"
             :loading="rollingBack"
             data-testid="report-rollback"
-            @click="onRollback"
+            @click="openRollbackGate"
           >
             {{ t('settings.siteRestore.rollbackBtn') }}
           </n-button>
@@ -668,6 +690,28 @@ onScopeDispose(() => {
     <n-alert v-if="errorText" type="error" :show-icon="false" class="site-restore__hint" data-testid="plan-error">
       {{ errorText }}
     </n-alert>
+
+    <!-- 报告区回滚确认门：与恢复点列表同一套（无关键词两步 + awaitResult） -->
+    <ConfirmGate
+      v-model:show="gateShow"
+      :title="gateTitle"
+      :description="t('settings.siteRestore.rollbackGate.desc', { name: report?.restore_point_id ?? '' })"
+      confirm-type="error"
+      :loading="rollingBack"
+      await-result
+      :phase="gatePhase"
+      :progress-label="t('settings.siteRestore.rollbackGate.running')"
+      :result-text="gateResult"
+      @confirm="onGateConfirm"
+    >
+      <template #preview>
+        <n-space vertical :size="4">
+          <n-text>{{ t('settings.siteRestore.reportPoint') }}: {{ report?.restore_point_id ?? '—' }}</n-text>
+          <n-text depth="3">{{ report?.unit_names.join('、') }}</n-text>
+          <n-alert type="warning" :show-icon="false">{{ t('settings.siteRestore.rollbackBoundary') }}</n-alert>
+        </n-space>
+      </template>
+    </ConfirmGate>
   </section>
 </template>
 

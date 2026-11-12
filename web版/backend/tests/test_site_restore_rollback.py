@@ -5,8 +5,8 @@
    口令文件 / conf 字节逐项恢复到「本次 apply 之前」，未触碰面 sha256 前后全等；
 2. **留新代**：回滚前现场先抄成新的一代（phase=committed、status=available），
    被用掉的一代转 status=used，第 4 代淘汰（恰 3 代）；
-3. 恢复点列表只回**显示名**、状态三态（可回滚 / 已被使用 / 不可回滚），
-   绝不回不透明 unit_id（R-028-02）；
+3. 恢复点列表只回**显示名** + 机读状态码 status_code（available / used /
+   unavailable），绝不回中文协议值、不回不透明 unit_id（R-028-02）；
 4. 前置 fail-closed：点不存在 / 非 committed / 已被使用 / 空写集 / 活跃作业 /
    已有恢复在跑，一律在写任何数据之前拒绝；
 5. `site.rollback` 审计 detail 只含短码 / 单元名 / 恢复点名 / result，零凭据（S3）；
@@ -220,9 +220,10 @@ def test_list_points_maps_status_and_never_exposes_unit_id(tmp_path):
 
     listed = site_restore_rollback.list_points(settings)
     by_id = {row["point_id"]: row for row in listed}
-    assert by_id[committed]["status"] == "可回滚"
-    assert by_id[used]["status"] == "已被使用"
-    assert by_id[pending]["status"] == "不可回滚"
+    assert by_id[committed]["status_code"] == "available"
+    assert by_id[used]["status_code"] == "used"
+    assert by_id[pending]["status_code"] == "unavailable"
+    assert all("status" not in row for row in listed)  # 后端不再回中文协议值
     assert by_id[committed]["unit_names"] == ["默认仓库", "全局配置"]
     assert by_id[committed]["manifest_short"] == "abcd1234efgh"
     blob = json.dumps(listed, ensure_ascii=False)
@@ -374,9 +375,9 @@ async def test_full_chain_rollback_restores_db_files_and_leaves_new_generation(t
     # 新代的 target 必须是「回滚后 DB 状态」（旧行），否则启动期收敛会误判人工处置
     assert new_point["db"]["target"]["repos"][0]["name"] == "新仓库"
     # ⑤ 列表状态正确
-    listed = {r["point_id"]: r["status"] for r in site_restore_rollback.list_points(settings)}
-    assert listed[point_id] == "已被使用"
-    assert listed[result.new_point_id] == "可回滚"
+    listed = {r["point_id"]: r["status_code"] for r in site_restore_rollback.list_points(settings)}
+    assert listed[point_id] == "used"
+    assert listed[result.new_point_id] == "available"
     # ⑥ site.rollback 审计：动作名独立，detail 零凭据
     assert audit.records and audit.records[0][0] == AUDIT_SITE_ROLLBACK
     detail_blob = json.dumps(audit.records[0][1], ensure_ascii=False)

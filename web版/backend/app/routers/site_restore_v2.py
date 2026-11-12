@@ -1,6 +1,6 @@
-"""全站备份 / 恢复 v2 路由（W8，E69 / E73–E80；设计 §10.9.5 / ADR 0004）。
+"""全站备份 / 恢复 v2 路由（W8，E69 / E73–E81；设计 §10.9.5 / ADR 0004）。
 
-九端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
+十端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
 main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 
 - E69 POST /api/site-backup/export            导出 v3 包（附件下载）

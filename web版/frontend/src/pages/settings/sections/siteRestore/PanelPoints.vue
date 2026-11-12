@@ -7,11 +7,14 @@
  * - 回滚自身也生成新的一代：成功后 bump version，容器通知刷新列表；
  * - 状态「已被淘汰」由 W10 UI 按「曾见过但已不在列表」呈现（W4 只删目录、
  *   不留墓碑），列表本身天然不含该行——本组件不伪造行。
+ * - 打磨 #10 / P2-8 收口：状态判定只读机读码 status_code，文案全走 i18n；
+ *   后端不再回中文字面量，切语言不会再让回滚按钮静默消失。
  */
 import { NAlert, NButton, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import ConfirmGate from '@/components/ConfirmGate.vue'
 import { isAppError } from '@/api/http'
 import { listSiteRestorePoints, rollbackSiteRestore } from '@/api/siteRestore'
 import type { SiteRestorePointOut } from '@/api/types'
@@ -27,14 +30,25 @@ const loading = ref(false)
 const rollingBack = ref<string | null>(null)
 const errorText = ref('')
 
+// 确认门（AGENTS.md「危险操作复用 ConfirmGate.vue」；owner 2026-11-12 裁决接入）：
+// 无关键词两步（预览 → 二次确认，对齐 A7 原位恢复口径）；awaitResult = 回滚是
+// 耗时不可逆动作，弹窗留在原地展示 执行中 → 成功/失败，不靠 toast 一闪而过。
+const gateShow = ref(false)
+const gatePoint = ref<SiteRestorePointOut | null>(null)
+const gatePhase = ref<'running' | 'done' | 'failed' | null>(null)
+const gateResult = ref('')
+const gateTitle = t('settings.siteRestore.rollbackGate.title')
+
 function errorKey(err: unknown): string {
   if (isAppError(err) && typeof err.code === 'string') {
     return `settings.siteRestore.errors.${err.code}`
   }
   return 'settings.siteRestore.errors.VALIDATION_ERROR'
 }
-function showError(err: unknown): void {
-  errorText.value = t(errorKey(err), {}, { default: t('settings.siteRestore.errors.VALIDATION_ERROR') })
+function showError(err: unknown): string {
+  const text = t(errorKey(err), {}, { default: t('settings.siteRestore.errors.VALIDATION_ERROR') })
+  errorText.value = text
+  return text
 }
 
 async function refresh(): Promise<void> {
@@ -48,16 +62,33 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function onRollback(point: SiteRestorePointOut): Promise<void> {
+/** 打开确认门（预览步展示边界三句 + 恢复点名）；真正调用在 onGateConfirm。 */
+function openRollbackGate(point: SiteRestorePointOut): void {
+  gatePoint.value = point
+  gatePhase.value = null
+  gateResult.value = ''
+  gateShow.value = true
+}
+
+/** 确认门第三步：执行回滚；awaitResult 阶段驱动弹窗内结果，成功后关门刷新。 */
+async function onGateConfirm(): Promise<void> {
+  const point = gatePoint.value
+  if (!point) return
   rollingBack.value = point.point_id
   errorText.value = ''
+  gatePhase.value = 'running'
   try {
     await rollbackSiteRestore(point.point_id)
+    gatePhase.value = 'done'
+    gateResult.value = t('settings.siteRestore.rollbackOk')
     message.success(t('settings.siteRestore.rollbackOk'))
     emit('rolled-back')
     await refresh()
+    gateShow.value = false
   } catch (err) {
-    showError(err)
+    gatePhase.value = 'failed'
+    gateResult.value = showError(err)
+    gateShow.value = false
   } finally {
     rollingBack.value = null
   }
@@ -73,17 +104,18 @@ function formatPointTime(iso: string | null): string {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
 }
 
-function statusLabel(status: string): string {
-  if (status === '可回滚') return t('settings.siteRestore.pointStatus.available')
-  if (status === '已被使用') return t('settings.siteRestore.pointStatus.used')
-  if (status === '已被淘汰') return t('settings.siteRestore.pointStatus.evicted')
-  return t('settings.siteRestore.pointStatus.unavailable')
+/** 机读码 → i18n 键 / tag 颜色（单一映射，statusLabel 与 statusType 共用）。 */
+const STATUS_VIEW: Record<string, { key: string; type: 'success' | 'warning' | 'default' }> = {
+  available: { key: 'settings.siteRestore.pointStatus.available', type: 'success' },
+  used: { key: 'settings.siteRestore.pointStatus.used', type: 'warning' },
+  evicted: { key: 'settings.siteRestore.pointStatus.evicted', type: 'default' },
 }
-function statusType(status: string): 'success' | 'warning' | 'default' {
-  if (status === '可回滚') return 'success'
-  if (status === '已被使用') return 'warning'
-  return 'default'
+const UNKNOWN_VIEW = { key: 'settings.siteRestore.pointStatus.unavailable', type: 'default' as const }
+function statusView(code: string): { key: string; type: 'success' | 'warning' | 'default' } {
+  return STATUS_VIEW[code] ?? UNKNOWN_VIEW
 }
+function statusLabel(code: string): string { return t(statusView(code).key) }
+function statusType(code: string): 'success' | 'warning' | 'default' { return statusView(code).type }
 
 onMounted(refresh)
 watch(() => props.version, () => { void refresh() })
@@ -102,17 +134,23 @@ watch(() => props.version, () => { void refresh() })
       <n-text depth="3" :title="point.created_at" data-testid="point-time">{{ formatPointTime(point.created_at) }}</n-text>
       <n-text>{{ point.unit_names.join('、') }}</n-text>
       <n-text depth="3">{{ point.manifest_short }}</n-text>
-      <n-tag :type="statusType(point.status)" size="small">{{ statusLabel(point.status) }}</n-tag>
+      <n-tag :type="statusType(point.status_code)" size="small">{{ statusLabel(point.status_code) }}</n-tag>
       <n-button
-        v-if="point.status === '可回滚'"
+        v-if="point.status_code === 'available'"
         size="tiny"
         type="error"
         :loading="rollingBack === point.point_id"
-        @click="onRollback(point)"
+        data-testid="point-rollback"
+        @click="openRollbackGate(point)"
       >
         {{ t('settings.siteRestore.rollbackBtn') }}
       </n-button>
     </div>
+
+    <!-- S1-1 / S1-7 运维提示：key 与口令文件同卷，丢失即全部恢复点不可读 -->
+    <n-alert type="info" :show-icon="false" class="site-restore__boundary" data-testid="points-key-hint">
+      {{ t('settings.siteRestore.pointsKeyHint') }}
+    </n-alert>
 
     <!-- 回滚边界：PRD 定稿三句，逐字使用（不改写） -->
     <n-alert type="warning" :show-icon="false" class="site-restore__boundary" data-testid="rollback-boundary">
@@ -122,6 +160,29 @@ watch(() => props.version, () => { void refresh() })
     <n-space v-if="errorText" class="site-restore__hint">
       <n-alert type="error" :show-icon="false">{{ errorText }}</n-alert>
     </n-space>
+
+    <!-- 回滚确认门：无关键词两步（预览 = 边界三句逐字 + 恢复点名）→ 二次确认；
+         awaitResult 由 phase 驱动弹窗内 执行中 → 成功/失败，不靠 toast 一闪而过 -->
+    <ConfirmGate
+      v-model:show="gateShow"
+      :title="gateTitle"
+      :description="t('settings.siteRestore.rollbackGate.desc', { name: gatePoint?.manifest_short ?? '' })"
+      confirm-type="error"
+      :loading="rollingBack !== null"
+      await-result
+      :phase="gatePhase"
+      :progress-label="t('settings.siteRestore.rollbackGate.running')"
+      :result-text="gateResult"
+      @confirm="onGateConfirm"
+    >
+      <template #preview>
+        <n-space vertical :size="4">
+          <n-text>{{ t('settings.siteRestore.reportPoint') }}: {{ gatePoint?.manifest_short ?? '—' }}</n-text>
+          <n-text depth="3">{{ gatePoint?.unit_names.join('、') }}</n-text>
+          <n-alert type="warning" :show-icon="false">{{ t('settings.siteRestore.rollbackBoundary') }}</n-alert>
+        </n-space>
+      </template>
+    </ConfirmGate>
   </section>
 </template>
 
