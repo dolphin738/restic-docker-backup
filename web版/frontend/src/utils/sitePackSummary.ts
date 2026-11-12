@@ -1,6 +1,7 @@
 /**
- * 阶段二包摘要（批次 3 / 核查报告 §12.6 #6）：七项全部取自**明文清单**，不需要包口令。
- * 格式 / 导出时间 / 应用版本 / 指纹 / 单元数 / 块数 / 是否签名。
+ * 阶段二包摘要（批次 3 / 核查报告 §12.6 #6）：取自**明文清单**，不需要包口令。
+ * 格式 / 导出时间 / 应用版本 / 指纹 / 单元数 / 块数（批次 10 移除「是否签名」：
+ * R-028-16 包签名已裁定不做，留着一行「未签名」只会误导用户）。
  *
  * 指纹口径与后端 P0-8 同源：短码 = sha256(canonical_json(剥离
  * units[].blocks[].ct_sha256 后的 manifest))[:12]（后端
@@ -18,7 +19,6 @@ export interface SitePackSummary {
   appVersion: string
   units: number
   blocks: number
-  signed: boolean
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -32,7 +32,6 @@ export function parsePackSummary(pack: Record<string, unknown>): SitePackSummary
   const unitsField = manifest['units']
   const totals = asRecord(manifest['totals'])
   const blocksField = pack['blocks']
-  const signature = pack['signature']
   return {
     version: typeof pack['version'] === 'number' ? pack['version'] : null,
     createdAt: typeof manifest['created_at'] === 'string' ? manifest['created_at'] : '',
@@ -41,7 +40,6 @@ export function parsePackSummary(pack: Record<string, unknown>): SitePackSummary
       ? unitsField.length
       : typeof totals?.['units'] === 'number' ? totals['units'] : 0,
     blocks: Array.isArray(blocksField) ? blocksField.length : 0,
-    signed: signature !== undefined && signature !== null,
   }
 }
 

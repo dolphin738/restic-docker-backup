@@ -32,15 +32,15 @@ describe('sitePackSummary（批次 3 #6）', () => {
     expect(canonicalJson([1, null, 'x'])).toBe('[1,null,"x"]')
   })
 
-  it('包摘要 7 项：格式 / 时间 / 版本 / 单元数 / 块数 / 签名（签名态可翻转）', () => {
+  it('包摘要 6 项：格式 / 时间 / 版本 / 单元数 / 块数 / 指纹；不再有签名态（批次 10）', () => {
     const s = parsePackSummary(PACK)
     expect(s.version).toBe(3)
     expect(s.createdAt).toBe('2026-11-11T00:00:00Z')
     expect(s.appVersion).toBe('1.0.0')
     expect(s.units).toBe(1)
     expect(s.blocks).toBe(2)
-    expect(s.signed).toBe(false)
-    expect(parsePackSummary({ ...PACK, signature: { alg: 'ed25519' } }).signed).toBe(true)
+    // R-028-16 已裁「不做签名」：即使包里有 signature 键也不派生「已签名」误导行
+    expect(Object.keys(parsePackSummary({ ...PACK, signature: { alg: 'ed25519' } }))).not.toContain('signed')
   })
 
   it('清单短码与后端同源；未剥离 ct_sha256 得到的是另一个值', async () => {

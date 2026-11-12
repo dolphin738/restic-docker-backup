@@ -5,8 +5,13 @@
  * 批次 3 / 核查报告 §12.6 前端验收清单 #1、#6：
  * - 单元列表：名称 + N 任务 · N 凭据，未配密码文件的在用仓库置灰给原因，默认全选，
  *   [全选所有单元]，依赖提示；导出请求传真实 owner 口径 units（不再硬编码 null）。
- * - 包摘要 7 项：来自**明文清单**，不需要包口令；短码与后端 P0-8 同源。
+ * - 包摘要 6 项：来自**明文清单**，不需要包口令；短码与后端 P0-8 同源。
  * - 暂存清除后给「请重新上传包」状态位（P1-17 的用户面）。
+ *
+ * 批次 10 / 核查报告 §9.10：
+ * - `R-028-14` 残留：点「自动加入」的必需依赖时，脚注同节点换文案给「请一并取消 X」引导
+ *   （不新增节点，避免下方内容被顶走；行级 tooltip 同源）。
+ * - `R-028-16` 已取消：包摘要移除「是否签名」行，不再显示误导性的「未签名」。
  *
  * 批次 4 / 核查报告 §9.6：
  * - `S1-2` 包口令自动生成（复用 `PasswordInput` 生成按钮 + `generatePassword()` + 复制），
@@ -130,6 +135,27 @@ const autoAdded = computed<Map<string, string>>(() => {
   for (const id of disabled) result.delete(id)
   return result
 })
+/** 批次 10 / R-028-14：找出「是谁把这个必需依赖带进来的」，供「请一并取消 X」引导。 */
+function requiredBy(unitId: string): string {
+  if (!graph.value) return ''
+  for (const edge of graph.value.edges) {
+    if (edge.to !== unitId || !selected.value.has(edge.from)) continue
+    const from = units.value.find((u) => u.id === edge.from)
+    if (from) return unitLabel(from)
+  }
+  return ''
+}
+/** 用户试图取消的自动加入项：只在真的点了之后才给引导，不常驻刷屏。 */
+const attemptedDependency = ref('')
+const dependencyGuidance = computed(() => {
+  const id = attemptedDependency.value
+  if (!id || !autoAdded.value.has(id)) return ''
+  const target = units.value.find((u) => u.id === id)
+  const from = requiredBy(id)
+  if (!target || !from) return ''
+  return t('settings.siteRestore.unitsDependencyGuidance', { name: unitLabel(target), from })
+})
+
 /** 被他人镜像引用但用户没勾的仓库 → 非阻断提示（搬单仓仍是合法场景）。 */
 const advisoryText = computed(() => {
   if (!graph.value) return ''
@@ -240,16 +266,24 @@ onMounted(() => {
 })
 
 function toggleUnit(unit: SiteExportUnit, checked: unknown): void {
-  if (unit.disabled || autoAdded.value.has(unit.id)) return
+  if (unit.disabled) return
+  if (autoAdded.value.has(unit.id)) {
+    // 必需依赖不可单独取消：给「请一并取消 X」引导，不做静默忽略也不只报错。
+    attemptedDependency.value = unit.id
+    return
+  }
+  attemptedDependency.value = ''
   const next = new Set(selected.value)
   if (checked) next.add(unit.id)
   else next.delete(unit.id)
   selected.value = next
 }
 function selectAll(): void {
+  attemptedDependency.value = ''
   selected.value = new Set(units.value.filter((u) => !u.disabled).map((u) => u.id))
 }
 function clearSelection(): void {
+  attemptedDependency.value = ''
   selected.value = new Set()
 }
 
@@ -263,7 +297,10 @@ function unitLabel(unit: SiteExportUnit): string {
 function unitTitle(unit: SiteExportUnit): string | undefined {
   if (unit.disabled) return t('settings.siteRestore.unitsPassfileMissing')
   if (autoAdded.value.has(unit.id)) {
-    return t('settings.siteRestore.unitsAutoLocked', { reason: autoAdded.value.get(unit.id) ?? '' })
+    const from = requiredBy(unit.id)
+    return from
+      ? t('settings.siteRestore.unitsDependencyGuidance', { name: unitLabel(unit), from })
+      : t('settings.siteRestore.unitsAutoLocked', { reason: autoAdded.value.get(unit.id) ?? '' })
   }
   return undefined
 }
@@ -572,9 +609,18 @@ onScopeDispose(stopTimer)
         </div>
       </div>
 
-      <!-- 依赖说明常驻脚注：不随分组折叠消失，也不随列表滚动 -->
-      <div class="site-restore__units-foot" data-testid="dependency-hint">
-        {{ t('settings.siteRestore.unitsDependencyHint') }}
+      <!-- 依赖说明常驻脚注：不随分组折叠消失，也不随列表滚动。
+           批次 10 / R-028-14：用户点了必需依赖 → 同一节点换内容给「请一并取消 X」引导
+           （不新增/移除节点，避免下方内容被顶走）。 -->
+      <div
+        class="site-restore__units-foot"
+        :class="{ 'site-restore__units-foot--warn': !!dependencyGuidance }"
+        data-testid="dependency-hint"
+      >
+        <span v-if="dependencyGuidance" data-testid="dependency-guidance">
+          {{ dependencyGuidance }}
+        </span>
+        <template v-else>{{ t('settings.siteRestore.unitsDependencyHint') }}</template>
       </div>
     </n-card>
 
@@ -682,7 +728,7 @@ onScopeDispose(stopTimer)
       </n-alert>
     </div>
 
-    <!-- 包摘要 7 项：明文清单，选完文件即可看，不需要包口令（§12.6 #6） -->
+    <!-- 包摘要 6 项：明文清单，选完文件即可看，不需要包口令（§12.6 #6；批次 10 去签名行） -->
     <template v-if="summary">
       <n-text depth="2" class="site-restore__heading" data-testid="pack-details-title">
         {{ t('settings.siteRestore.summaryTitle') }}
@@ -694,10 +740,6 @@ onScopeDispose(stopTimer)
         <div><span>{{ t('settings.siteRestore.summaryShort') }}</span><span data-testid="pack-short">{{ shortLabel }}</span></div>
         <div><span>{{ t('settings.siteRestore.summaryUnits') }}</span><span>{{ summary.units }}</span></div>
         <div><span>{{ t('settings.siteRestore.summaryBlocks') }}</span><span>{{ summary.blocks }}</span></div>
-        <div>
-          <span>{{ t('settings.siteRestore.summarySigned') }}</span>
-          <span>{{ summary.signed ? t('settings.siteRestore.summarySignedYes') : t('settings.siteRestore.summarySignedNo') }}</span>
-        </div>
         <div data-testid="pack-auto-included">
           <span>{{ t('settings.siteRestore.unitsAutoIncludedLabel') }}</span>
           <span>{{ autoAdded.size }}</span>
@@ -920,6 +962,11 @@ onScopeDispose(stopTimer)
   border-top: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
   font-size: 12px;
   opacity: 0.6;
+}
+/* 依赖引导态：同节点换文案，只提亮不位移 */
+.site-restore__units-foot--warn {
+  opacity: 1;
+  color: var(--n-warning-color, #f0a020);
 }
 .site-restore__empty {
   display: block;

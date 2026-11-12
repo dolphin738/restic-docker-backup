@@ -224,7 +224,7 @@ describe('PanelExport（批次 3 #1 / #6）', () => {
     expect(mocks.exportCalls[0].units).not.toBeNull()
   })
 
-  it('包摘要 7 项来自明文清单，签名态可判定', async () => {
+  it('包摘要 6 项来自明文清单，且不再出现「是否签名」行（批次 10 / R-028-16 已取消）', async () => {
     const wrapper = mountPanel()
     await pickFile(wrapper, JSON.stringify({
       format: 'restic-web-site-backup', version: 3,
@@ -233,15 +233,16 @@ describe('PanelExport（批次 3 #1 / #6）', () => {
     }))
     const details = wrapper.find('[data-testid="pack-details"]')
     expect(details.exists()).toBe(true)
-    // 批次 3 的 7 项 + S1-5 的「自动加入项」= 8 行
-    expect(wrapper.findAll('[data-testid="pack-details"] > div')).toHaveLength(8)
+    // 批次 10：移除「是否签名」行 → 6 项 + S1-5 的「自动加入项」= 7 行
+    expect(wrapper.findAll('[data-testid="pack-details"] > div')).toHaveLength(7)
     expect(wrapper.find('[data-testid="pack-auto-included"]').exists()).toBe(true)
     expect(details.text()).toContain('v3')
     expect(details.text()).toContain('2026-11-11T02:11:00Z')
     expect(details.text()).toContain('1.0.0')
     expect(details.text()).toContain('6')
     expect(details.text()).toContain('18')
-    expect(details.text()).toContain(zhCN.settings.siteRestore.summarySignedNo)
+    expect(details.text()).not.toContain('签名')
+    expect(details.text()).not.toContain('Signature')
   })
 
   it('清除暂存后给「请重新上传包」状态位', async () => {
@@ -360,6 +361,49 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     await button(forPayload, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
     await flushPromises()
     expect(mocks.exportCalls.at(-1)?.units).toEqual(['r1'])
+  })
+
+  it('R-028-14 残留：取消必需依赖单元 → 给「请一并取消 X」引导，勾选态不被改动', async () => {
+    mocks.graph.edges = [
+      { from: 'r1', to: 'r2', reason_code: 'G3:mirror', reason_text: '因镜像自动加入' },
+    ]
+    const wrapper = mountPanel()
+    await flushPromises()
+    await button(wrapper, zhCN.settings.siteRestore.unitsClear)!.trigger('click')
+    await unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))!
+      .vm.$emit('update:checked', true)
+    await flushPromises()
+
+    // 常态：脚注仍是「依赖说明」，没有引导
+    expect(wrapper.find('[data-testid="dependency-guidance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dependency-hint"]').text())
+      .toContain(zhCN.settings.siteRestore.unitsDependencyHint)
+
+    // 点「自动加入」的 NAS-冷备（不可取消）：出现引导并点名「请一并取消 默认仓库」
+    await unitBoxes(wrapper).find((b) => b.text().includes('NAS-冷备'))!
+      .vm.$emit('update:checked', false)
+    await flushPromises()
+    const guidance = wrapper.find('[data-testid="dependency-guidance"]')
+    expect(guidance.exists()).toBe(true)
+    expect(guidance.text()).toContain('NAS-冷备')
+    expect(guidance.text()).toContain('默认仓库')
+    expect(guidance.text()).toContain(
+      zhCN.settings.siteRestore.unitsDependencyGuidance
+        .replaceAll('{name}', 'NAS-冷备')
+        .replaceAll('{from}', '默认仓库'),
+    )
+    // 引导不新增节点：脚注只有一个（同节点换内容，下方内容不被顶走）
+    expect(wrapper.findAll('[data-testid="dependency-hint"]')).toHaveLength(1)
+    // 反向断言：被点的那一项仍是勾选态（没被真的取消）
+    expect(unitBoxes(wrapper).find((b) => b.text().includes('NAS-冷备'))?.props('checked')).toBe(true)
+
+    // 一并取消「默认仓库」→ 依赖消失，引导随之回到常态脚注
+    await unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))!
+      .vm.$emit('update:checked', false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dependency-guidance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dependency-hint"]').text())
+      .toContain(zhCN.settings.siteRestore.unitsDependencyHint)
   })
 })
 
