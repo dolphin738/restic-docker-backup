@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from app.constants import (
+    SITE_PACK_BLOCK_MAX_BYTES,
     SITE_PACK_MAX_BYTES,
     SITE_PACK_STAGE_TTL_SECONDS,
 )
@@ -463,6 +464,7 @@ def build_v3_pack(
     pack_salt: bytes | None = None,
     keep_unit_ids: frozenset[str] | None = None,
     inclusion_reasons: Mapping[str, str] | None = None,
+    block_max_bytes: int = SITE_PACK_BLOCK_MAX_BYTES,
 ) -> dict[str, Any]:
     """用 W2 单元模型 + W1 pack_v3 原语封出 v3 包（纯内存，零 IO）。
 
@@ -474,6 +476,7 @@ def build_v3_pack(
             （seal_pack 会反向校验「块明文与 manifest 单元清单一致」）。
         inclusion_reasons: unit_id → 「为什么自动加入」的可展示理由（决定 meta 块的
             ``auto_included`` / ``inclusion_reason``）。
+        block_max_bytes: 单块明文切分阈值（生产由 export_site_pack 从 settings 传入）。
 
     Returns:
         外层五键；manifest.salt / kdf.salt 已就位。
@@ -538,6 +541,7 @@ def build_v3_pack(
         repo_passphrases,
         state["rclone_pass"],
         password,
+        block_max_bytes=block_max_bytes,
     )
 
 
@@ -944,10 +948,11 @@ async def export_site_pack(
         pack_salt=salt,
         keep_unit_ids=closed,
         inclusion_reasons=reasons,
+        block_max_bytes=int(app.state.settings.site_pack_block_max_bytes),
     )
     raw = canonical_json(pack)
-    # fail-closed ④ 单包上限（常量默认值，不裸写在业务逻辑里）
-    limit = int(SITE_PACK_MAX_BYTES)
+    # fail-closed ④ 单包上限（与上传侧同口径：走 settings，常量只作默认值）
+    limit = int(app.state.settings.site_pack_max_bytes or SITE_PACK_MAX_BYTES)
     if len(raw) > limit:
         raise ValidationError(
             _PACK_TOO_LARGE.format(limit=limit),

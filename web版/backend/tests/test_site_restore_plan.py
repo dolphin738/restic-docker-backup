@@ -707,7 +707,7 @@ async def test_plan_warning_when_near_expiry():
         plan_fingerprint="fp", pack_sha256="p", manifest_sha256="m", manifest_short="m" * 12,
         confirm_short="m" * 8, target_fingerprint="t", ttl_seconds=900, expires_at=near,
         selected=(), untouched=(), recommended=(), edges=(), blockers=(),
-        confirm_level="L0", write_set_digest="w",
+        confirm_level="L0", write_set_digest="w", warn_remaining_seconds=120,
     )
     assert report.warning() == "即将过期，请尽快执行或重新预检"
 

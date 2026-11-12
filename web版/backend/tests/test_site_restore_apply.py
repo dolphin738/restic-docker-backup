@@ -977,9 +977,9 @@ async def test_hot_reload_rebuilds_all_runtime_channels(tmp_path, monkeypatch):
         lambda: calls.__setitem__("conf_channel", "cleared"),
     )
 
-    assert {
-        "scheduler", "timezone", "log_level", "busy_timeout", "rclone_conf", "caches",
-    } == set(site_restore_apply.HOT_RELOAD_HOOKS)
+    assert set(site_restore_apply._hot_reload_factories(app.state)) == set(
+        site_restore_apply.HOT_RELOAD_HOOKS
+    )
     await site_restore_apply._hot_reload(app, WriteSet())
 
     assert calls["timezone"] == "Asia/Shanghai"

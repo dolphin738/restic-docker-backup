@@ -75,6 +75,9 @@ _SSE_POLL_SECONDS = 1.0
 # finally 里 release；请求中途异常则由路由 finally 兜底释放。表内 running 仍是
 # 跨进程/跨重启的第二道保险（启动期收敛会中断孤儿 run），两者缺一不可。
 _APPLY_LOCK = asyncio.Lock()
+# 后台 apply 任务的强引用（事件循环只持弱引用，不留存会在长作业中被 GC）；
+# 与 job_runner 的 _tasks 同口径，任务结束时由 done callback 摘除。
+_APPLY_TASKS: set[asyncio.Task[None]] = set()
 
 
 def _plan_table(request: Request) -> site_restore_plan.PlanTable:
@@ -361,7 +364,9 @@ async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteAppl
                 if _APPLY_LOCK.locked():
                     _APPLY_LOCK.release()
 
-        asyncio.create_task(_run())
+        task = asyncio.create_task(_run(), name=f"site-restore-apply-{run_id}")
+        _APPLY_TASKS.add(task)
+        task.add_done_callback(_APPLY_TASKS.discard)
         handed_off = True
         return SiteApplyReport(
             run_id=run_id, status="pending", manifest_short="", restore_point_id=None,

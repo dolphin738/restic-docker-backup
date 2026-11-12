@@ -602,3 +602,4 @@ SITE_PACK_STAGE_TTL_SECONDS = 1800        # 暂存包未使用自动清除（默
 SITE_PLAN_TTL_SECONDS = 900               # plan 有效期 = DEK 驻内存生命期，到期即真丢 DEK（默认阈值，可调整）
 SITE_PACK_MAX_BYTES = 64 * 1024 * 1024   # 64 MiB：单包硬上限
 SITE_PACK_BLOCK_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB：单块明文切分阈值
+SITE_PLAN_WARN_REMAINING_SECONDS = 120   # plan 剩余多少秒起「即将过期」预警

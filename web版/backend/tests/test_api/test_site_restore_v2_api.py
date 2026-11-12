@@ -391,6 +391,57 @@ async def test_apply_rejects_concurrent_request_with_structured_409(site_app, mo
 
 
 @pytest.mark.asyncio
+async def test_apply_mutex_allows_exactly_one_of_two_concurrent_requests(site_app):
+    """P1-5 真并发：`asyncio.gather` 两个 apply → 恰好 1 个 200、1 个 409。
+
+    「预置 running 再触发」不是并发测试；本例两个请求同时进入路由，靠
+    `locked()`→`acquire()` 之间无 await 的原子窗口 guarantees 唯一赢家。
+    后台作业收敛后进程锁必须释放（不留永久占用的互斥位）。
+    """
+    from app.routers import site_restore_v2
+
+    ns = site_app
+    await finish_bootstrap(ns)
+    pack = (
+        await ns.client.post("/api/site-backup/export", json={"password": PASSWORD}, headers=ORIGIN)
+    ).json()
+    staged = await ns.client.post("/api/site-backup/packs", json={"pack": pack}, headers=ORIGIN)
+    assert staged.status_code == 200, staged.text
+    plan = await ns.client.post(
+        "/api/site-backup/plan",
+        json={"pack_id": staged.json()["pack_id"], "password": PASSWORD},
+        headers=ORIGIN,
+    )
+    assert plan.status_code == 200, plan.text
+    body = {
+        "plan_fingerprint": plan.json()["plan_fingerprint"],
+        "confirm_short": plan.json()["confirm_short"],
+        "ack_snapshots": True,
+    }
+
+    responses = await asyncio.gather(
+        ns.client.post("/api/site-backup/apply", json=body, headers=ORIGIN),
+        ns.client.post("/api/site-backup/apply", json=body, headers=ORIGIN),
+    )
+    codes = sorted(resp.status_code for resp in responses)
+    assert codes == [200, 409], [(r.status_code, r.text[:200]) for r in responses]
+    conflict = next(r for r in responses if r.status_code == 409)
+    assert conflict.json()["code"] == "JOB_CONFLICT"
+    assert conflict.json()["data"]["reason"] == "apply_in_progress"
+
+    # 后台作业跑完 → 锁必须被 finally 释放，否则后续 apply 永久 409
+    run_id = next(r for r in responses if r.status_code == 200).json()["run_id"]
+    for _ in range(600):
+        row = await ns.app.state.db.fetch_one(
+            "SELECT status FROM site_restore_runs WHERE id = ?", (run_id,)
+        )
+        if row["status"] in ("success", "failed", "interrupted"):
+            break
+        await asyncio.sleep(0.05)
+    assert not site_restore_v2._APPLY_LOCK.locked()
+
+
+@pytest.mark.asyncio
 async def test_cleared_staging_returns_staged_cleared(site_app):
     """P0-7：E80 显式清除 → 404 + staged_cleared（复用既有码，不新增）。"""
     from app.services import site_restore

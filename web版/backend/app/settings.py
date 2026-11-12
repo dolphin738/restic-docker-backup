@@ -21,6 +21,7 @@ from app.constants import (
     SITE_PACK_MAX_BYTES,
     SITE_PACK_STAGE_TTL_SECONDS,
     SITE_PLAN_TTL_SECONDS,
+    SITE_PLAN_WARN_REMAINING_SECONDS,
     SITE_RESTORE_KEEP_COUNT,
     SSE_HEARTBEAT_SECONDS,
 )
@@ -101,6 +102,8 @@ class Settings(BaseSettings):
     site_pack_stage_ttl_seconds: int = SITE_PACK_STAGE_TTL_SECONDS
     # plan 有效期（秒）= DEK 驻内存生命期，到期即主动丢弃 DEK（不是只打过期标记）。
     site_plan_ttl_seconds: int = SITE_PLAN_TTL_SECONDS
+    # plan 倒计时进入「即将过期」提示的剩余秒数（可调阈值，不裸写在业务逻辑里）。
+    site_plan_warn_remaining_seconds: int = SITE_PLAN_WARN_REMAINING_SECONDS
     # 单包与单块体积上限（字节）；块明文超限按 seq 切分。
     site_pack_max_bytes: int = SITE_PACK_MAX_BYTES
     site_pack_block_max_bytes: int = SITE_PACK_BLOCK_MAX_BYTES

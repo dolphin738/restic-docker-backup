@@ -35,7 +35,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from app.constants import DEFAULT_REPO_ID
+from app.constants import DEFAULT_REPO_ID, SITE_PLAN_WARN_REMAINING_SECONDS
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
 from app.errors import (
     JobConflictError,
@@ -101,7 +101,6 @@ STALE_PACK = "pack"
 
 _SHORT_LEN = 12          # 导出/审计短码（§0.2-P5 五处同一短码）
 _CONFIRM_SHORT_LEN = 8   # L1 输入用 manifest_sha256 前 8 位（§10.9.5）
-_WARN_REMAINING_SECONDS = 120
 
 # 覆盖项的「将被替换的现有对象」文案骨架（不含任何凭据值 / 条目 ID / key 名）
 _OVERWRITE_HINT = "将整体替换该单元内的现有对象"
@@ -126,6 +125,7 @@ class PlanReport:
     blockers: tuple[dict[str, str], ...]
     confirm_level: str
     write_set_digest: str
+    warn_remaining_seconds: int = SITE_PLAN_WARN_REMAINING_SECONDS
 
     def as_response(self) -> dict[str, Any]:
         """W8 路由层的响应体形状（供契约重生；不含 DEK / 口令 / 包原文）。"""
@@ -146,9 +146,9 @@ class PlanReport:
         }
 
     def warning(self) -> str | None:
-        """剩余 ≤120s 的预警文案（前端据 ttl_seconds 起倒计时，不比客户端绝对时间）。"""
+        """剩余 ≤ 阈值的预警文案（前端据 ttl_seconds 起倒计时，不比客户端绝对时间）。"""
         remaining = _remaining_seconds(self.expires_at)
-        if remaining <= _WARN_REMAINING_SECONDS:
+        if remaining <= self.warn_remaining_seconds:
             return "即将过期，请尽快执行或重新预检"
         return None
 
@@ -610,6 +610,7 @@ async def plan_site_restore(
         blockers=tuple(blockers),
         confirm_level=level,
         write_set_digest=write_set_digest,
+        warn_remaining_seconds=int(settings.site_plan_warn_remaining_seconds),
     )
 
 

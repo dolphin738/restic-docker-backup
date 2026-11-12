@@ -504,10 +504,6 @@ def snapshot_restore_files(
     return files
 
 
-def _load_block(blocks: dict[str, bytes]) -> dict[str, Any]:
-    """把单元 data 块解成 dict（坏块按空处理，由 verify 兜住）。"""
-
-
 def _unit_counts_from_meta(entry: PlanEntry, unit_id: str) -> dict[str, int]:
     """从单元 meta 块读条目计数（R-028-09「每单元计数」的原料；坏块按空处理）。"""
     raw = (entry.unit_blocks.get(unit_id) or {}).get("meta", b"") or b""
@@ -1129,6 +1125,21 @@ HOT_RELOAD_HOOKS: tuple[str, ...] = (
     "rclone_conf",    # conf 加密态变化 → RCLONE_PASSWORD_COMMAND 通道重建（R-028-10）
     "caches",         # 仓库状态 / 快照目录缓存失效
 )
+def _hot_reload_factories(state: Any) -> dict[str, Any]:
+    """钩子实现的唯一清单：名字 → 可调用（同步或返回 coroutine）。
+
+    ``_hot_reload`` 按 HOT_RELOAD_HOOKS 逐个索引本字典——清单与实现必须同名，
+    缺一个即 KeyError 当场暴露，不留给「测试断言 + 生产另一份」的漂移窗口。
+    """
+    return {
+        "scheduler": lambda: getattr(state, "scheduler", None).reload()
+        if getattr(state, "scheduler", None) is not None else None,
+        "timezone": lambda: _reload_timezone(state),
+        "log_level": lambda: _reload_log_level(state),
+        "busy_timeout": lambda: _reload_busy_timeout(state),
+        "rclone_conf": lambda: _rebuild_rclone_conf_channel(state),
+        "caches": lambda: _invalidate_caches(),
+    }
 
 
 async def _config_value(state: Any, key: str) -> str | None:
@@ -1172,16 +1183,9 @@ async def _hot_reload(app: Any, write_set: WriteSet) -> bool:
         except Exception:  # noqa: BLE001 - 热生效钩子逐个独立容错（沿用原形状）
             logger.debug("恢复后清理会话失败，logged_out 保持 False")
 
-    hooks: tuple[tuple[str, Any], ...] = (
-        ("scheduler", lambda: getattr(state, "scheduler", None).reload()
-         if getattr(state, "scheduler", None) is not None else None),
-        ("timezone", lambda: _reload_timezone(state)),
-        ("log_level", lambda: _reload_log_level(state)),
-        ("busy_timeout", lambda: _reload_busy_timeout(state)),
-        ("rclone_conf", lambda: _rebuild_rclone_conf_channel(state)),
-        ("caches", lambda: _invalidate_caches()),
-    )
-    for name, hook in hooks:
+    factories = _hot_reload_factories(state)
+    for name in HOT_RELOAD_HOOKS:
+        hook = factories[name]  # 索引在容错 try 之外：缺实现 = KeyError 当场暴露
         try:
             result = hook()
             if asyncio.iscoroutine(result):

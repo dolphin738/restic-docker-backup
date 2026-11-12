@@ -57,6 +57,10 @@ services:
       # 全站恢复（site-backup 导入）回滚点保留份数，默认 3（《全站数据备份与恢复设计方案》D4）。
       # 只在导入时按份数裁剪 /data/site-restore/<stamp>/ 目录，0 = 不保留。
       #SITE_RESTORE_KEEP_COUNT: "3"
+      # plan 倒计时「即将过期」预警阈值（秒），默认 120；见架构文档 §7.10 阈值约定。
+      #SITE_PLAN_WARN_REMAINING_SECONDS: "120"
+      # v3 包单块明文切分阈值（字节），默认 4 MiB；改大可减块数、改小可限单块内存峰值。
+      #SITE_PACK_BLOCK_MAX_BYTES: "4194304"
       # 非 root 档部署时由 entrypoint 用于自动 chown（root 档下默认 0:0，无需设置）
       # PUID: "1000"
       # PGID: "1000"

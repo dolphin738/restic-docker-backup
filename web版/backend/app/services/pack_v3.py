@@ -240,6 +240,8 @@ def seal_pack(
     repo_passphrases: Mapping[str, bytes],
     rclone_pass: bytes | None,
     password: str,
+    *,
+    block_max_bytes: int = SITE_PACK_BLOCK_MAX_BYTES,
 ) -> dict[str, Any]:
     """封包：返回外层五键（零 IO / 零 DB / 零子进程）。
 
@@ -253,6 +255,8 @@ def seal_pack(
         repo_passphrases: unit_id 到仓库口令文件原始字节，只进 envelope。
         rclone_pass: rclone.pass 原始字节；None = 不随包。
         password: 包口令明文（只在本函数内存中出现）。
+        block_max_bytes: 单块明文切分阈值（生产走 settings.site_pack_block_max_bytes，
+            测试可直接注入；常量仅作默认值单一真源）。
     """
     final = copy.deepcopy(dict(manifest))
     # _check_manifest_core 已校验 kdf.salt 必存在；这里不再「自动补 salt」——
@@ -277,7 +281,7 @@ def seal_pack(
             plaintext = unit_blocks[uid][role]
             if not isinstance(plaintext, bytes):
                 raise _invalid("block_plaintext", "块明文必须是 bytes")
-            for seq, chunk in enumerate(split_plaintext(plaintext)):
+            for seq, chunk in enumerate(split_plaintext(plaintext, max_bytes=block_max_bytes)):
                 block_id = f"{uid}-{role}-{seq}"
                 chunks[block_id] = chunk
                 entry = {

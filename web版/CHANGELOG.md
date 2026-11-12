@@ -22,6 +22,17 @@
 - **真机复跑（2026-11-12）**：`p23` 探针 **72/72 PASS**（dev server 用 5180，连续两轮；首轮 65/72 的 7 条 FAIL 全是 dev server 冷启动编译未完成的时序噪声，暖机复跑全绿）；`status_code` 与 `site-restore.key` 提示、确认门相关断言均在真机取证通过。产物落 `.e2e/p23-site-restore-batch3/`（gitignore）。
 - **文档**：交接 §7 补裁决记录；本段即 CHANGELOG 登记。
 
+
+**审查收口 · 提交 B：死代码 / 死配置 / 单一真相 / 任务引用 / 阈值 / 真并发测试（2026-11-12）**
+
+> 依据本轮审查第 4–8 条，属「收尾整洁」，不引入新功能。
+
+- **死代码**：删 `site_restore_apply.py:507` 的空壳 `_load_block`（只有 docstring、被同名实函数覆盖）。
+- **死配置**：`site_pack_block_max_bytes` 接线——`export_site_pack` 从 settings 传入 `build_v3_pack` → `seal_pack(block_max_bytes=...)` → `split_plaintext(max_bytes=...)`，`SITE_PACK_BLOCK_MAX_BYTES` 仅作默认值单一真源；`site_restore.py` 导出侧单包上限同步改用 `settings.site_pack_max_bytes`（不再裸用常量）。
+- **单一真相**：`HOT_RELOAD_HOOKS` 与 `_hot_reload` 的实现清单合并——新增 `_hot_reload_factories(state)` 作钩子实现唯一字典，生产按 `HOT_RELOAD_HOOKS` 逐个索引（缺实现即 KeyError），测试断言工厂键集合与清单相等，消除「为测试而存的第二份真相」。
+- **任务引用**：`apply_restore` 的 `asyncio.create_task(_run())` 改为持有强引用 `_APPLY_TASKS` + `name=f"site-restore-apply-{run_id}"` + done callback 摘除，与 `job_runner._tasks` 同口径，防长作业被事件循环 GC。
+- **可调阈值**：`plan` 预警阈值 `_WARN_REMAINING_SECONDS = 120` 裸写改走 `settings.site_plan_warn_remaining_seconds`（`SITE_PLAN_WARN_REMAINING_SECONDS` 默认 120），`PlanReport` 增 `warn_remaining_seconds` 由 `plan_site_restore` 注入；`AGENTS.md` 阈值表、架构文档 §7.10、`docker-compose.yml` 注释三处同批补登（含 `site_pack_block_max_bytes`）。
+- **真并发测试**：`test_apply_mutex_allows_exactly_one_of_two_concurrent_requests` 用 `asyncio.gather` 两个 apply，断言恰好 `[200, 409]` 且 `data.reason=apply_in_progress`，并断言后台作业收敛后进程锁已释放；替代原「预置 running 再触发」的非并发口径（AGENTS.md 点名不是并发测试）。
 > **两笔共用的门禁实测（2026-11-12）**：WSL 全量 `pytest` **1583 passed**、`ruff check app tests` 全绿、`verify_redlines.sh` **20/20**、前端全量 vitest **696/696（72 文件）**、`vue-tsc --noEmit` 0 错、`scripts/check_dockerignore.py` 通过、契约 `paths=82` / `schemas=125` 计数零漂移、`git diff --check` 干净。**真机 `p23` 探针 72/72 PASS**（2026-11-12 复跑，dev server 用 5180；含 `status_code` / `site-restore.key` 提示 / 确认门取证）。
 
 **打磨清单 `#10`（最后一条）：三态改机读码 + 未触碰空态（2026-11-12，契约变更 + 真机 70/70 PASS）**

@@ -109,6 +109,8 @@ node e2e/p13-wizard-probe.cjs       # 退出码 0 = PASS；产物落 web版/.e2e
 | SQLite 锁等待 | `db_busy_timeout_ms`                    | `DB_BUSY_TIMEOUT_MS`    | 5000 | `constants.DB_BUSY_TIMEOUT_MS`    |
 | 进度落库节流     | 构造参数 `JobRunner(db_flush_interval=...)` | —                       | 1.0  | `job_runner.py`                   |
 | 全站恢复回滚点保留数 | `site_restore_keep_count`                | `SITE_RESTORE_KEEP_COUNT` | 3    | `constants.SITE_RESTORE_KEEP_COUNT` |
+| plan 即将过期预警 | `site_plan_warn_remaining_seconds`       | `SITE_PLAN_WARN_REMAINING_SECONDS` | 120  | `constants.SITE_PLAN_WARN_REMAINING_SECONDS` |
+| 全站包单块明文切分 | `site_pack_block_max_bytes`              | `SITE_PACK_BLOCK_MAX_BYTES` | 4 MiB | `constants.SITE_PACK_BLOCK_MAX_BYTES` |
 
 参照 `JobRunner.db_flush_interval` 的可注入设计——**新增阈值按此模式，不得裸写在业务逻辑里**。改阈值需同步 `docker-compose.yml` 与架构文档 §4.3 config 键表。
 
