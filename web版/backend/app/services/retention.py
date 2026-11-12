@@ -582,6 +582,7 @@ class RetentionService:
             repo=self._restore_repo,
             settings=self._settings,
             audit=self._audit,
+            config=self._config,
             periodic=True,
             points_days=days,
             now=moment,

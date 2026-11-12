@@ -1720,6 +1720,8 @@ class RestorePointsSummary(_Base):
     manual: int = Field(description="事故现场（双豁免，永不自动删）")
     marked: int = Field(description="已打标、待每日周期复核删除")
     evicted: int = Field(description="已被淘汰的墓碑条数")
+    keep_count: int = Field(description="当前生效的恢复点保留代数上限（R-028-18；0=不按代数淘汰）")
+    keep_count_max: int = Field(description="代数上限的合法最大值（前端控件上限，后端单一真源）")
 
 
 class MaintenanceItemsResponse(_Base):

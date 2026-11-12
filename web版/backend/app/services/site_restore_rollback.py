@@ -328,6 +328,7 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
             repo=RestoreRepo(app.state.db),
             settings=settings,
             audit=getattr(app.state, "audit", None),
+            config=getattr(app.state, "config_repo", None),
             periodic=False,
         )
 

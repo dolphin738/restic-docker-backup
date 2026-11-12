@@ -15,10 +15,15 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from app.constants import AUDIT_MAINTENANCE_CLEANUP, RETENTION_AUDIT_ARCHIVE_DIR_KEY
+from app.constants import (
+    AUDIT_MAINTENANCE_CLEANUP,
+    RETENTION_AUDIT_ARCHIVE_DIR_KEY,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,
+)
 from app.db.repositories.maintenance_repo import MaintenanceRepo
 from app.services import restore_fs
 from app.services.maintenance import MaintenanceService, resolve_days
+from app.services.site_restore_cleanup import resolve_keep_count
 from app.utils.time import now_utc, utc_iso
 
 __all__ = ["MaintenanceViewService"]
@@ -114,6 +119,9 @@ class MaintenanceViewService:
             "manual": sum(1 for p in points if p.get("phase") == restore_fs.PHASE_MANUAL),
             "marked": sum(1 for p in points if bool(p.get("evict_requested_at"))),
             "evicted": evicted,
+            # 批次 9 / R-028-18：当前生效的代数上限（配置键优先，缺键回落部署缺省）
+            "keep_count": await resolve_keep_count(self._config, self._settings),
+            "keep_count_max": RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,
         }
 
     async def snapshot(self) -> dict[str, Any]:

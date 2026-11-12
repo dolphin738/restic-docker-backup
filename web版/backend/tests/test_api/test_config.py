@@ -148,6 +148,30 @@ async def test_e07_retention_days_bad_value_422(app_client, key):
     assert good.status_code == 200, good.text
 
 
+# ---------------------------------------------------------------- 批次 9 / R-028-18 代数键
+
+
+@pytest.mark.parametrize("value", ["abc", "-1", "21", ""])
+async def test_e07_site_restore_keep_count_bad_value_422(app_client, value):
+    """代数键不是天数：非整数 / 负数 / 超上限一律写侧 422（不落库）。"""
+    await finish_bootstrap(app_client)
+    resp = await app_client.client.put(
+        "/api/config", json={"patch": {"retention.site_restore_keep_count": value}}, headers=ORIGIN
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("value", ["0", "1", "3", "20"])
+async def test_e07_site_restore_keep_count_valid_value_200(app_client, value):
+    """0=不按代数淘汰，1/3/20 均合法；上限取 constants 单一真源。"""
+    await finish_bootstrap(app_client)
+    resp = await app_client.client.put(
+        "/api/config", json={"patch": {"retention.site_restore_keep_count": value}}, headers=ORIGIN
+    )
+    assert resp.status_code == 200, resp.text
+
+
 async def test_e29_repo_test_without_config(app_client):
     """E29：仓库地址缺失不抛 5xx，回 ok:false + 可操作 reason（主理人裁决口径）。"""
     await finish_bootstrap(app_client)

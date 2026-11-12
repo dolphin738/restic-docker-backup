@@ -49,6 +49,8 @@ from app.constants import (
     RETENTION_JOBS_DAYS_KEY,
     RETENTION_REPO_ARCHIVE_DAYS_KEY,
     RETENTION_REPO_PASSFILE_DAYS_KEY,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_KEY,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,
     RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
     RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
 )
@@ -403,6 +405,14 @@ def _validate_patch_values(patch: dict[str, str | None]) -> None:
                 raise ValidationError(
                     f"{key} 须为非负整数（0=不启用清理）", data={"key": key, "value": raw}
                 )
+        # 批次 9 / R-028-18：代数键不是「天数」，单独限上界（防止无限堆积恢复点）。
+        elif key == RETENTION_SITE_RESTORE_KEEP_COUNT_KEY and (
+            not value.isdigit() or int(value) > RETENTION_SITE_RESTORE_KEEP_COUNT_MAX
+        ):
+            raise ValidationError(
+                f"{key} 须为 0~{RETENTION_SITE_RESTORE_KEEP_COUNT_MAX} 的整数（0=不按代数淘汰）",
+                data={"key": key, "value": raw},
+            )
         elif key == RETENTION_AUDIT_ARCHIVE_DIR_KEY and value and not _is_safe_path(value):
             # 归档目录：非空须为合法目录路径（空 = 回落 settings.audit_archive_dir）
             raise ValidationError(

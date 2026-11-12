@@ -16,14 +16,49 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from app.constants import AUDIT_RESTORE_POINT_PURGE
+from app.constants import (
+    AUDIT_RESTORE_POINT_PURGE,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_DEFAULT,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_KEY,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,
+)
 from app.db.repositories.restore_repo import RestoreRepo
 from app.services import restore_fs
 from app.utils.time import now_utc, utc_iso
 
-__all__ = ["evict_points"]
+__all__ = ["evict_points", "resolve_keep_count"]
 
 logger = logging.getLogger(__name__)
+
+
+async def resolve_keep_count(config: Any | None, settings: Any) -> int:
+    """当前生效的恢复点保留代数（R-028-18 唯一读取点）。
+
+    优先级：``retention.site_restore_keep_count`` 配置键 → ``settings``（含 env
+    覆盖的部署级默认）。缺键 / 非整数 / 越界一律 WARNING + 回落缺省，**绝不抛错**
+    （配置坏值不能让 apply / 回滚 / 每日维护崩掉）。``0`` 合法 = 不按代数淘汰。
+    """
+    fallback = int(
+        getattr(settings, "site_restore_keep_count", RETENTION_SITE_RESTORE_KEEP_COUNT_DEFAULT)
+    )
+    if config is None:
+        return fallback
+    try:
+        raw = await config.get_value(RETENTION_SITE_RESTORE_KEEP_COUNT_KEY)
+    except Exception:  # noqa: BLE001 - 配置读取失败按部署缺省回落
+        logger.warning("%s 读取失败，回退缺省 %s 代", RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, fallback)
+        return fallback
+    if raw is None or str(raw).strip() == "":
+        return fallback
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning("%s 配置非法：%r，回退缺省 %s 代", RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, raw, fallback)
+        return fallback
+    if not 0 <= value <= RETENTION_SITE_RESTORE_KEEP_COUNT_MAX:
+        logger.warning("%s 越界：%s，回退缺省 %s 代", RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, value, fallback)
+        return fallback
+    return value
 
 
 async def evict_points(
@@ -31,6 +66,7 @@ async def evict_points(
     repo: RestoreRepo,
     settings: Any,
     audit: Any | None = None,
+    config: Any | None = None,
     periodic: bool,
     points_days: int = 0,
     now: datetime | None = None,
@@ -40,8 +76,10 @@ async def evict_points(
 
     Args:
         repo: 恢复点仓储（墓碑写入的唯一受控出口）。
-        settings: 运行期配置（代数上限 ``site_restore_keep_count`` 由它读）。
+        settings: 运行期配置（代数上限的部署级缺省由它读）。
         audit: 审计仓储；``None`` 时只写墓碑不埋点（测试基座降级，生产恒有）。
+        config: 配置仓储；给定时由 :func:`resolve_keep_count` 读
+            ``retention.site_restore_keep_count`` 覆盖代数上限（R-028-18）。
         periodic: ``True`` = 每日维护周期（并集保留 + marked 复核删除）；
             ``False`` = apply / 回滚后的代数淘汰（跳过 manual 与 marked）。
         points_days: ``retention.site_restore_points_days`` 解析值；``<=0`` 时
@@ -53,9 +91,11 @@ async def evict_points(
     Returns:
         被删除（dry-run 时为候选）的 point_id（新→旧）；零删除返回空列表。
     """
+    keep_count = await resolve_keep_count(config, settings)
     evictions = await asyncio.to_thread(
         restore_fs.evict_restore_points,
         settings,
+        keep=keep_count,
         points_days=points_days,
         now=now,
         periodic=periodic,

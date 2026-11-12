@@ -41,6 +41,11 @@ import { formatBytes } from '@/utils/format'
 const { t } = useI18n()
 const message = useMessage()
 
+/** 批次 9 / R-028-18：代数键由后端下发当前生效值与上限，前端不硬编码阈值。 */
+const KEEP_COUNT_CONFIG_KEY = 'retention.site_restore_keep_count'
+const keepCountDraft = ref<number | null>(null)
+const keepCountSaving = ref(false)
+
 const items = ref<MaintenanceItem[]>([])
 const restorePointsSummary = ref<RestorePointsSummary | null>(null)
 const globalLastRun = ref<string | null>(null)
@@ -67,6 +72,7 @@ async function refresh(): Promise<void> {
     const data = await listMaintenanceItems()
     items.value = data.items
     restorePointsSummary.value = data.restore_points_summary
+    keepCountDraft.value = data.restore_points_summary?.keep_count ?? null
     globalLastRun.value = data.last_run_at
     for (const item of data.items) {
       retentionDraft[item.name] = item.retention_days
@@ -93,6 +99,20 @@ async function onSaveRetention(item: MaintenanceItem): Promise<void> {
     // 422 / ENV_OVERRIDDEN 等由 http 层全局提示，这里只保证 loading 复位
   } finally {
     savingName.value = null
+  }
+}
+
+/** 保存恢复点保留代数：与保留期同一条 PUT /api/config 通道（不新增端点）。 */
+async function onSaveKeepCount(): Promise<void> {
+  keepCountSaving.value = true
+  try {
+    await putConfig({ [KEEP_COUNT_CONFIG_KEY]: String(keepCountDraft.value ?? 0) })
+    message.success(t('settings.storage.retention.keepCountSaved'))
+    await refresh()
+  } catch {
+    // 422 / ENV_OVERRIDDEN 等由 http 层全局提示，这里只保证 loading 复位
+  } finally {
+    keepCountSaving.value = false
   }
 }
 
@@ -274,6 +294,30 @@ async function onGateConfirm(): Promise<void> {
             <n-tag size="small" type="default">
               {{ t('settings.storage.restorePoints.evicted', { n: restorePointsSummary.evicted }) }}
             </n-tag>
+            <!-- 批次 9 / R-028-18：代数可配（0 = 不按代数淘汰；上限由后端下发） -->
+            <div class="storage__keep-count" data-testid="keep-count-control">
+              <n-text depth="3">{{ t('settings.storage.retention.keepCount') }}</n-text>
+              <n-input-number
+                v-model:value="keepCountDraft"
+                :min="0"
+                :max="restorePointsSummary.keep_count_max"
+                :show-button="false"
+                size="small"
+                class="storage__number"
+                data-testid="keep-count-input"
+              />
+              <n-button
+                size="tiny"
+                :loading="keepCountSaving"
+                data-testid="keep-count-save"
+                @click="onSaveKeepCount"
+              >
+                {{ t('common.save') }}
+              </n-button>
+              <n-text depth="3">
+                {{ t('settings.storage.retention.keepCountHint', { max: restorePointsSummary.keep_count_max }) }}
+              </n-text>
+            </div>
           </div>
         </div>
       </template>
@@ -351,6 +395,16 @@ async function onGateConfirm(): Promise<void> {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+.storage__keep-count {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
 }
 </style>

@@ -26,6 +26,7 @@ from app.constants import (
     AUDIT_RETENTION_CLEANUP,
     EVICT_REASON_AGE,
     EVICT_REASON_MARKED,
+    RETENTION_SITE_RESTORE_KEEP_COUNT_KEY,
     RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
     RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
 )
@@ -319,4 +320,46 @@ async def test_endpoint_toggle_and_guards(tmp_path):
     )
     assert undone.status_code == site_restore_rollback.POINT_UNAVAILABLE
     assert undone.evict_requested_at is None
+    await env.db.close()
+
+
+# ---------------------------------------------------------------- 批次 9 / R-028-18 代数可配
+
+
+async def test_keep_count_resolution_falls_back_without_raising(tmp_path):
+    """缺键 / 非整数 / 越界 / 空值一律回落部署缺省；0 是合法值（不按代数淘汰）。"""
+    env = await _env(tmp_path)
+    assert await site_restore_cleanup.resolve_keep_count(None, env.settings) == 3
+    assert await site_restore_cleanup.resolve_keep_count(env.config, env.settings) == 3
+
+    await env.config.set(RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, "5")
+    assert await site_restore_cleanup.resolve_keep_count(env.config, env.settings) == 5
+    for bad in ("abc", "-1", "999", ""):
+        await env.config.set(RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, bad)
+        assert await site_restore_cleanup.resolve_keep_count(env.config, env.settings) == 3
+    await env.config.set(RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, "0")
+    assert await site_restore_cleanup.resolve_keep_count(env.config, env.settings) == 0
+    await env.db.close()
+
+
+async def test_keep_count_config_drives_daily_and_apply_eviction(tmp_path):
+    """验收：代数改配后第 N+1 代淘汰；每日周期与 apply/回滚非周期两条路径都接上配置。"""
+    env = await _env(tmp_path)
+    for pid in ("p01", "p02", "p03", "p04"):
+        _point(env, pid, age_days=100)
+    await env.config.set(RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, "2")
+
+    # ① 生产接线：真 RetentionService.cleanup_once（周期路径）读配置键
+    await env.service.cleanup_once(now=NOW)
+    assert not _exists(env, "p01") and not _exists(env, "p02")
+    assert _exists(env, "p03") and _exists(env, "p04")
+
+    # ② apply / 回滚用的非周期路径同样读配置键
+    _point(env, "p05", age_days=100)
+    removed = await site_restore_cleanup.evict_points(
+        repo=env.repo, settings=env.settings, audit=env.audit, config=env.config,
+        periodic=False, now=NOW,
+    )
+    assert removed == ["p03"]
+    assert _exists(env, "p04") and _exists(env, "p05")
     await env.db.close()

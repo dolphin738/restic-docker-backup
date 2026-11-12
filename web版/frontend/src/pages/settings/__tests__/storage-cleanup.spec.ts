@@ -55,7 +55,8 @@ const mocks = vi.hoisted(() => ({
   listCalls: [] as number[],
   cleanupCalls: [] as Array<{ name: string; dry_run: boolean }>,
   items: [] as Array<Record<string, unknown>>,
-  summary: { total: 0, manual: 0, marked: 0, evicted: 0 } as Record<string, number>,
+  summary: { total: 0, manual: 0, marked: 0, evicted: 0, keep_count: 3, keep_count_max: 20 } as Record<string, number>,
+  configPatches: [] as Array<Record<string, string | null>>,
   dryRunResult: null as Record<string, unknown> | null,
   realResult: null as Record<string, unknown> | null,
 }))
@@ -79,7 +80,10 @@ vi.mock('@/api/maintenance', () => ({
 // 保留期保存复用既有 PUT /api/config（putConfig）；本套用例不点保存，仅需模块可解析。
 vi.mock('@/api/config', () => ({
   getConfig: vi.fn(async () => ({ items: [], passfile_status: 'ok' })),
-  putConfig: vi.fn(async () => ({ code: 'OK' })),
+  putConfig: vi.fn(async (patch: Record<string, string | null>) => {
+    mocks.configPatches.push(patch)
+    return { code: 'OK' }
+  }),
 }))
 
 import SectionStorage from '@/pages/settings/sections/SectionStorage.vue'
@@ -116,7 +120,8 @@ beforeEach(() => {
   mocks.listCalls.length = 0
   mocks.cleanupCalls.length = 0
   mocks.items = allItems()
-  mocks.summary = { total: 6, manual: 2, marked: 1, evicted: 3 }
+  mocks.summary = { total: 6, manual: 2, marked: 1, evicted: 3, keep_count: 3, keep_count_max: 20 }
+  mocks.configPatches.length = 0
   mocks.dryRunResult = dryRunResult()
   mocks.realResult = {
     dry_run: false, name: 'jobs', scanned: 10, deleted: 3, freed_bytes: 4096,
@@ -228,6 +233,48 @@ describe('SectionStorage（M3 存储与清理）', () => {
       const key = name as keyof typeof zhCN.settings.storage.items
       expect(zhCN.settings.storage.items[key]).toBeTruthy()
       expect(enUS.settings.storage.items[key]).toBeTruthy()
+    }
+  })
+
+  it('批次 9 / R-028-18：代数控件下发当前值与上限，保存走 PUT /api/config 并刷新', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const wrapper = mountStorage(host)
+    try {
+      await flush()
+      const control = wrapper.find('[data-testid="keep-count-control"]')
+      expect(control.exists()).toBe(true)
+      expect(control.text()).toContain(zhCN.settings.storage.retention.keepCount)
+      expect(control.text()).toContain('20')
+      // 当前生效值由后端下发，不在前端硬编码
+      const input = control.find('input')
+      expect((input.element as HTMLInputElement).value).toBe('3')
+
+      await wrapper.find('[data-testid="keep-count-save"]').trigger('click')
+      await flush()
+      expect(mocks.configPatches).toEqual([{ 'retention.site_restore_keep_count': '3' }])
+      expect(mocks.listCalls.length).toBeGreaterThan(1) // 保存后刷新清单
+    } finally {
+      wrapper.unmount()
+      host.remove()
+    }
+  })
+
+  it('批次 9 / R-028-18：改配为 0（不按代数淘汰）也按字符串落键', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const wrapper = mountStorage(host)
+    try {
+      await flush()
+      const input = wrapper.find('[data-testid="keep-count-control"] input')
+      await input.setValue('0')
+      await input.trigger('change')
+      await wrapper.find('[data-testid="keep-count-save"]').trigger('click')
+      await flush()
+      expect(mocks.configPatches.at(-1)).toEqual({ 'retention.site_restore_keep_count': '0' })
+    } finally {
+      wrapper.unmount()
+      host.remove()
     }
   })
 })

@@ -612,6 +612,14 @@ COPY_LOG_KEEP = 30
 # 3 个足够回退「最近一次误导入」，再多只是白占 data 卷空间。
 SITE_RESTORE_KEEP_COUNT = 3
 
+# 批次 9 / R-028-18：代数从「只有 settings/env」升级为 config 键。
+# 放在 SITE_RESTORE_KEEP_COUNT 之后，缺省值才复用同一常量（不裸写数字）。
+# 0 = 不按代数淘汰（只按 retention.site_restore_points_days 保留）；
+# 非整数 / 越界写侧 422、读侧回落缺省且不抛错（fail-safe）。
+RETENTION_SITE_RESTORE_KEEP_COUNT_KEY = "retention.site_restore_keep_count"
+RETENTION_SITE_RESTORE_KEEP_COUNT_DEFAULT = SITE_RESTORE_KEEP_COUNT
+RETENTION_SITE_RESTORE_KEEP_COUNT_MAX = 20
+
 # ------------------------------------------- 全站数据备份与恢复 v2（包格式 3；ADR 0004 / 方案 §10.9.5）
 
 # 四个阈值只作默认值单一真源，运行期一律走 settings（可调阈值不裸写在业务逻辑里）。

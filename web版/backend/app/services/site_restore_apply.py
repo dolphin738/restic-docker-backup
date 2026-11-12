@@ -958,6 +958,7 @@ async def apply_site_restore(
             repo=RestoreRepo(app.state.db),
             settings=settings,
             audit=getattr(app.state, "audit", None),
+            config=getattr(app.state, "config_repo", None),
             periodic=False,
         )
         # P1-2：暂存包 / plan 条目的清理移到 finally，覆盖**所有**终态（见下方）。

@@ -67,7 +67,11 @@ async def test_items_snapshot_has_nine_items_and_counts(make_app):
     data = resp.json()
     assert {item["name"] for item in data["items"]} == _EXPECTED_ITEMS
     assert all({"retention_days", "usage_rows", "usage_bytes"} <= set(item) for item in data["items"])
-    assert set(data["restore_points_summary"]) == {"total", "manual", "marked", "evicted"}
+    assert set(data["restore_points_summary"]) == {
+        "total", "manual", "marked", "evicted", "keep_count", "keep_count_max",
+    }
+    assert data["restore_points_summary"]["keep_count"] > 0
+    assert data["restore_points_summary"]["keep_count_max"] >= data["restore_points_summary"]["keep_count"]
     assert data["server_time"]
 
 
