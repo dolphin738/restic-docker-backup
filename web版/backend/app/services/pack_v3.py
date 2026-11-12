@@ -23,8 +23,9 @@ S3：包口令、DEK、仓库口令只在本模块内存里出现，不进日志
 
 W8 换码：旧包（detect_legacy）抛 422 SitePackLegacyError（R-028-08 三段式文案，
 不输口令即可判定）；结构层仍 SitePackInvalidError，AEAD 失败仍 PasswordWrongError。
-上传暂存（E73）先调 detect_legacy 拒旧包，open_pack 内保留兜底。rekey（R-028-15，
-P2）不在本波范围 —— 其落地须保持 manifest 与块字节不变，否则块 AAD 失配。
+上传暂存（E73）先调 detect_legacy 拒旧包，open_pack 内保留兜底。rekey（原 R-028-15）
+**已于 2026-11-13 取消、不排期**——若将来恢复该能力，仍须保持 manifest 与块字节不变，
+否则块 AAD 失配。
 """
 
 from __future__ import annotations
