@@ -728,3 +728,75 @@ describe('M1 存储清理：恢复点打标 / 撤销 / 墓碑行', () => {
     wrapper.unmount()
   })
 })
+
+// ---------------------------------------------------------------- 批次 9 / R-028-12 并排差异
+
+function diffPlan(overrides: Record<string, unknown> = {}): SitePlanReport {
+  const plan = richPlan()
+  plan.selected[1].existing = {
+    hint: '将整体替换该单元内的现有对象',
+    tasks: ['两边都有', '目标机独有'],
+    pack_tasks: ['两边都有', '包内独有'],
+    diff: [
+      { name: '两边都有', state: 'both' },
+      { name: '目标机独有', state: 'target_only' },
+      { name: '包内独有', state: 'pack_only' },
+    ],
+    creds: 2, pack_creds: 1, passfile: true, pack_passfile: false, jobs: 7,
+    ...overrides,
+  }
+  return plan
+}
+
+function diffToggle(wrapper: ReturnType<typeof mountPlan>, uid = 'u2') {
+  return wrapper.findAll('button').find((b) => b.attributes('data-testid') === `diff-toggle-${uid}`)
+}
+
+describe('PanelPlan（批次 9 / R-028-12 预检并排差异）', () => {
+  it('覆盖单元默认收起，展开后左包内 / 右目标机两列并排且三档差量高亮', async () => {
+    const wrapper = mountPlan(diffPlan())
+    // 只有覆盖态行给展开入口；新增态行没有
+    expect(diffToggle(wrapper)).toBeDefined()
+    expect(diffToggle(wrapper, 'u1')).toBeUndefined()
+    expect(wrapper.find('[data-testid="diff-panel-u2"]').exists()).toBe(false)
+
+    await diffToggle(wrapper)!.trigger('click')
+    await flushPromises()
+    const panel = wrapper.find('[data-testid="diff-panel-u2"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.find('[data-testid="diff-pack"]').text()).toContain('包内独有')
+    expect(panel.find('[data-testid="diff-target"]').text()).toContain('目标机独有')
+    expect(panel.find('[data-testid="diff-pack"]').text()).not.toContain('目标机独有')
+    const legend = panel.find('[data-testid="diff-legend"]').text()
+    expect(legend).toContain(zhCN.settings.siteRestore.planDiffState.both)
+    expect(legend).toContain(zhCN.settings.siteRestore.planDiffState.target_only)
+    expect(legend).toContain(zhCN.settings.siteRestore.planDiffState.pack_only)
+    // 差量标签只跟随对应侧的名字
+    expect(panel.find('[data-testid="diff-pack"]').text()).toContain(zhCN.settings.siteRestore.planDiffState.pack_only)
+    expect(panel.find('[data-testid="diff-target"]').text()).toContain(zhCN.settings.siteRestore.planDiffState.target_only)
+    wrapper.unmount()
+  })
+
+  it('长名称列表 >10 条折叠成「还有 N 个」，列内滚动不撑开影响面', async () => {
+    const names = Array.from({ length: 13 }, (_, i) => `任务-${i}`)
+    const wrapper = mountPlan(diffPlan({ tasks: names, pack_tasks: names.slice(0, 2), diff: [] }))
+    await diffToggle(wrapper)!.trigger('click')
+    await flushPromises()
+    const target = wrapper.find('[data-testid="diff-target"]')
+    expect(target.text()).toContain('任务-0')
+    expect(target.text()).not.toContain('任务-12')
+    expect(target.find('[data-testid="diff-more-target"]').text())
+      .toContain(zhCN.settings.siteRestore.planDiffMore.replace('{n}', '3'))
+    wrapper.unmount()
+  })
+
+  it('旧计数级 existing 不炸：替换摘要仍显示任务数，展开面板给空态', async () => {
+    const wrapper = mountPlan(richPlan())
+    expect(wrapper.find('[data-testid="replace-detail"]').text()).toContain('3')
+    await diffToggle(wrapper)!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diff-panel-u2"]').text())
+      .toContain(zhCN.settings.siteRestore.planDiffNoTasks)
+    wrapper.unmount()
+  })
+})

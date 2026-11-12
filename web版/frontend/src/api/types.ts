@@ -1326,6 +1326,10 @@ export interface RestorePointsSummary {
   manual: number
   marked: number
   evicted: number
+  /** 批次 9 / R-028-18：当前生效的恢复点保留代数上限（0 = 不按代数淘汰）。 */
+  keep_count: number
+  /** 合法最大值（后端单一真源，前端控件上限不硬编码）。 */
+  keep_count_max: number
 }
 
 /** GET /api/maintenance/items 响应。 */

@@ -3985,6 +3985,16 @@
             "title": "Evicted",
             "type": "integer"
           },
+          "keep_count": {
+            "description": "当前生效的恢复点保留代数上限（R-028-18；0=不按代数淘汰）",
+            "title": "Keep Count",
+            "type": "integer"
+          },
+          "keep_count_max": {
+            "description": "代数上限的合法最大值（前端控件上限，后端单一真源）",
+            "title": "Keep Count Max",
+            "type": "integer"
+          },
           "manual": {
             "description": "事故现场（双豁免，永不自动删）",
             "title": "Manual",
@@ -4004,7 +4014,9 @@
           "total",
           "manual",
           "marked",
-          "evicted"
+          "evicted",
+          "keep_count",
+          "keep_count_max"
         ],
         "title": "RestorePointsSummary",
         "type": "object"

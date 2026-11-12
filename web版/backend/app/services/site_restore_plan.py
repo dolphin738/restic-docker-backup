@@ -373,33 +373,110 @@ def _target_index(probe: dict[str, Any], pack_salt: bytes) -> dict[str, dict[str
     return index
 
 
-def _existing_objects(
-    kind: str, state_code: str, stats: dict[str, int] | None, probe: dict[str, Any]
-) -> dict[str, Any]:
-    """覆盖项「将被替换的现有对象」（R-028-04；不回任何凭据值 / 条目 ID / key 名）。
+def _target_task_names(probe: dict[str, Any], pack_salt: str) -> dict[str, list[str]]:
+    """目标机任务名按 owner 指纹归桶（与 :func:`_target_index` 同一派生口径）。
 
-    覆盖态的计数来自目标机现状（``stats``），**不是**包内计数：用户要看到的是
-    「点下去会替掉我现有的什么」，用包内数字回答等于没答（P0-3 的第二个缺口）。
+    只用于 ``PlanReport.selected[].existing`` 的展示层；不参与任何指纹计算。
+    """
+    return {
+        owner_fingerprint(pack_salt, str(repo_id)): [str(name) for name in names]
+        for repo_id, names in (probe.get("repo_task_names") or {}).items()
+    }
+
+
+def _passfile_presence(settings: Any, repo_ids: Any, pack_salt: str) -> dict[str, bool]:
+    """目标机口令文件「有 / 无」（同步小 IO，由调用方 to_thread 卸载）。
+
+    只回布尔：不回绝对路径 / 大小 / mtime（S3）。探测失败一律按「无」降级，
+    不让文件面异常把预检整条打断。
+    """
+    out: dict[str, bool] = {}
+    for repo_id in repo_ids or ():
+        rid = str(repo_id)
+        try:
+            present = bool(settings.passfile_path(rid).is_file())
+        except (AttributeError, OSError, ValueError):
+            present = False
+        out[owner_fingerprint(pack_salt, rid)] = present
+    return out
+
+
+def _task_diff(pack_names: list[str], target_names: list[str]) -> list[dict[str, str]]:
+    """三档差量（§9.10.1 产品重点）：``both`` / ``target_only`` / ``pack_only``。
+
+    ``target_only`` = 目标机有、包内没有 → 域内替换后会被删除；``pack_only`` =
+    包内有、目标机没有 → 新增。同名按集合去重，顺序稳定（便于前端与断言）。
+    """
+    pack_set, target_set = set(pack_names), set(target_names)
+    rows: list[dict[str, str]] = []
+    for name in sorted(pack_set | target_set):
+        if name in pack_set and name in target_set:
+            state = "both"
+        elif name in target_set:
+            state = "target_only"
+        else:
+            state = "pack_only"
+        rows.append({"name": name, "state": state})
+    return rows
+
+
+def _existing_objects(
+    kind: str,
+    state_code: str,
+    stats: dict[str, int] | None,
+    probe: dict[str, Any],
+    *,
+    fingerprint: str,
+    target_names: dict[str, list[str]],
+    passfile_present: dict[str, bool],
+    pack_row: dict[str, Any],
+) -> dict[str, Any]:
+    """覆盖项「将被替换的现有对象」（R-028-04 / 批次 9 R-028-12）。
+
+    右列取目标机现状、左列取 **plan 阶段已解出的 meta 块**（不新增解密路径）：
+    - 任务名：两侧完整名称列表 + 三档 ``diff``；
+    - 凭据组：**只给数量**（字段名会把拓扑带回响应）；
+    - 口令文件：布尔「有 / 无」（绝不回路径 / 大小 / mtime）。
+
+    名称只进 ``existing``（响应展示层）；``present_units`` / ``target_fingerprint``
+    一概不碰，否则已签发的 plan 会全部失效、用户被迫重输包口令。
     """
     if state_code != STATE_OVERWRITTEN:
         return {"hint": "目标机不存在该单元，本次为纯新增"}
     stats = stats or {}
+    pack_tasks = list(pack_row.get("pack_tasks") or ())
     if kind == KIND_REPO:
+        target_tasks = list(target_names.get(fingerprint) or ())
         return {
             "hint": _OVERWRITE_HINT,
-            "tasks": int(stats.get("tasks", 0)),
-            "jobs": int(stats.get("jobs", 0)),
+            "tasks": target_tasks,
+            "pack_tasks": pack_tasks,
+            "diff": _task_diff(pack_tasks, target_tasks),
             "creds": int(stats.get("creds", 0)),
-            "passfile": "该仓库的密码文件将被覆写",
+            "pack_creds": int(pack_row.get("pack_creds", 0)),
+            "passfile": bool(passfile_present.get(fingerprint, False)),
+            "pack_passfile": bool(pack_row.get("pack_passfile", False)),
+            "jobs": int(stats.get("jobs", 0)),
         }
     if kind == KIND_GLOBAL:
         return {
             "hint": _OVERWRITE_HINT,
+            "tasks": [],
+            "pack_tasks": [],
+            "diff": [],
             "config_rows": int(stats.get("config_keys", probe["counts"]["config"])),
+            "pack_config_rows": int(pack_row.get("counts", {}).get("config_keys", 0)),
             "forms": int(stats.get("forms", probe["counts"]["rclone_credential_forms"])),
+            "creds": int(stats.get("forms", probe["counts"]["rclone_credential_forms"])),
+            "pack_creds": int(pack_row.get("pack_creds", 0)),
             "rclone_conf": "rclone.conf 将被覆写（包内携带配置时）",
         }
-    return {"hint": "覆写管理员账户（会话将失效，需重新登录）"}
+    return {
+        "hint": "覆写管理员账户（会话将失效，需重新登录）",
+        "tasks": [],
+        "pack_tasks": [],
+        "diff": [],
+    }
 
 
 def confirm_level(selected: list[dict[str, Any]], *, has_admin: bool, has_creds: bool) -> str:
@@ -501,6 +578,11 @@ async def plan_site_restore(
     auto_included = set(recommended)
 
     # 6) 三态 / 影响面 / 未触碰正面清单 / 阻碍项 / 确认档
+    # 名称级现状只进 existing：与计数级 _target_index 分开派生，指纹输入保持原样。
+    target_names = _target_task_names(probe, pack_salt)
+    passfile_present = await asyncio.to_thread(
+        _passfile_presence, settings, probe.get("repo_ids") or (), pack_salt
+    )
     target_index = _target_index(probe, pack_salt)
     present = frozenset(target_index)
     by_id = {row["unit_id"]: row for row in catalog}
@@ -521,7 +603,14 @@ async def plan_site_restore(
             fingerprint = row["owner_fingerprint"]
             item["state_code"] = _state_for(fingerprint, present)
             item["existing"] = _existing_objects(
-                row["kind"], item["state_code"], target_index.get(fingerprint), probe
+                row["kind"],
+                item["state_code"],
+                target_index.get(fingerprint),
+                probe,
+                fingerprint=fingerprint,
+                target_names=target_names,
+                passfile_present=passfile_present,
+                pack_row=row,
             )
             selected_rows.append(item)
         else:
@@ -649,6 +738,10 @@ def unit_catalog(
                 "owner_fingerprint": fingerprint,
                 "name": str(meta.get("display_name") or unit.get("kind") or uid),
                 "counts": dict(unit.get("counts") or {}),
+                # 批次 9 左列：复用**同一个已解密的 meta 块**，不再解一次、也不碰 data。
+                "pack_tasks": tuple(str(item) for item in meta.get("task_names") or ()),
+                "pack_creds": int((unit.get("counts") or {}).get("creds", 0)),
+                "pack_passfile": bool((unit.get("counts") or {}).get("passfiles", 0)),
                 "requires": tuple(str(item) for item in unit.get("requires") or ()),
                 "remote": meta.get("remote"),
                 # 导出侧因依赖自动加入的标记（R-028-02/14）：由包的 meta 块带过来，

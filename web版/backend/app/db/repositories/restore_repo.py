@@ -163,6 +163,10 @@ class RestoreRepo:
         不含任何凭据值）：``repo_stats``（每仓库的任务数与历史作业数）与
         ``config_keys_with_value``（**有值**的配置键名，供上层用 ``crypto.owner_of``
         归桶——归属判定不在本模块，避免第二份 cred 前缀实现）。
+
+        批次 9 / R-028-12 追加 ``repo_task_names``：每仓库的**任务显示名**（只有名字，
+        不含任务 id / 源路径 / 策略字段）。名称只供 plan 响应展示层做并排差异，绝不进
+        ``present_units`` / ``target_fingerprint``；键名与凭据值仍不出本模块。
         """
         async with self._db.transaction():
             version_row = await self._db.fetch_one("PRAGMA user_version")
@@ -193,11 +197,17 @@ class RestoreRepo:
                     "SELECT key FROM config WHERE value IS NOT NULL AND value != '' ORDER BY key"
                 )
             )
+            task_names: dict[str, list[str]] = {}
+            for row in await self._db.fetch_all(
+                "SELECT repo_id, name FROM backup_tasks ORDER BY repo_id, id"
+            ):
+                task_names.setdefault(str(row["repo_id"]), []).append(str(row["name"] or ""))
         return {
             "schema_version": int(version_row[0]) if version_row else 0,
             "counts": counts,
             "repo_ids": tuple(repo_ids),
             "repo_stats": repo_stats,
+            "repo_task_names": task_names,
             "config_keys_with_value": config_keys_with_value,
             "active_jobs": [dict(row) for row in active_rows],
             "admin_present": admin_present,

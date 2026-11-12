@@ -75,6 +75,8 @@ class _DB:
         table_counts=None,
         repo_stats=None,
         config_keys_with_value=(),
+        repo_task_names=None,
+        backup_task_rows=None,
     ):
         self.repo_ids = tuple(repo_ids)
         self.admin_present = admin_present
@@ -85,6 +87,10 @@ class _DB:
         )
         self.repo_stats = dict(repo_stats or {})
         self.config_keys_with_value = tuple(config_keys_with_value)
+        # 批次 9：目标机任务名（plan_probe 的名称级 SELECT）与导出侧任务行
+        # （dump_state 的整行 SELECT）分开注入，才能造出「包内 / 目标机」差集。
+        self.repo_task_names = dict(repo_task_names or {})
+        self.backup_task_rows = list(backup_task_rows or [])
         self.sql_log: list[str] = []
 
     async def fetch_all(self, sql, params=()):
@@ -96,6 +102,14 @@ class _DB:
                 _Row(repo_id=repo_id, n=int(stats.get(bucket, 0)))
                 for repo_id, stats in self.repo_stats.items()
             ]
+        if stripped.startswith("SELECT repo_id, name FROM backup_tasks"):
+            return [
+                _Row(repo_id=repo_id, name=name)
+                for repo_id, names in self.repo_task_names.items()
+                for name in names
+            ]
+        if "FROM backup_tasks ORDER BY id" in sql:
+            return list(self.backup_task_rows)
         if stripped.startswith("SELECT key FROM config"):
             return [_Row(key=key) for key in self.config_keys_with_value]
         if "FROM repos" in sql:
@@ -274,6 +288,7 @@ async def test_plan_existing_repo_is_overwrite_with_counts_and_L1(tmp_path):
         db_kwargs={
             "table_counts": {"config": 4, "repos": 1},
             "repo_stats": {"default": {"tasks": 3, "jobs": 2}},
+            "repo_task_names": {"default": ["任务甲", "任务乙", "任务丙"]},
         },
     )
     # 包里恰好是所选的两个单元（admin 未勾 → 不在包内）
@@ -286,9 +301,10 @@ async def test_plan_existing_repo_is_overwrite_with_counts_and_L1(tmp_path):
     by_kind = {row["kind"]: row for row in plan.selected}
     assert set(by_kind) == {"repo", "global"}
     assert by_kind["repo"]["state_code"] == "overwritten"
-    assert by_kind["repo"]["existing"]["tasks"] == 3
+    # 批次 9：tasks 由「计数」扩为「名称列表」（数量仍与计数级同源可核）
+    assert by_kind["repo"]["existing"]["tasks"] == ["任务甲", "任务乙", "任务丙"]
     assert by_kind["repo"]["existing"]["jobs"] == 2
-    assert by_kind["repo"]["existing"]["passfile"]
+    assert by_kind["repo"]["existing"]["passfile"] is True
     assert by_kind["global"]["state_code"] == "overwritten"
     assert by_kind["global"]["existing"]["config_rows"] == 4
     assert plan.confirm_level == "L1"
@@ -698,6 +714,96 @@ async def test_plan_response_has_expiry_fields_and_no_paths(tmp_path):
     assert plan.warning() is None  # 刚生成未到 120s 预警
     assert "staging_root" not in json.dumps(body)
     assert "/data" not in json.dumps(body)
+
+
+# ---------------------------------------------------------------- 批次 9 / R-028-12 并排差异（§9.10.1）
+
+
+class _ConfigRepoEncValue:
+    """目标机带一个 ``enc:v2:`` 密文凭据值，供 S3 反向断言。"""
+
+    async def list_all(self):
+        return [
+            SimpleNamespace(key="timezone", value="UTC", source="ui", degraded=False, degraded_reason=None),
+            SimpleNamespace(key="cred.default.enc_value", value="enc:v2:TOKEN-NEVER-LEAK",
+                            source="ui", degraded=False, degraded_reason=None),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_plan_existing_is_name_level_side_by_side(tmp_path):
+    """验收 1/2/3/5：左列复用已解 meta、右列取目标机精确名称集、三档差量、S3 零泄漏；
+    目标机名称增删后重跑 plan 能反映，且**指纹不变**（名称绝不进指纹）。
+    """
+    db_kwargs = {
+        # config=0 → global 单元在目标机不存在，正好覆盖验收 5 的「纯新增」分支
+        "table_counts": {"config": 0, "repos": 1},
+        "repo_stats": {"default": {"tasks": 3, "jobs": 2}},
+        "backup_task_rows": [
+            _Row(id=1, name="包内独有", repo_id="default"),
+            _Row(id=2, name="两边都有", repo_id="default"),
+        ],
+        "repo_task_names": {"default": ["两边都有", "目标机独有", "目标机老任务"]},
+    }
+    app, settings, stage, _pack, db = await _export_and_stage(
+        tmp_path, admin_present=False, units=["default"],
+        config_repo=_ConfigRepoEncValue(), db_kwargs=db_kwargs,
+    )
+    table = site_restore_plan.PlanTable()
+    plan = await site_restore_plan.plan_site_restore(app, stage.pack_id, PASSWORD, table=table)
+
+    repo = next(row for row in plan.selected if row["kind"] == "repo")
+    assert repo["state_code"] == "overwritten"
+    existing = repo["existing"]
+    # 左列 = 包内 meta 的任务显示名集合（没有再解一次 meta / data 块）
+    assert existing["pack_tasks"] == ["包内独有", "两边都有"]
+    # 右列 = 目标机 backup_tasks.name 精确集合
+    assert existing["tasks"] == ["两边都有", "目标机独有", "目标机老任务"]
+    # 凭据组只给数量；口令文件只给布尔
+    assert isinstance(existing["creds"], int) and isinstance(existing["pack_creds"], int)
+    assert existing["passfile"] is True and isinstance(existing["pack_passfile"], bool)
+    assert isinstance(existing["jobs"], int)
+    # 三档差量各命中一条
+    states = {row["name"]: row["state"] for row in existing["diff"]}
+    assert states == {
+        "两边都有": "both",
+        "目标机独有": "target_only",
+        "目标机老任务": "target_only",
+        "包内独有": "pack_only",
+    }
+    # 验收 5：纯新增单元不给空列表
+    added = [row for row in plan.selected if row["state_code"] == "added"]
+    assert added and added[0]["existing"] == {"hint": "目标机不存在该单元，本次为纯新增"}
+
+    # S3 反向断言：密文前缀 / cred 键名 / 凭据值 / 口令 / 盘上绝对路径零命中
+    blob = json.dumps(plan.as_response(), ensure_ascii=False)
+    for forbidden in (
+        "enc:v2:", "TOKEN-NEVER-LEAK", "cred.", PASSWORD,
+        REPO_SECRET.decode(), str(settings.data_dir), str(settings.passfile_root),
+    ):
+        assert forbidden not in blob, forbidden
+
+    # 目标机「删一条 + 加一条」后重跑 plan：右列反映，指纹与 present_units 不动
+    db.repo_task_names["default"] = ["两边都有", "目标机老任务", "目标机新任务"]
+    again = await site_restore_plan.plan_site_restore(app, stage.pack_id, PASSWORD, table=table)
+    repo2 = next(row for row in again.selected if row["kind"] == "repo")
+    assert repo2["existing"]["tasks"] == ["两边都有", "目标机老任务", "目标机新任务"]
+    assert repo2["existing"]["pack_tasks"] == ["包内独有", "两边都有"]
+    assert again.target_fingerprint == plan.target_fingerprint
+    assert again.plan_fingerprint == plan.plan_fingerprint
+
+
+def test_plan_task_diff_three_states_are_exclusive():
+    """验收 4：三档标记互斥且稳定排序（纯函数护栏，不依赖整条 plan 链）。"""
+    diff = site_restore_plan._task_diff(
+        ["包内独有", "两边都有"], ["两边都有", "目标机独有"]
+    )
+    assert {row["name"]: row["state"] for row in diff} == {
+        "两边都有": "both",
+        "目标机独有": "target_only",
+        "包内独有": "pack_only",
+    }
+    assert [row["name"] for row in diff] == sorted(row["name"] for row in diff)
 
 
 @pytest.mark.asyncio

@@ -4083,6 +4083,16 @@ export interface components {
              */
             evicted: number;
             /**
+             * Keep Count
+             * @description 当前生效的恢复点保留代数上限（R-028-18；0=不按代数淘汰）
+             */
+            keep_count: number;
+            /**
+             * Keep Count Max
+             * @description 代数上限的合法最大值（前端控件上限，后端单一真源）
+             */
+            keep_count_max: number;
+            /**
              * Manual
              * @description 事故现场（双豁免，永不自动删）
              */

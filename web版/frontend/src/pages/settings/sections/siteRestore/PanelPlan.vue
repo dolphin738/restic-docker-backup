@@ -213,16 +213,88 @@ function targetState(row: SiteUnitRow): string {
     ? t('settings.siteRestore.planTargetPresent')
     : t('settings.siteRestore.planTargetAbsent')
 }
+// ---------------------------------------------------------------- 批次 9 / R-028-12 并排差异
+/** 覆盖单元默认收起；展开只改本行，不动 payloadUnits 与置灰语义。 */
+const expanded = ref<Record<string, boolean>>({})
+const DIFF_VISIBLE = 10
+type DiffState = 'both' | 'target_only' | 'pack_only'
+interface DiffRow { name: string; state: DiffState }
+
+function toggleDiff(uid: string): void {
+  expanded.value = { ...expanded.value, [uid]: !expanded.value[uid] }
+}
+function asStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+/** 名称级响应给数组；旧计数级响应给数字 —— 两代形状都要能显示任务数。 */
+function taskCount(value: unknown): number {
+  return Array.isArray(value) ? asStringList(value).length : asNumber(value)
+}
+function truthyFlag(value: unknown): boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') return value.length > 0
+  return asNumber(value) > 0
+}
+function diffRows(row: SiteUnitRow): DiffRow[] {
+  const raw = (row.existing ?? {})['diff']
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+    .filter((item) => typeof item['name'] === 'string'
+      && ['both', 'target_only', 'pack_only'].includes(String(item['state'])))
+    .map((item) => ({ name: String(item['name']), state: String(item['state']) as DiffState }))
+}
+const DIFF_STATES: DiffState[] = ['both', 'target_only', 'pack_only']
+interface DiffLine { name: string; type: 'default' | 'error' | 'success'; label: string }
+/** 一列的渲染数据：名称 + 差量标记（旧响应无 diff 时标签为空，仍显示名称/计数）。 */
+function sideLines(row: SiteUnitRow, side: 'pack' | 'target'): DiffLine[] {
+  const ex = row.existing ?? {}
+  const names = asStringList(ex[side === 'pack' ? 'pack_tasks' : 'tasks'])
+  const rows = diffRows(row)
+  return visibleNames(names).map((name) => {
+    const state = rows.find((item) => item.name === name)?.state ?? null
+    return state
+      ? { name, type: diffType(state), label: diffLabel(state) }
+      : { name, type: 'default' as const, label: '' }
+  })
+}
+function sideCount(row: SiteUnitRow, side: 'pack' | 'target'): number {
+  const ex = row.existing ?? {}
+  return asStringList(ex[side === 'pack' ? 'pack_tasks' : 'tasks']).length
+}
+function diffType(state: DiffState): 'default' | 'error' | 'success' {
+  if (state === 'target_only') return 'error'   // 域内替换后会被删除
+  if (state === 'pack_only') return 'success'   // 本次新增
+  return 'default'
+}
+function diffLabel(state: DiffState): string {
+  return t(`settings.siteRestore.planDiffState.${state}`)
+}
+function yesNo(value: boolean): string {
+  return value ? t('settings.siteRestore.planDiffYes') : t('settings.siteRestore.planDiffNo')
+}
+function visibleNames(list: string[]): string[] {
+  return list.slice(0, DIFF_VISIBLE)
+}
+function moreNames(list: string[]): number {
+  return Math.max(0, list.length - DIFF_VISIBLE)
+}
+
 /** 覆盖项明细：数字来自目标机现状（existing），文案里的对象名沿用后端只读译文。 */
 function replaceText(row: SiteUnitRow): string {
   if (row.state_code !== 'overwritten') return ''
   const ex = row.existing ?? {}
   if (row.kind === 'repo') {
+    // passfile：新口径是布尔；旧口径是一句中文提示，原样透传不丢文案。
+    const rawPass = ex['passfile']
+    const passfile = typeof rawPass === 'string'
+      ? rawPass
+      : t(truthyFlag(rawPass) ? 'settings.siteRestore.planPassfileYes' : 'settings.siteRestore.planPassfileNo')
     return t('settings.siteRestore.planReplaceRepo', {
-      tasks: asNumber(ex['tasks']),
+      tasks: taskCount(ex['tasks']),
       creds: asNumber(ex['creds']),
       jobs: asNumber(ex['jobs']),
-      passfile: String(ex['passfile'] ?? ''),
+      passfile,
     })
   }
   if (row.kind === 'global') {
@@ -519,6 +591,79 @@ onScopeDispose(() => {
         <n-text v-if="row.kind === 'admin'" depth="3" class="site-restore__admin-warning" data-testid="admin-warning">
           {{ t('settings.siteRestore.planAdminWarning') }}
         </n-text>
+        <!-- 批次 9 / R-028-12：覆盖单元可展开（默认收起），左包内 / 右目标机等宽并排 + 三档差量 -->
+        <div v-if="row.state_code === 'overwritten'" class="site-restore__diff-toggle-row">
+          <n-button
+            size="tiny"
+            tertiary
+            :data-testid="`diff-toggle-${row.unit_id}`"
+            @click="toggleDiff(row.unit_id)"
+          >
+            {{ expanded[row.unit_id] ? t('settings.siteRestore.planDiffCollapse') : t('settings.siteRestore.planDiffExpand') }}
+          </n-button>
+        </div>
+        <div
+          v-if="row.state_code === 'overwritten' && expanded[row.unit_id]"
+          class="site-restore__diff"
+          :data-testid="`diff-panel-${row.unit_id}`"
+        >
+          <div class="site-restore__diff-grid">
+            <div class="site-restore__diff-col" data-testid="diff-pack">
+              <n-text strong>{{ t('settings.siteRestore.planDiffPackColumn') }}</n-text>
+              <template v-if="row.kind === 'repo'">
+                <div class="site-restore__diff-list">
+                  <div v-for="line in sideLines(row, 'pack')" :key="`p-${line.name}`" class="site-restore__diff-line">
+                    <span class="site-restore__diff-name">{{ line.name }}</span>
+                    <n-tag v-if="line.label" :type="line.type" size="tiny" :bordered="false">{{ line.label }}</n-tag>
+                  </div>
+                  <n-text v-if="sideCount(row, 'pack') === 0" depth="3">{{ t('settings.siteRestore.planDiffNoTasks') }}</n-text>
+                  <n-text v-if="moreNames(asStringList(row.existing?.['pack_tasks'])) > 0" depth="3" data-testid="diff-more-pack">
+                    {{ t('settings.siteRestore.planDiffMore', { n: moreNames(asStringList(row.existing?.['pack_tasks'])) }) }}
+                  </n-text>
+                </div>
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffCreds', { n: asNumber(row.existing?.['pack_creds']) }) }}</n-text>
+                <n-text depth="3">
+                  {{ t('settings.siteRestore.planDiffPassfile', { value: yesNo(truthyFlag(row.existing?.['pack_passfile'])) }) }}
+                </n-text>
+              </template>
+              <template v-else-if="row.kind === 'global'">
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffConfigRows', { n: asNumber(row.existing?.['pack_config_rows']) }) }}</n-text>
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffCreds', { n: asNumber(row.existing?.['pack_creds']) }) }}</n-text>
+              </template>
+              <n-text v-else depth="3">{{ t('settings.siteRestore.planDiffAdmin') }}</n-text>
+            </div>
+            <div class="site-restore__diff-col" data-testid="diff-target">
+              <n-text strong>{{ t('settings.siteRestore.planDiffTargetColumn') }}</n-text>
+              <template v-if="row.kind === 'repo'">
+                <div class="site-restore__diff-list">
+                  <div v-for="line in sideLines(row, 'target')" :key="`t-${line.name}`" class="site-restore__diff-line">
+                    <span class="site-restore__diff-name">{{ line.name }}</span>
+                    <n-tag v-if="line.label" :type="line.type" size="tiny" :bordered="false">{{ line.label }}</n-tag>
+                  </div>
+                  <n-text v-if="sideCount(row, 'target') === 0" depth="3">{{ t('settings.siteRestore.planDiffNoTasks') }}</n-text>
+                  <n-text v-if="moreNames(asStringList(row.existing?.['tasks'])) > 0" depth="3" data-testid="diff-more-target">
+                    {{ t('settings.siteRestore.planDiffMore', { n: moreNames(asStringList(row.existing?.['tasks'])) }) }}
+                  </n-text>
+                </div>
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffCreds', { n: asNumber(row.existing?.['creds']) }) }}</n-text>
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffJobs', { n: asNumber(row.existing?.['jobs']) }) }}</n-text>
+                <n-text depth="3">
+                  {{ t('settings.siteRestore.planDiffPassfile', { value: yesNo(truthyFlag(row.existing?.['passfile'])) }) }}
+                </n-text>
+              </template>
+              <template v-else-if="row.kind === 'global'">
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffConfigRows', { n: asNumber(row.existing?.['config_rows']) }) }}</n-text>
+                <n-text depth="3">{{ t('settings.siteRestore.planDiffForms', { n: asNumber(row.existing?.['forms']) }) }}</n-text>
+              </template>
+              <n-text v-else depth="3">{{ t('settings.siteRestore.planDiffAdmin') }}</n-text>
+            </div>
+          </div>
+          <div class="site-restore__diff-legend" data-testid="diff-legend">
+            <n-tag v-for="state in DIFF_STATES" :key="state" :type="diffType(state)" size="tiny" :bordered="false">
+              {{ diffLabel(state) }}
+            </n-tag>
+          </div>
+        </div>
       </div>
       <n-text v-if="hasAutoIncluded" depth="3" class="site-restore__hint-text" data-testid="plan-dependency-hint">
         {{ t('settings.siteRestore.planDependencyHint') }}
@@ -773,6 +918,62 @@ onScopeDispose(() => {
   display: block;
   color: var(--n-warning-color, #f0a020);
   font-size: 12px;
+}
+/* 批次 9：两列等宽并排；长名称列表在列内滚动，不把影响面整块撑开 */
+.site-restore__diff-toggle-row {
+  margin-top: 4px;
+}
+.site-restore__diff {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.16));
+  border-radius: 4px;
+}
+.site-restore__diff-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.site-restore__diff-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.site-restore__diff-list {
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.site-restore__diff-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 2px 4px;
+  background: rgba(128, 128, 128, 0.08);
+  border-radius: 3px;
+}
+.site-restore__diff-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-restore__diff-legend {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+@media (max-width: 640px) {
+  .site-restore__diff-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .site-restore__env {
   display: flex;
