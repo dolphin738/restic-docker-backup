@@ -706,6 +706,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/maintenance/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E84 单项清理（dry-run 预览 / 真删）
+         * @description 预览与真删共用同一份筛选逻辑；预览绝不产生删除、写入或审计。
+         */
+        post: operations["run_maintenance_cleanup_api_maintenance_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/maintenance/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * E83 存储与清理总览（只读快照）
+         * @description 9 项清理清单 + 占用 + 保留期 + 上次维护时间 + 恢复点计数。
+         */
+        get: operations["list_maintenance_items_api_maintenance_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/metrics": {
         parameters: {
             query?: never;
@@ -2931,6 +2971,131 @@ export interface components {
             password: string;
         };
         /**
+         * MaintenanceCleanupRequest
+         * @description E84 单项清理请求：先 dry_run 预览，确认后再真删。
+         */
+        MaintenanceCleanupRequest: {
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /** Name */
+            name: string;
+        };
+        /**
+         * MaintenanceCleanupResponse
+         * @description E84 回执：预览与真删共用同一结构，预览时 deleted 恒 0。
+         */
+        MaintenanceCleanupResponse: {
+            /**
+             * Deleted
+             * @description 实际删除条数（预览恒 0）
+             * @default 0
+             */
+            deleted: number;
+            /** Dry Run */
+            dry_run: boolean;
+            /**
+             * Estimated Bytes
+             * @description 预览预计释放字节
+             * @default 0
+             */
+            estimated_bytes: number;
+            /**
+             * Estimated Deleted
+             * @description 预览预计删除条数
+             * @default 0
+             */
+            estimated_deleted: number;
+            /** Failures */
+            failures?: string[];
+            /**
+             * Freed Bytes
+             * @description 实际释放字节；预览时为预计值
+             * @default 0
+             */
+            freed_bytes: number;
+            /** Name */
+            name: string;
+            /**
+             * Scanned
+             * @description 预览候选条数（真删时为 0）
+             * @default 0
+             */
+            scanned: number;
+            /** Skipped Reason */
+            skipped_reason?: string | null;
+        };
+        /**
+         * MaintenanceItemOut
+         * @description 总览一行：清单元数据 + 当前生效保留期 + 只读占用快照。
+         */
+        MaintenanceItemOut: {
+            /**
+             * Config Key
+             * @description 保留期配置键；None = 恒按内部规则
+             */
+            config_key?: string | null;
+            /** Default Days */
+            default_days: number;
+            /** In Daily Run */
+            in_daily_run: boolean;
+            /**
+             * Last Run At
+             * @description 上次维护时间（全站统一口径）
+             */
+            last_run_at?: string | null;
+            /**
+             * Name
+             * @description 清理项名（MaintenanceService.items() 的机读键）
+             */
+            name: string;
+            /**
+             * Retention Days
+             * @description 当前生效保留天数（<=0 = 不启用）
+             */
+            retention_days: number;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "db" | "disk" | "both";
+            /**
+             * Usage Bytes
+             * @description 磁盘占用字节数（约）
+             */
+            usage_bytes?: number | null;
+            /**
+             * Usage Files
+             * @description 磁盘占用文件数
+             */
+            usage_files?: number | null;
+            /**
+             * Usage Rows
+             * @description DB 占用行数；该项无 DB 面则为 None
+             */
+            usage_rows?: number | null;
+            /**
+             * Usage Truncated
+             * @default false
+             */
+            usage_truncated: boolean;
+        };
+        /**
+         * MaintenanceItemsResponse
+         * @description E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。
+         */
+        MaintenanceItemsResponse: {
+            /** Items */
+            items: components["schemas"]["MaintenanceItemOut"][];
+            /** Last Run At */
+            last_run_at?: string | null;
+            restore_points_summary: components["schemas"]["RestorePointsSummary"];
+            /** Server Time */
+            server_time: string;
+        };
+        /**
          * ManualCopyRequest
          * @description C4 手动 copy（搬家场景）：把源仓库快照原样复制到目标仓库（增量，只传新快照）。
          *
@@ -3904,6 +4069,29 @@ export interface components {
             ratio: number | null;
             /** Success */
             success: number;
+            /** Total */
+            total: number;
+        };
+        /**
+         * RestorePointsSummary
+         * @description 恢复点项的额外计数（机读，不含路径 / 凭据）。
+         */
+        RestorePointsSummary: {
+            /**
+             * Evicted
+             * @description 已被淘汰的墓碑条数
+             */
+            evicted: number;
+            /**
+             * Manual
+             * @description 事故现场（双豁免，永不自动删）
+             */
+            manual: number;
+            /**
+             * Marked
+             * @description 已打标、待每日周期复核删除
+             */
+            marked: number;
             /** Total */
             total: number;
         };
@@ -5956,6 +6144,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_maintenance_cleanup_api_maintenance_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceCleanupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceCleanupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_maintenance_items_api_maintenance_items_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceItemsResponse"];
                 };
             };
         };

@@ -283,20 +283,23 @@ class DumpService:
 
     # ---------------------------------------------------------------- 清理（Q10 基线）
 
-    def cleanup(self, keep_days: int, *, now: datetime | None = None) -> tuple[int, int]:
+    def cleanup(self, keep_days: int, *, now: datetime | None = None, dry_run: bool = False) -> tuple[int, int]:
         """清理 ``settings.dump_dir`` 内超期产物（同步方法；调用方放线程池）。
 
         Args:
             keep_days: 保留天数；``<= 0`` 视为不启用（fail-safe，与 retention 同口径）。
             now: 当前时刻；缺省取真实 UTC 时间（C8）。
+            dry_run: M3 预览——共用 mtime 判定，只跳过删除。
 
         Returns:
-            ``(deleted_count, freed_bytes)``。
+            ``(deleted_count, freed_bytes)``（dry-run 时为候选数 / 预计字节）。
         """
         if keep_days <= 0:
             return 0, 0
         cutoff = (now or now_utc()) - timedelta(days=keep_days)
-        return _purge_dump_files_sync(self._settings.dump_dir, cutoff.timestamp())
+        return _purge_dump_files_sync(
+            self._settings.dump_dir, cutoff.timestamp(), dry_run=dry_run
+        )
 
     # ---------------------------------------------------------------- 子进程封装
 
@@ -337,7 +340,7 @@ def _sqlite_backup_sync(source: Path, target: Path) -> None:
         src.close()
 
 
-def _purge_dump_files_sync(dump_dir: Path, cutoff_epoch: float) -> tuple[int, int]:
+def _purge_dump_files_sync(dump_dir: Path, cutoff_epoch: float, *, dry_run: bool = False) -> tuple[int, int]:
     """同步删除 ``dump_dir`` 一级目录内 mtime 早于阈值的产物文件（S1：不递归、不越界）。
 
     符号链接只删链接本身、绝不跟随（防止白名单外目标被间接触达）。
@@ -352,13 +355,15 @@ def _purge_dump_files_sync(dump_dir: Path, cutoff_epoch: float) -> tuple[int, in
     for entry in dump_dir.iterdir():
         try:
             if entry.is_symlink():
-                entry.unlink()
+                if not dry_run:
+                    entry.unlink()
                 deleted += 1
                 continue
             stat = entry.stat()
             if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
                 continue
-            entry.unlink()
+            if not dry_run:
+                entry.unlink()
         except OSError:
             continue  # 单文件失败不中断整轮清理（逐项隔离）
         deleted += 1

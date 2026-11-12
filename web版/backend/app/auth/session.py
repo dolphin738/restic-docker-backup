@@ -180,15 +180,17 @@ class SessionService:
         await self._db.write("DELETE FROM sessions")
         return affected
 
-    async def purge_expired(self) -> int:
+    async def purge_expired(self, *, dry_run: bool = False) -> int:
         """惰性清理过期会话行（启动期调用，§8）。
 
+        M3 dry-run：共用候选 COUNT，只跳过 DELETE，返回候选条数。
+
         Returns:
-            被清理的条数。
+            被清理的条数（dry-run 时为候选条数）。
         """
         row = await self._db.fetch_one("SELECT COUNT(*) AS total FROM sessions WHERE expires_at <= ?", (utc_iso(),))
         affected = int(row["total"]) if row else 0
-        if affected:
+        if affected and not dry_run:
             await self._db.write("DELETE FROM sessions WHERE expires_at <= ?", (utc_iso(),))
         return affected
 

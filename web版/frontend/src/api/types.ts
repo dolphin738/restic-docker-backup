@@ -1299,3 +1299,58 @@ export interface SitePackExportReport {
   units: string[]
   block_count: number
 }
+
+// ---------------------------------------------------------------- 存储清理 M3（手写契约）
+// 端点：GET /api/maintenance/items、POST /api/maintenance/cleanup。
+// 字段名 / 可选性逐字对齐后端定稿（owner 锁死，勿由 gen:api 覆盖、勿改字段名）。
+
+/** 单个可清理项（9 项：jobs / audit / audit_archives / archives / staged /
+ *  restore_points / site_restore_runs / sessions / dump）。retention_days<=0 = 不启用。 */
+export interface MaintenanceItem {
+  name: string
+  scope: 'db' | 'disk' | 'both'
+  config_key: string | null
+  retention_days: number
+  default_days: number
+  in_daily_run: boolean
+  usage_rows: number | null
+  usage_files: number | null
+  usage_bytes: number | null
+  usage_truncated: boolean
+  last_run_at: string | null
+}
+
+/** GET /api/maintenance/items 的恢复点状态汇总（事故现场 / 待清理 / 已淘汰）。 */
+export interface RestorePointsSummary {
+  total: number
+  manual: number
+  marked: number
+  evicted: number
+}
+
+/** GET /api/maintenance/items 响应。 */
+export interface MaintenanceItemsResponse {
+  items: MaintenanceItem[]
+  last_run_at: string | null
+  restore_points_summary: RestorePointsSummary
+  server_time: string
+}
+
+/** POST /api/maintenance/cleanup 请求体。 */
+export interface MaintenanceCleanupRequest {
+  name: string
+  dry_run: boolean
+}
+
+/** POST /api/maintenance/cleanup 响应（预览与真删共用同一形状）。 */
+export interface MaintenanceCleanupResponse {
+  dry_run: boolean
+  name: string
+  scanned: number
+  deleted: number
+  freed_bytes: number
+  estimated_deleted: number
+  estimated_bytes: number
+  skipped_reason: string | null
+  failures: string[]
+}

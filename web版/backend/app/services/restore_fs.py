@@ -253,20 +253,30 @@ def read_staged(settings: Any, pack_id: str) -> tuple[bytes, StageInfo] | None:
     )
 
 
-def clear_staged(settings: Any, pack_id: str) -> bool:
-    """立即清除（E80 / apply 结束）：返回是否真的删掉了东西。不新增审计（撤回自己刚上传的东西）。"""
+def clear_staged(settings: Any, pack_id: str, *, dry_run: bool = False) -> bool:
+    """立即清除（E80 / apply 结束）：返回是否真的删掉了东西。不新增审计（撤回自己刚上传的东西）。
+
+    M3 dry-run：只判断候选文件是否存在，不 ``unlink``。
+    """
     removed = False
     for path in (_pack_path(settings, pack_id), _meta_path(settings, pack_id)):
         try:
-            path.unlink()
+            if dry_run:
+                if not path.exists():
+                    continue
+            else:
+                path.unlink()
             removed = True
-        except FileNotFoundError:
+        except (FileNotFoundError, OSError):
             continue
     return removed
 
 
-def purge_expired_staged(settings: Any) -> int:
-    """清过期项（每次上传成功时顺带调用；坏元数据也当残留清掉），返回清理条数。"""
+def purge_expired_staged(settings: Any, *, dry_run: bool = False) -> int:
+    """清过期项（每次上传成功时顺带调用；坏元数据也当残留清掉），返回清理条数。
+
+    M3 dry-run：共用 TTL / 坏元数据判定，只跳过删除，返回候选条数。
+    """
     root = staging_root(settings)
     if not root.is_dir():
         return 0
@@ -278,7 +288,7 @@ def purge_expired_staged(settings: Any) -> int:
             expired = float(meta["expires_epoch"]) <= now
         except (OSError, ValueError, KeyError, TypeError):
             expired = True
-        if expired and clear_staged(settings, meta_path.stem):
+        if expired and clear_staged(settings, meta_path.stem, dry_run=dry_run):
             removed += 1
     return removed
 

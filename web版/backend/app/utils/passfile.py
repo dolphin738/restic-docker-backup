@@ -136,7 +136,9 @@ def list_passfile_owners(root: str | Path) -> list[str]:
     return owners
 
 
-def reap_orphan_passfiles(settings: Settings, known_ids: set[str], *, cutoff_ts: float) -> list[str]:
+def reap_orphan_passfiles(
+    settings: Settings, known_ids: set[str], *, cutoff_ts: float, dry_run: bool = False
+) -> list[str]:
     """回收「无主且超龄」的密码文件，返回被回收的 repo_id 列表（同步，调用方自行 to_thread）。
 
     判定：``<passfile_root>/<repo_id>/password`` 存在，且 repo_id **不在**
@@ -144,6 +146,8 @@ def reap_orphan_passfiles(settings: Settings, known_ids: set[str], *, cutoff_ts:
     ``cutoff_ts``（冷却期：避开「行已建、密码文件刚写」的中间态）。
 
     ``RESTIC_PASSWORD_FILE`` 全局覆盖时整段跳过（同 :func:`remove_passfile`）。
+    M3 dry-run：共用同一份「无主 + 超龄」判定，只跳过 :func:`remove_passfile`，
+    返回候选 repo_id，不产生任何写。
     """
     if settings.passfile_override is not None:
         logger.warning("密码文件为全局共用模式，跳过孤儿密码文件回收")
@@ -159,6 +163,9 @@ def reap_orphan_passfiles(settings: Settings, known_ids: set[str], *, cutoff_ts:
             continue
         if mtime >= cutoff_ts:
             # 冷却期内不碰：可能是刚创建、行还没落库的仓库
+            continue
+        if dry_run:
+            reaped.append(repo_id)
             continue
         if remove_passfile(settings, repo_id):
             reaped.append(repo_id)

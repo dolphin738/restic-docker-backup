@@ -189,7 +189,7 @@ class AuditRepo:
                 yield _to_row(row)
             last_id = rows[-1]["id"]
 
-    async def purge_older_than(self, cutoff_iso: str, *, batch: int = 5000) -> int:
+    async def purge_older_than(self, cutoff_iso: str, *, batch: int = 5000, dry_run: bool = False) -> int:
         """受控删除 ``ts < cutoff_iso`` 的行（R-020 裁决3：唯一受控 DELETE 出口）。
 
         分批经 :meth:`Database.write` 串行（A5）；每批先取 id 再按主键 IN 删除——比
@@ -200,8 +200,11 @@ class AuditRepo:
             cutoff_iso: UTC ISO 文本上界；早于它的行被删除。
             batch: 每批删除行数。
 
+        M3 dry-run：``dry_run=True`` 时共用同一条候选 SELECT 与分批游标，只跳过
+        DELETE，返回候选行数（预览），不产生任何写。
+
         Returns:
-            实际删除行数（幂等：重跑零删除）。
+            实际删除行数（dry-run 时为候选行数；幂等：重跑零删除）。
         """
         total = 0
         last_id = 0
@@ -214,11 +217,12 @@ class AuditRepo:
                 break
             id_list = [int(row["id"]) for row in ids]
             last_id = id_list[-1]
-            placeholders = ",".join("?" * len(id_list))
-            await self._db.write(
-                f"DELETE FROM audit_logs WHERE id IN ({placeholders})",
-                id_list,
-            )
+            if not dry_run:
+                placeholders = ",".join("?" * len(id_list))
+                await self._db.write(
+                    f"DELETE FROM audit_logs WHERE id IN ({placeholders})",
+                    id_list,
+                )
             total += len(id_list)
         return total
 

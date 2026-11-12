@@ -1693,3 +1693,61 @@ class SitePackClearReport(_Base):
     pack_id: str
     cleared: bool
 
+
+# ---------------------------------------------------------------- E83/E84 存储与清理总览（M3 / 设计 v1.4 §4.5）
+
+
+class MaintenanceItemOut(_Base):
+    """总览一行：清单元数据 + 当前生效保留期 + 只读占用快照。"""
+
+    name: str = Field(description="清理项名（MaintenanceService.items() 的机读键）")
+    scope: Literal["db", "disk", "both"]
+    config_key: str | None = Field(default=None, description="保留期配置键；None = 恒按内部规则")
+    retention_days: int = Field(description="当前生效保留天数（<=0 = 不启用）")
+    default_days: int
+    in_daily_run: bool
+    usage_rows: int | None = Field(default=None, description="DB 占用行数；该项无 DB 面则为 None")
+    usage_files: int | None = Field(default=None, description="磁盘占用文件数")
+    usage_bytes: int | None = Field(default=None, description="磁盘占用字节数（约）")
+    usage_truncated: bool = False
+    last_run_at: str | None = Field(default=None, description="上次维护时间（全站统一口径）")
+
+
+class RestorePointsSummary(_Base):
+    """恢复点项的额外计数（机读，不含路径 / 凭据）。"""
+
+    total: int
+    manual: int = Field(description="事故现场（双豁免，永不自动删）")
+    marked: int = Field(description="已打标、待每日周期复核删除")
+    evicted: int = Field(description="已被淘汰的墓碑条数")
+
+
+class MaintenanceItemsResponse(_Base):
+    """E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。"""
+
+    items: list[MaintenanceItemOut]
+    last_run_at: str | None = None
+    restore_points_summary: RestorePointsSummary
+    server_time: str
+
+
+class MaintenanceCleanupRequest(_Base):
+    """E84 单项清理请求：先 dry_run 预览，确认后再真删。"""
+
+    name: str = Field(min_length=1, max_length=64)
+    dry_run: bool = False
+
+
+class MaintenanceCleanupResponse(_Base):
+    """E84 回执：预览与真删共用同一结构，预览时 deleted 恒 0。"""
+
+    dry_run: bool
+    name: str
+    scanned: int = Field(default=0, description="预览候选条数（真删时为 0）")
+    deleted: int = Field(default=0, description="实际删除条数（预览恒 0）")
+    freed_bytes: int = Field(default=0, description="实际释放字节；预览时为预计值")
+    estimated_deleted: int = Field(default=0, description="预览预计删除条数")
+    estimated_bytes: int = Field(default=0, description="预览预计释放字节")
+    skipped_reason: str | None = None
+    failures: list[str] = Field(default_factory=list)
+

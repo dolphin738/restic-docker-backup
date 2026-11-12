@@ -56,6 +56,8 @@ dev-scripts/
 docs/
 .workbuddy/
 **/.workbuddy/
+.workbuddy-ai/
+**/.workbuddy-ai/
 *.md
 
 # ---- 版本控制与 OS 噪声 ----

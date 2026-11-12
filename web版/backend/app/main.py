@@ -50,9 +50,11 @@ from app.db.database import close_database, init_database
 from app.db.repositories.audit_repo import AuditRepo
 from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.job_repo import JobRepo
+from app.db.repositories.maintenance_repo import MaintenanceRepo
 from app.db.repositories.rclone_archive_repo import RcloneArchiveRepo
 from app.db.repositories.rclone_form_repo import RcloneFormRepo
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID, ReposRepo
+from app.db.repositories.restore_repo import RestoreRepo
 from app.db.repositories.task_repo import TaskRepo
 from app.errors import AppError
 from app.exclusions import ExclusionRules
@@ -63,6 +65,7 @@ from app.routers import config as config_router
 from app.routers import fs as fs_router
 from app.routers import health as health_router
 from app.routers import jobs as jobs_router
+from app.routers import maintenance as maintenance_router  # E83/E84 存储与清理总览（M3）
 from app.routers import metrics as metrics_router
 from app.routers import ops as ops_router
 from app.routers import repos as repos_router
@@ -385,6 +388,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.job_runner = job_runner
     app.state.scheduler = scheduler
     app.state.retention = retention
+    app.state.maintenance = maintenance
+    app.state.maintenance_view = maintenance_view
     app.state.cache_service = cache_service
     app.state.compare_service = compare_service
     app.state.notifier = notifier
@@ -532,12 +537,13 @@ def create_app() -> FastAPI:
     app.include_router(config_router.router, dependencies=protected)     # E06/E07（E29/E30 已迁 repos）
     app.include_router(repos_router.router, dependencies=protected)      # R-023 仓库 CRUD + E29/E30 per-repo
     app.include_router(jobs_router.router, dependencies=protected)       # E12–E16/E27
+    app.include_router(maintenance_router.router, dependencies=protected)  # E83/E84 存储与清理总览（M3）
     app.include_router(backup_tasks_router.router, dependencies=protected)  # E34–E36（选项② R-026）
     app.include_router(snapshots_router.router, dependencies=protected)  # E17/E18
     app.include_router(ops_router.router, dependencies=protected)        # E21 forget 预览（R-016）
     app.include_router(checks_router.router, dependencies=protected)     # E22 check 结果（R-017，批次 B）
     app.include_router(restore_router.router, dependencies=protected)    # E19
-    # W8：v2 全站备份/恢复（E69 / E73–E81，10 端点）。旧 E70 inspect / E71 import 已下线，
+    # W8：v2 全站备份/恢复（E69 / E73–E82，11 端点；E82 为 M1 打标 toggle）。旧 E70 / E71 已下线，
     # 代码上不存在第二条恢复路径；旧模块仍在磁盘上但未被注册，故契约重生不再出现。
     app.include_router(site_restore_v2_router.router, dependencies=protected)
     # E37/E38（R-024）：不挂全局 protected——E37 指标端点自有鉴权（Bearer 令牌或

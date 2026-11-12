@@ -1731,6 +1731,241 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "MaintenanceCleanupRequest": {
+        "additionalProperties": false,
+        "description": "E84 单项清理请求：先 dry_run 预览，确认后再真删。",
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "MaintenanceCleanupRequest",
+        "type": "object"
+      },
+      "MaintenanceCleanupResponse": {
+        "additionalProperties": false,
+        "description": "E84 回执：预览与真删共用同一结构，预览时 deleted 恒 0。",
+        "properties": {
+          "deleted": {
+            "default": 0,
+            "description": "实际删除条数（预览恒 0）",
+            "title": "Deleted",
+            "type": "integer"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "estimated_bytes": {
+            "default": 0,
+            "description": "预览预计释放字节",
+            "title": "Estimated Bytes",
+            "type": "integer"
+          },
+          "estimated_deleted": {
+            "default": 0,
+            "description": "预览预计删除条数",
+            "title": "Estimated Deleted",
+            "type": "integer"
+          },
+          "failures": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
+          "freed_bytes": {
+            "default": 0,
+            "description": "实际释放字节；预览时为预计值",
+            "title": "Freed Bytes",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "scanned": {
+            "default": 0,
+            "description": "预览候选条数（真删时为 0）",
+            "title": "Scanned",
+            "type": "integer"
+          },
+          "skipped_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Reason"
+          }
+        },
+        "required": [
+          "dry_run",
+          "name"
+        ],
+        "title": "MaintenanceCleanupResponse",
+        "type": "object"
+      },
+      "MaintenanceItemOut": {
+        "additionalProperties": false,
+        "description": "总览一行：清单元数据 + 当前生效保留期 + 只读占用快照。",
+        "properties": {
+          "config_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "保留期配置键；None = 恒按内部规则",
+            "title": "Config Key"
+          },
+          "default_days": {
+            "title": "Default Days",
+            "type": "integer"
+          },
+          "in_daily_run": {
+            "title": "In Daily Run",
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "上次维护时间（全站统一口径）",
+            "title": "Last Run At"
+          },
+          "name": {
+            "description": "清理项名（MaintenanceService.items() 的机读键）",
+            "title": "Name",
+            "type": "string"
+          },
+          "retention_days": {
+            "description": "当前生效保留天数（<=0 = 不启用）",
+            "title": "Retention Days",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "db",
+              "disk",
+              "both"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "usage_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "磁盘占用字节数（约）",
+            "title": "Usage Bytes"
+          },
+          "usage_files": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "磁盘占用文件数",
+            "title": "Usage Files"
+          },
+          "usage_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "DB 占用行数；该项无 DB 面则为 None",
+            "title": "Usage Rows"
+          },
+          "usage_truncated": {
+            "default": false,
+            "title": "Usage Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "scope",
+          "retention_days",
+          "default_days",
+          "in_daily_run"
+        ],
+        "title": "MaintenanceItemOut",
+        "type": "object"
+      },
+      "MaintenanceItemsResponse": {
+        "additionalProperties": false,
+        "description": "E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "restore_points_summary": {
+            "$ref": "#/components/schemas/RestorePointsSummary"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "restore_points_summary",
+          "server_time"
+        ],
+        "title": "MaintenanceItemsResponse",
+        "type": "object"
+      },
       "ManualCopyRequest": {
         "additionalProperties": false,
         "description": "C4 手动 copy（搬家场景）：把源仓库快照原样复制到目标仓库（增量，只传新快照）。\n\n- ``source_repo_id`` / ``target_repo_id`` 须为已存在且已配置地址与密码的仓库；\n- ``tags``：可选过滤（仅复制带这些标签的快照），与任务级镜像同口径。",
@@ -3739,6 +3974,39 @@
           "ratio"
         ],
         "title": "ReportBucketOut",
+        "type": "object"
+      },
+      "RestorePointsSummary": {
+        "additionalProperties": false,
+        "description": "恢复点项的额外计数（机读，不含路径 / 凭据）。",
+        "properties": {
+          "evicted": {
+            "description": "已被淘汰的墓碑条数",
+            "title": "Evicted",
+            "type": "integer"
+          },
+          "manual": {
+            "description": "事故现场（双豁免，永不自动删）",
+            "title": "Manual",
+            "type": "integer"
+          },
+          "marked": {
+            "description": "已打标、待每日周期复核删除",
+            "title": "Marked",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "manual",
+          "marked",
+          "evicted"
+        ],
+        "title": "RestorePointsSummary",
         "type": "object"
       },
       "RestorePreviewItem": {
@@ -7341,6 +7609,70 @@
         "summary": "E15 SSE 进度流",
         "tags": [
           "jobs"
+        ]
+      }
+    },
+    "/api/maintenance/cleanup": {
+      "post": {
+        "description": "预览与真删共用同一份筛选逻辑；预览绝不产生删除、写入或审计。",
+        "operationId": "run_maintenance_cleanup_api_maintenance_cleanup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceCleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceCleanupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "E84 单项清理（dry-run 预览 / 真删）",
+        "tags": [
+          "maintenance"
+        ]
+      }
+    },
+    "/api/maintenance/items": {
+      "get": {
+        "description": "9 项清理清单 + 占用 + 保留期 + 上次维护时间 + 恢复点计数。",
+        "operationId": "list_maintenance_items_api_maintenance_items_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceItemsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "E83 存储与清理总览（只读快照）",
+        "tags": [
+          "maintenance"
         ]
       }
     },

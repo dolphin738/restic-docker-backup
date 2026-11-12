@@ -17,6 +17,24 @@ def _reset_repo_status_cache():
     repos_router.status_cache.clear()
 
 
+async def test_e07_repo_archive_days_rejects_bad_value(app_client):
+    """C6：archives 项 config_key 纳入保留期写侧校验组，坏值 422（与其余键同口径）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    resp = await ns.client.put(
+        "/api/config",
+        json={"patch": {"retention.repo_archive_days": "not-a-number"}},
+        headers=ORIGIN,
+    )
+    assert resp.status_code == 422, resp.text
+    ok = await ns.client.put(
+        "/api/config",
+        json={"patch": {"retention.repo_archive_days": "30"}},
+        headers=ORIGIN,
+    )
+    assert ok.status_code == 200, ok.text
+
+
 async def test_e06_read_config_masking(app_client):
     ns = app_client
     await finish_bootstrap(ns)

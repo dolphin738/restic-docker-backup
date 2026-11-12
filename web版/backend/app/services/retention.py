@@ -323,6 +323,13 @@ class RetentionService:
             return AuditArchiveReport(0, 0, 0, audit_days, None)
 
         cutoff = utc_iso(moment - timedelta(days=audit_days))
+        if dry_run:
+            # M3 预览：候选数只取 purge_older_than(dry_run=True) 的返回值——它与真删
+            # 共用同一条候选 SELECT（唯一判定出口），不另跑 iter_rows 计一遍（§4.5.2
+            # 禁止第二份候选判定）。不 mkdir、不写 .jsonl.gz、不 purge、不埋点。
+            candidates = await self._audit.purge_older_than(cutoff, dry_run=True)
+            return AuditArchiveReport(0, 0, candidates, audit_days, None)
+
         archive_dir = await self._resolve_archive_dir()
         archive_dir.mkdir(parents=True, exist_ok=True)
         archive_path = archive_dir / f"audit-{moment.strftime('%Y')}.jsonl.gz"
@@ -381,22 +388,26 @@ class RetentionService:
         )
         return AuditArchiveReport(archived_rows, archived_bytes, purged_rows, audit_days, archive_path.name)
 
-    async def _cleanup_old_archives(self, moment: datetime) -> None:
-        """清理过期的压缩归档文件（按 ``retention.audit_archive_days``，缺省 365）。"""
+    async def _cleanup_old_archives(self, moment: datetime, *, dry_run: bool = False) -> tuple[int, int]:
+        """清理过期的压缩归档文件（按 ``retention.audit_archive_days``，缺省 365）。
+
+        M0：返回 ``(deleted, freed)`` 供统一清理注册表汇总；清理判定本身不变。
+        """
         archive_days = await self._resolve_days(
             RETENTION_AUDIT_ARCHIVE_DAYS_KEY, RETENTION_AUDIT_ARCHIVE_DAYS_DEFAULT
         )
         if archive_days <= 0:
-            return
+            return 0, 0
         cutoff_epoch = (moment - timedelta(days=archive_days)).timestamp()
         archive_dir = await self._resolve_archive_dir()
         if not archive_dir.is_dir():
-            return
+            return 0, 0
         deleted, freed = await asyncio.to_thread(
-            _purge_old_archives_sync, archive_dir, cutoff_epoch
+            _purge_old_archives_sync, archive_dir, cutoff_epoch, dry_run=dry_run
         )
         if deleted:
             logger.info("过期审计归档清理：%s 文件，释放 %s 字节", deleted, freed)
+        return deleted, freed
 
     async def list_archives(self) -> list[dict]:
         """只读列出归档目录下的 ``.jsonl.gz`` 文件（供前端展示）。
@@ -409,7 +420,7 @@ class RetentionService:
 
     # ------------------------------------------------------------------ 归档生命周期（删除保护方案 §5）
 
-    async def cleanup_archives(self, *, now: datetime | None = None) -> ArchiveCleanupReport:
+    async def cleanup_archives(self, *, now: datetime | None = None, dry_run: bool = False) -> ArchiveCleanupReport:
         """按四个保留期键推进归档生命周期（每日维护的一部分）。
 
         四档（与《删除依赖与快照可用性保护方案》§5 一一对应，第四档为其补充）：
@@ -446,20 +457,21 @@ class RetentionService:
                     # 清凭据 → 删密码文件 → 删行（**最后**）→ 删日志文件。
                     # retention 只决定**何时**到期。原顺序本就正确（先清恢复能力再
                     # 转墓碑），搬过去是为了消灭「同一件事的第二份实现」。
-                    if self._lifecycle is not None:
-                        await self._lifecycle.expire_archived(repo.id)
-                    else:
-                        # 测试基座未注入编排器：退回仓储直调（旧但可用的顺序）。
-                        # 生产路径恒走编排器——main.py 在构造后立即回填 _lifecycle。
-                        # 范围问 crypto.keys_of（单一判定出口）：default 到期时全局敏感键
-                        # 同样失去密钥源，只清 cred.default.* 会留下永不可解的密文。
-                        raw_rows = await self._config.list_all_raw()
-                        owned = keys_of(repo.id, (row.key for row in raw_rows))
-                        for row in raw_rows:
-                            if row.key in owned and row.source != "env" and row.value:
-                                await self._config.delete(row.key)
-                        await asyncio.to_thread(remove_passfile, self._settings, repo.id)
-                        await self._repos.drop_row(repo.id)
+                    if not dry_run:
+                        if self._lifecycle is not None:
+                            await self._lifecycle.expire_archived(repo.id)
+                        else:
+                            # 测试基座未注入编排器：退回仓储直调（旧但可用的顺序）。
+                            # 生产路径恒走编排器——main.py 在构造后立即回填 _lifecycle。
+                            # 范围问 crypto.keys_of（单一判定出口）：default 到期时全局敏感键
+                            # 同样失去密钥源，只清 cred.default.* 会留下永不可解的密文。
+                            raw_rows = await self._config.list_all_raw()
+                            owned = keys_of(repo.id, (row.key for row in raw_rows))
+                            for row in raw_rows:
+                                if row.key in owned and row.source != "env" and row.value:
+                                    await self._config.delete(row.key)
+                            await asyncio.to_thread(remove_passfile, self._settings, repo.id)
+                            await self._repos.drop_row(repo.id)
                     report.repos_expired.append(repo.id)
 
             tomb_days = await self._resolve_days(
@@ -469,7 +481,8 @@ class RetentionService:
                 cutoff = utc_iso(moment - timedelta(days=tomb_days))
                 for row in await self._repos.list_tombstones():
                     if str(row["archived_at"]) < cutoff:
-                        await self._repos.delete_tombstone(str(row["repo_id"]))
+                        if not dry_run:
+                            await self._repos.delete_tombstone(str(row["repo_id"]))
                         report.tombstones_deleted.append(str(row["repo_id"]))
 
             # 第四档：孤儿密码文件回收（无主 + 超龄）。放在墓碑清理之后——墓碑期内
@@ -489,7 +502,8 @@ class RetentionService:
                 if must_be_owned(DEFAULT_REPO_ID):
                     known.add(DEFAULT_REPO_ID)
                 report.passfiles_reaped = await asyncio.to_thread(
-                    reap_orphan_passfiles, self._settings, known, cutoff_ts=cutoff_ts
+                    reap_orphan_passfiles, self._settings, known,
+                    cutoff_ts=cutoff_ts, dry_run=dry_run,
                 )
 
         if self._rclone_archives is not None:
@@ -498,9 +512,11 @@ class RetentionService:
             )
             if rclone_days > 0:
                 cutoff = utc_iso(moment - timedelta(days=rclone_days))
-                report.rclone_archives_expired = await self._rclone_archives.purge_older_than(cutoff)
+                report.rclone_archives_expired = await self._rclone_archives.purge_older_than(
+                    cutoff, dry_run=dry_run
+                )
 
-        if (
+        if not dry_run and (
             report.repos_expired
             or report.tombstones_deleted
             or report.rclone_archives_expired
@@ -614,7 +630,9 @@ def _append_jsonl_gz(path: Path, rows: list[AuditRow]) -> int:
     return written
 
 
-def _purge_old_logs_sync(jobs_dir: Path, cutoff_epoch: float, protected: frozenset[str]) -> tuple[int, int]:
+def _purge_old_logs_sync(
+    jobs_dir: Path, cutoff_epoch: float, protected: frozenset[str], *, dry_run: bool = False
+) -> tuple[int, int]:
     """同步删除 ``jobs_dir`` 下一级 ``*.log`` 中 mtime 早于 cutoff 的文件（不递归，S1）。
 
     Args:
@@ -622,8 +640,11 @@ def _purge_old_logs_sync(jobs_dir: Path, cutoff_epoch: float, protected: frozens
         cutoff_epoch: mtime 早于此 epoch 秒的文件删除。
         protected: 受保护文件路径集合（活跃任务日志，绝不触碰）。
 
+    M3 dry-run：共用同一份候选判定（保护集合 / 符号链接 / mtime），只跳过
+    ``unlink``；返回 ``(候选数, 预计释放字节)``，不产生任何写。
+
     Returns:
-        ``(deleted_count, freed_bytes)``。
+        ``(deleted_count, freed_bytes)``（dry-run 时为候选数 / 预计字节）。
     """
     deleted = 0
     freed = 0
@@ -636,13 +657,15 @@ def _purge_old_logs_sync(jobs_dir: Path, cutoff_epoch: float, protected: frozens
             if entry.is_symlink():
                 # 符号链接只删链接本身、绝不跟随（S1：白名单外的目标不可被间接触达；
                 # 链接无保留价值，link 字节计 0）
-                entry.unlink()
+                if not dry_run:
+                    entry.unlink()
                 deleted += 1
                 continue
             stat = entry.stat()
             if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
                 continue
-            entry.unlink()
+            if not dry_run:
+                entry.unlink()
         except OSError:
             continue  # 单文件失败不中断整轮清理（逐项隔离）
         deleted += 1
@@ -650,7 +673,7 @@ def _purge_old_logs_sync(jobs_dir: Path, cutoff_epoch: float, protected: frozens
     return deleted, freed
 
 
-def _purge_old_archives_sync(archive_dir: Path, cutoff_epoch: float) -> tuple[int, int]:
+def _purge_old_archives_sync(archive_dir: Path, cutoff_epoch: float, *, dry_run: bool = False) -> tuple[int, int]:
     """同步删除归档目录下 mtime 早于 cutoff 的 ``.jsonl.gz`` 文件（只删 glob 命中项，不递归）。
 
     Args:
@@ -669,7 +692,8 @@ def _purge_old_archives_sync(archive_dir: Path, cutoff_epoch: float) -> tuple[in
             stat = entry.stat()
             if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
                 continue
-            entry.unlink()
+            if not dry_run:
+                entry.unlink()
         except OSError:
             continue  # 单文件失败不中断（逐项隔离）
         deleted += 1
@@ -699,14 +723,18 @@ def _list_archives_sync(archive_dir: Path) -> list[dict]:
     return items
 
 
-def _unlink_paths_sync(paths: list[str]) -> int:
-    """同步删除给定文件路径（孤儿日志），返回释放字节数；缺失/失败静默跳过。"""
+def _unlink_paths_sync(paths: list[str], *, dry_run: bool = False) -> int:
+    """同步删除给定文件路径（孤儿日志），返回释放字节数；缺失/失败静默跳过。
+
+    M3 dry-run：只 ``stat`` 累计预计字节，不 ``unlink``。
+    """
     freed = 0
     for raw in paths:
         path = Path(raw)
         try:
             size = path.stat().st_size
-            path.unlink()
+            if not dry_run:
+                path.unlink()
         except OSError:
             continue
         freed += size

@@ -85,14 +85,18 @@ class RcloneArchiveRepo:
         await self._db.write("DELETE FROM rclone_config_archives WHERE remote = ?", (remote,))
         return True
 
-    async def purge_older_than(self, cutoff_iso: str) -> list[str]:
-        """清掉 ``deleted_at < cutoff_iso`` 的归档（保留期到期），返回被清的 remote 名。"""
+    async def purge_older_than(self, cutoff_iso: str, *, dry_run: bool = False) -> list[str]:
+        """清掉 ``deleted_at < cutoff_iso`` 的归档（保留期到期），返回被清的 remote 名。
+
+        M3 dry-run：共用候选 SELECT，只跳过 DELETE，返回候选 remote 名。
+        """
         rows = await self._db.fetch_all(
             "SELECT remote FROM rclone_config_archives WHERE deleted_at < ?", (cutoff_iso,)
         )
         remotes = [str(row["remote"]) for row in rows]
-        for remote in remotes:
-            await self._db.write("DELETE FROM rclone_config_archives WHERE remote = ?", (remote,))
+        if not dry_run:
+            for remote in remotes:
+                await self._db.write("DELETE FROM rclone_config_archives WHERE remote = ?", (remote,))
         return remotes
 
 

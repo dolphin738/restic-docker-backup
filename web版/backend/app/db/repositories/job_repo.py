@@ -138,7 +138,7 @@ class JobRepo:
         )
         return [_to_job(row) for row in rows], total
 
-    async def purge_older_than(self, cutoff_ts: str) -> list[str]:
+    async def purge_older_than(self, cutoff_ts: str, *, dry_run: bool = False) -> list[str]:
         """删除 ``created_at < cutoff`` 的**终态**任务行（retention，R-020）。
 
         只删终态（success/failed/interrupted/cancelled）——running/pending 是活跃
@@ -147,8 +147,11 @@ class JobRepo:
         Args:
             cutoff_ts: UTC ISO 文本下界（严格小于）。
 
+        M3 dry-run：``dry_run=True`` 时**共用同一条候选 SELECT**，只跳过 DELETE，
+        返回候选行 ``log_path``（供总览预览），不产生任何写。
+
         Returns:
-            被删行的 ``log_path`` 列表（调用方据此清理孤儿日志文件；
+            被删行（或预览候选行）的 ``log_path`` 列表（调用方据此清理孤儿日志文件；
             设计 §3.4 的 ``int`` 返回值由此列表 len 派生，显式返回路径是为
             避免二次查询，偏差已在任务报告登记）。
         """
@@ -160,8 +163,9 @@ class JobRepo:
         if not rows:
             return []
         ids = [str(row["id"]) for row in rows]
-        placeholders = ",".join("?" * len(ids))
-        await self._db.write(f"DELETE FROM jobs WHERE id IN ({placeholders})", tuple(ids))
+        if not dry_run:
+            placeholders = ",".join("?" * len(ids))
+            await self._db.write(f"DELETE FROM jobs WHERE id IN ({placeholders})", tuple(ids))
         return [str(row["log_path"]) for row in rows]
 
     async def terminal_log_paths(self, repo_id: str) -> list[str]:

@@ -1,8 +1,77 @@
 # 更新日志（Changelog）
 
+**双轴审查收口（Standards / Spec，2026-11-13；owner「按建议整体追认」）**
+
+> 固定点 = HEAD `38dbae3`，审查对象 = 其后工作树全部未提交改动（批次 6/7/8）。owner 裁决：**17 条代定口径整批追认**；**C5/C6/C7 授权修**；**C8 走 A**（按 M1/M0/M3 拆三笔提交 + §4.4 差异登记）；**C1 授权 WSL 复跑门禁**，核实前不合并；无需裁决的工程缺口直接修。审查意见中文、提交信息英文 Conventional Commits。
+
+- **C5（dry-run 零写预览收口）**：`retention._archive_and_purge_audit` 预览分支删掉另跑的 `iter_rows` 计数，候选数只取 `purge_older_than(dry_run=True)` 返回值（与真删同一条候选 SELECT，§4.5.2 无第二份判定）；`tests/test_api/test_maintenance_api.py` 补 2 条——9 项逐项零写机械断言（审计行数 / 汇总审计 / 墓碑行数 / 审计归档文件集合 / dump 文件集合前后比对）、预览候选数 = 真删数同源断言。原 8 条 → **10 条**。
+- **C6（active_guard 与 archives 写侧校验）**：`MaintenanceItemOut` 移除 `active_guard` 字段（后端中文内部元数据不再下发英文界面，§4.5.4）、`maintenance_view.snapshot()` 停止回传；`openapi.json` 重生（paths 85 / schemas 131 不变）、`schema.d.ts` / `types.ts` 与前端 spec 桩同步。`config.py` 保留期写侧校验组补 `RETENTION_REPO_ARCHIVE_DAYS_KEY`，`tests/test_api/test_config.py` 补 1 条坏值 422 / 合法值 200 断言。
+- **C7（落账自述校准，零代码语义改动）**：CHANGELOG 批次 8 的 dry-run 改造清单补列「归档生命周期 `cleanup_archives` 到期链」；核查报告 §9.8 差异⑤ 改「生产恒走 `run()`、`cleanup_once` 仅测试基座降级」；§9.9 差异① 补 C5 事实、M3-6 测试数改 10。
+- **无需裁决直接修**：① 架构 §4.3 键表补 `retention.site_restore_runs_days`(90) / `site_restore_points_days`(30)，`docker-compose.yml` 补两行注释（AGENTS.md「改阈值同步」硬性要求）；② 根 `.gitignore` / `web版/.dockerignore` 补 `.workbuddy-ai/`，工作区内 `.workbuddy-ai/memory/2026-11-12.md` 移至 `D:\agent\tmp`（MEMORY.md 产物集中纪律）；③ 删 `constants.py` 零引用的 `EVICT_REASON_SUPERSEDED`「预留」；④ 架构 §5.1 旧追溯行「E69/E73–E81 共 10 端点」校准为十一端点；⑤ CHANGELOG 批次 6「4 处 `user_version==11` 改 12」改为如实描述（`test_migrations.py` 本用 glob 取最大编号，两处 mock 桩仍为 11 但不参与迁移断言）。
+- **审查中经协调者独立复核剔除的 2 条误报**（不据此返工）：Spec ① `pointStatus.marked`「待清理」在 zh-CN.ts:1853 / en-US.ts:1872 与 `PanelPoints.vue:128` 均已落地；Spec ② `test_site_restore_cleanup.py` 的 p01（age=100, phase=manual）正是最旧第 4 代且超期，用例已复现规格场景。
+- **门禁（C1，2026-11-13 WSL 复跑实测，已核实）**：WSL 全量 `pytest` **1615 passed**（基线 1612，+2 C5 补测 +1 C6 写侧校验）；`ruff check app tests` 全绿；`verify_redlines.sh` **20/20**（python3 入 PATH 后 G8 `.dockerignore` 一致性项亦通过）；`check_dockerignore.py` 通过；前端 vitest **705/705（73 文件）**、`vue-tsc --noEmit` 0 错（WSL `/tmp` 源码副本 + 软链原生 `node_modules`）；契约二次重生零漂移（paths **85** / schemas **131**）；`git diff --check` 干净。**核实完成，C1 裁决前不合并的卡点已解除**。
+- **C8 差异登记（§4.4 建议条款 / owner 走 A，已落地）**：本批在实现侧拆为三笔特性提交，逐笔实测——`29c14c0`（M1 批次 6）= 27 文件 +1235/−40（非测试 ~831 行）、`6e61297`（M0 批次 7）= 7 文件 +833/−66（非测试 ~601 行）、`d0aeb9a`（M3 批次 8 + 审查收口）= 33 文件 +2735/−149（非测试 ~2288 行）；契约重生与文档登记随各自批次。三笔非测试 diff 均 >400 行，按既有 owner 2026-11-06/07 口径「维持现状 + 差异登记」落痕于此，**不事后重写历史**；超限主体是契约重生产物（`openapi.json` / `schema.d.ts` 各数百行）、设计/修订史类纯文档单文件与自包含编排模块，横切会破坏「代码 + 契约 + 文档 + 门禁一条线」的同批一致性。AI 不自行 push。
+
+
 本项目遵循语义化版本（SemVer）。所有 notable 变更记录于此。
 
 ## 未发布（2026-11-10）
+
+**批次 8（存储清理 M3）开工并收口：设置页「存储与清理」总览 + dry-run 零写预览 + E83/E84 契约（2026-11-12，代码 + 契约 + 门禁）**
+
+> owner 2026-11-12 22:27「开始 M3」= 最后一批获批；同批裁定 **D6 = 设置页内新增「存储与清理」分区**（不新增一级导航 / 路由）、交付「设计 + 代码 + 门禁一次收口」。规格 =《存储清理与保留策略设计》**v1.4 §4.5 / §6.6**；派工与逐项落账 = 核查报告 **§9.9**。至此 M0–M3 四批全部收口。**不自行提交 / push**。
+
+- **dry-run 零写预览（无第二份判定）**：底层删除面（仓储 `purge_older_than` / `purge_runs_older_than` / rclone 归档 purge、同步 `_purge_old_logs_sync` / `_purge_old_archives_sync` / `_unlink_paths_sync` / `_purge_dump_files_sync`、`restore_fs.evict_restore_points` / `clear_staged` / `purge_expired_staged`、`DumpService.cleanup`、`SessionService.purge_expired`、`reap_orphan_passfiles`、**归档生命周期 `cleanup_archives` 的「到期清凭据 / 删密码文件 / 删行」链**）统一增 `dry_run`——**筛选照跑，删除 / 归档落盘 / 墓碑 / 各 scope 埋点全部跳过**。C5 收口后 `audit` 预览候选数只取 `purge_older_than(dry_run=True)` 的返回值（与真删同一条候选 SELECT），不再另跑 `iter_rows` 计数。`CleanupItem.cleanup(now, dry_run)` + `MaintenanceService.run(..., dry_run)`：`dry_run=True` 不记汇总审计，`_normalize()` 把候选数转记 `ItemReport.scanned`（`deleted` 恒 0），API 另给 `estimated_deleted` / `estimated_bytes`。`<=0` 不启用、活跃对象豁免、`manual` 双豁免、`marked` 周期复核四条口径预览下逐条不变。
+- **只读总览**：新增 `services/maintenance_view.py` + `db/repositories/maintenance_repo.py`——9 项清单（M0 注册表唯一数据源）、当前生效保留期（`resolve_days` 与 dump 共用）、DB 行数（表名固定白名单，A1）、目录字节（不跟随符号链接、2 万项软上限截断标记）、上次维护时间（最新 `maintenance.cleanup` 汇总审计，**全站统一口径，不新增表 / 不引入第二套清理语义**）、恢复点 `total/manual/marked/evicted` 计数。目录一律由 `settings` / `restore_fs` 派生（S1）。
+- **端点 / 契约**：新增 `routers/maintenance.py`——**E83** `GET /api/maintenance/items`（只读）、**E84** `POST /api/maintenance/cleanup`（`{name, dry_run}`，未知项 404，真删走 `run(names=[name])` 留一条汇总审计）；两端点挂 `protected` + `_PROTECTED`，写方法过 Origin 同源。保留期修改复用既有 `PUT /api/config`，恢复点计数并入 E83，**不新增第三个端点**。契约重生 `openapi.json` **paths 83 → 85 / schemas 126 → 131**（+5 模型），`schema.d.ts` 与手写 `types.ts` 同步，二次重生零漂移；`test_site_restore_v2_api.py` 两处硬编码计数扩位。**`ERROR_STATUS` 仍 35、S6 危险动作仍 32**（总览不产生新删除能力），红线 **20/20**。
+- **前端（D6）**：`SectionStorage.vue`（9 行：名称 / 占用 / 保留期 / 上次维护 / 立即清理；恢复点行额外显示 `manual` / `marked` / `evicted`）、`api/maintenance.ts`、手写类型、中英 locale、`storage-cleanup.spec.ts`（5 条）。「立即清理」= dry-run 预览 → `ConfirmGate` 展示预计条数 / 字节 → 确认后才真删 → 刷新清单；0 候选禁用真删。修正语义瑕疵：无 `config_key` 的项（`staged` / `sessions`）显示「按内部规则」而非「不启用」（`default_days=0` ≠ fail-safe 关闭）；`active_guard` 是后端中文内部元数据，不在英文界面回显。
+- **文档**：设计 v1.3 → **v1.4**（§4.5 展开六小节、§6.6 派工与落账、D6 裁决入 §1.1 / §7）；架构设计文档 v1.25 → **v1.26**（§5.1 补登 E83/E84、§7.6c 伪代码同步）；核查报告 §9 串行链 `0→8` + 批次 8 行 + **§9.9**；交接 §0/§2/§6/§7；文档管理规范 v1.127 登记表。
+> **owner 2026-11-13 整批追认（双轴审查后）**：本段及设计文档 §3.2.1 / §4.5.6 / §6.4 / §6.5 / §6.6 的全部「代定口径」按现状整体追认，不再逐条另裁；C5 / C6 / C7 授权修，C8 按 M1/M0/M3 拆三笔提交，C1 授权 WSL 复跑门禁。
+
+- **代定口径（owner 未单独裁决，可推翻）**：①只做 2 个端点，恢复点汇总并入 E83；②dry-run 走「筛选照跑、零写」而非另写估算；③上次清理时间为全站统一值（取汇总审计）；④占用为只读快照，与实删时刻允许秒级偏差（UI 标「约」）；⑤单项真删走 `run(names=...)` 留汇总审计，不走 `run_item`。
+- **证据口径（如实标注）**：新增 `tests/test_api/test_maintenance_api.py`（8 条，真 `make_app` + 真 lifespan + 真 DB）覆盖 401/403/404、9 项清单、dry-run 零删零写零审计（sessions 行数 / 审计行数 / dump 文件 / 审计归档 `.jsonl.gz` 落盘 / 恢复点目录与墓碑）、预览候选数 = 真删数、`manual` 双豁免、`<=0` fail-safe；前端 5 条 spec 覆盖「未确认不真删 / 确认后才调用 / 0 候选空态」+ 中英键 parity。**本批未跑浏览器真机探针**（无新增端到端链路，UI 由 vitest + `vue-tsc` 覆盖）；墓碑表自身保留期仍列为后续动作。
+- **门禁实测（2026-11-12）**：WSL 全量 `pytest` **1612 passed**（基线 1604，+8）；`ruff check app tests` 全绿；`verify_redlines.sh` **20/20**；`vue-tsc --noEmit` 0 错；前端全量 vitest **705/705（73 文件）**（基线 700，+5）；契约 `paths=85` / `schemas=131` 二次重生零漂移；`git diff --check` 干净；`ERROR_STATUS` 35 / S6 32 双断言通过。
+
+**批次 7（存储清理 M0）改判开工并收口：统一清理框架 9 项注册表 + 三处调度接线（2026-11-12，代码 + 门禁，零契约漂移）**
+
+> owner 2026-11-12 21:49「开工 M0」= 改判原裁决 A「只批 M1、M0 / M3 延后」。规格 =《存储清理与保留策略设计》**v1.3 §4 / §6.1**；派工与实施落账 = 核查报告 **§9.8** / 设计 **§6.5**。**M3 总览页 / dry-run 仍延后**（D6 未裁）。**不自行提交 / push**。
+
+- **统一清单**：新增 `services/maintenance.py`——`CleanupItem`（`name` / `scope` / `config_key` / `default_days` / `active_guard` / `cleanup` / `in_daily_run`）+ `ItemReport` + `MaintenanceReport`，`build_items()` 一次组装 **9 项**：jobs / audit / audit_archives / archives / staged / restore_points / site_restore_runs / sessions / dump。
+- **统一入口**：`MaintenanceService.run(now, names=...)` 逐项遍历 + **逐项异常隔离**（单项抛错只记日志与 `failures`，其余照跑）+ 汇总**一条** `maintenance.cleanup` 审计（detail 只含各项计数与失败项名，不含路径 / 凭据）；`run_item(name)` 供独立触发器与 M3「立即清理」用。
+- **逻辑原样搬（无第二份实现）**：`RetentionService` 暴露 6 个 `*_scope` 方法（jobs / audit / audit_archives / archives / restore_points / site_restore_runs），`cleanup_once` 与注册表 item 调**同一批方法**；`staged` 包 `restore_fs.purge_expired_staged`、`sessions` 包 `SessionService.purge_expired`、`dump` 包 `DumpService.cleanup` + 原 `dump.cleanup` 埋点（注册表与测试基座降级共用同一个 `dump_cleanup()` 函数）。
+- **调度**：`maintenance-retention` → `run()`；`maintenance-dump-cleanup` → `run_item("dump")`；**新增 `maintenance-sessions`（每小时整点）→ `run_item("sessions")`**（补齐「运行期每小时清」，此前仅启动清）。三者同属 `maintenance-` 域，**不新增 cron 配置域**。
+- **生产接线**：`main.py` 构造 `MaintenanceService` → `SchedulerService(maintenance=...)` + `app.state.maintenance`；启动期 `sessions.purge_expired()` 保留。未注入 `maintenance` 的测试基座降级到 `retention.cleanup_once` / 同一个 `dump_cleanup()`，既有 1593 用例零行为变化；scheduler 的 `_dump_retention_days` 与旧 `_fire_dump_cleanup` 死代码删除。
+- **红线 / 契约**：新增 `AUDIT_MAINTENANCE_CLEANUP = "maintenance.cleanup"`（**调度层汇总留痕，不是新删除能力 → 不入 S6 危险清单，仍 32 项**）；四处锚点同批（《代码审查规范》**v1.26** / `AGENTS.md` 红线 5 / `scripts/verify_redlines.sh` / `backend/tests/test_redline_assertions.py`）。**不新增端点 / 错误码**：契约 `paths=83` / `schemas=126` 零漂移、`ERROR_STATUS` 仍 35、红线仍 **20/20**。
+- **代定口径（owner 未单独裁决，可推翻）**：①M0 = 后端骨架，§4.5 前端总览 / dry-run / 2–3 端点属 M3（D6 未裁）；②`maintenance.cleanup` 不入 S6；③`CleanupItem.in_daily_run`（dump=False）避免每日 `run()` 重复清第二次，`items()` 仍返全部 9 项；④`maintenance-sessions` 是同一 `maintenance-` 域内新 job id、不算新配置域；⑤`ItemReport.scanned` 多数项恒 0（§4.3「不改判」，不补统计）。
+- **证据口径**：新增 `tests/test_maintenance.py`（11 条：清单不重复 / 异常隔离 / 汇总一条审计 / `<=0` 跳过 / dump 单项 / sessions 清过期 / **生产接线**——`make_app` 跑真实 lifespan 后断言 `app.state.maintenance is app.state.scheduler._maintenance`）。针对「单测走注入路径、生产接线断开测试抓不到」的既有教训。M0 无 UI 链路改动，**未跑浏览器真机探针**。
+- **门禁实测（2026-11-12）**：WSL 全量 `pytest` **1604 passed**（基线 1593，+11）；`ruff check app tests` 全绿；`verify_redlines.sh` **20/20**；契约重生零漂移（paths **83** / schemas **126**）；`vue-tsc --noEmit` 0 错；前端全量 vitest **700/700（72 文件）**；`ERROR_STATUS` 35 / S6 32 双断言通过。
+
+**批次 6（存储清理 M1）开工并收口：两个清理缺口 + 墓碑 + 打标 + S6 32（2026-11-12，代码 + 契约 + 门禁）**
+
+> owner 2026-11-12 19:57 批准「只批 M1」，20:10 开工。规格 =《存储清理与保留策略设计》**v1.1 §6.2/§6.3**；派工规格 = 核查报告 **§9.7**；逐项落点与 4 条代定口径 = 设计 **v1.2 §6.4**。M0 统一清理框架 / M3 存储总览页仍延后，M2 已由批次 4 完成。**不自行提交 / push**。
+
+- **缺口 ①（`site_restore_runs` 只增不删）**：新增 `retention.site_restore_runs_days`（缺省 **90**，`<=0` 不启用）与 `RestoreRepo.purge_runs_older_than` 唯一受控删除出口（`running`/`pending` 在查询与删除两处二次排除）；`config.py` 写侧校验并入保留期键组；`RetentionService.cleanup_once` 末尾接上，复用 `retention.cleanup` 审计、不新增动作。
+- **缺口 ②（恢复点只按代数淘汰）**：`restore_fs.evict_restore_points` 重写为**唯一 `rmtree` 出口**——非周期路径（apply / 回滚）只按代数，周期路径（`maintenance-retention`）按「最新 `site_restore_keep_count` 代 **∪** `retention.site_restore_points_days`（缺省 **30**）内」并集保留；`manual` 双豁免；`marked` 只在周期**重读 `state.json` 复核标记与 phase** 后删，非周期一律跳过，复核不通过绝不回落成普通淘汰。时间比较按 `utc_iso` 定长格式比字符串（C8 不引第二套时区解析），格式不可信 → 保留（fail-safe）。
+- **墓碑 + 编排**：新增迁移 **0012** `site_restore_point_evictions`（`user_version` 11 → 12，独立表、不参与 90 天清理）；新 `services/site_restore_cleanup.py` 把三条删除路径统一到「删目录 → 写墓碑 → 埋 `restore_point.purge`」一条链，apply / 回滚 / 每日维护都经它；E78 列表把墓碑派生 `evicted` 行，不再「点开就 404」。
+- **端点 / 契约**：新增 **E82** `POST /api/site-backup/restore-points/{id}/evict-request`（`SiteEvictRequest{requested}` 一个 toggle 覆盖打标 / 撤销，`_PROTECTED`，只允许 `phase=manual`）；`restore_fs.set_evict_request` 只写 `state.json.evict_requested_at`，**不新增 phase、不借 status**；`SiteRestorePointOut` 增 `evict_requested_at` 与 `can_request_evict`。契约重生 `openapi.json` **paths 82 → 83 / schemas 125 → 126**，`schema.d.ts`（`pnpm gen:api`）与手写 `types.ts` 同步，二次重生零漂移。
+- **S6 四处同批**：新增 `AUDIT_RESTORE_POINT_PURGE = "restore_point.purge"`（detail 只含计数 / reason 分布 / 是否周期，零路径零凭据），《代码审查规范》**v1.25** / `AGENTS.md` 红线 5 / `scripts/verify_redlines.sh` / `backend/tests/test_redline_assertions.py` 同批，危险动作 **31 → 32**；`ERROR_STATUS` **保持 35**（复用 404 / 422，规格里「35 → 36」为条件预期、未触发）。
+- **前端**：`PanelPoints.vue` 增 `marked` 态色与「待清理」文案、`manual` 点的「标记可清理 / 撤销标记」按钮、每日清理提示（**不承诺具体钟点**）；`siteRestore.ts` 增 `requestPointEviction`；zh-CN / en-US 双份 locale 键同步；`site-restore-plan-points.spec.ts` +4 条（含中英切换反向断言）。
+- **代定口径（owner 未单独裁决，可推翻）**：①`site_restore_points_days <= 0` 时每日周期**整段跳过恢复点清理（含 `marked`）**取最大 fail-safe，非周期代数淘汰仍由 `SITE_RESTORE_KEEP_COUNT` 管（验收 ⑥ 按此判定）；②额外增 `can_request_evict: bool`（`manual` 与 `pending`/`interrupted` 同为 `unavailable`，前端无法区分）；③`RetentionService` 以可选注入 `restore_repo` 接线，未注入的测试基座整段跳过、既有零变化；④墓碑行只增不删，不引入第二套清理语义（M0 未获批）。
+- **旧基线校准（非回归，2026-11-13 审查后如实改写）**：首轮全量 5 failed 均为硬编码旧值——`test_restore_repo.py` 的 `user_version` 断言改 12、补 0012 建表 / 幂等用例，`test_openapi_contains_only_v2_paths` 的 82 改 83 并补 schemas 126；E82 的 401 / 跨站 403 两组用例同步扩到 11 端点。`test_migrations.py` 的 `EXPECTED_VERSION` 本来就用 glob 取迁移目录最大编号（加 0012 自动为 12），无「4 处」硬编码；`test_site_restore_apply.py` / `test_site_restore_plan.py` 的 mock 桩仍写 11（不参与迁移断言），本批不动。
+- **门禁实测（2026-11-12）**：WSL 全量 `pytest` **1593 passed**（基线 1583，+10 = 9 条 M1 断言 + 1 条 0012 迁移）；`ruff check app tests` 全绿；`verify_redlines.sh` **20/20**；契约重生零漂移（paths **83** / schemas **126**，旧端点零删除行）；`vue-tsc --noEmit` 0 错；前端全量 vitest **700/700（72 文件）**（基线 696，+4）；`ERROR_STATUS` 35 / S6 32 双断言通过。
+- **证据口径（如实标注）**：6 条反向断言落 `tests/test_site_restore_cleanup.py`（9 用例，用**真 `Database` + 真 `RestoreRepo` + 真 `RetentionService.cleanup_once`** 跑完整每日维护链，不是纯 mock 注入），另有 E82 鉴权 / CSRF / 契约计数与 0012 迁移覆盖。**本批未跑浏览器真机探针**（无 UI 链路改动，前端由 4 条 vitest 覆盖）；墓碑表自身保留期、M0 / M3 仍列为后续动作。
+
+**存储清理与保留策略设计 v1.0 → v1.1：六项裁决落账 + M1 范围定稿（2026-11-12，零代码改动）**
+
+> owner 逐条裁决：**A 只批 M1** / **B = 90 天** / **C = 30 天** / **D-1′「人工打标 → 下个周期删」**（owner 自提方案，取代原 D-1/D-2/D-3 三选一）/ **追认 D4·D5** / **接受新增 1 个审计动作**。本笔**只改文档**，M1 代码未开工。
+
+- **裁决落账**（`docs/存储清理与保留策略设计.md` v1.0 → **v1.1**）：新增 §1.1 裁决表（A/B/C/D/D4/D5/D6 + 审计动作）；§3.1 缺口 ① 由「建议 90」改「已裁决 90」；§3.2 缺口 ② 整段按 D-1′ 重写（保留判定取「最新 N 代 ∪ 30 天内」并集、`manual` 双豁免、`marked` 打标、每日周期复核删除、可撤销、非周期路径跳过 `marked`）；§3.3 与 §5 由「待办」转「✅ 已实施（批次 4 `S1-1`/`S1-7`）」并新增 §5.5 实施落账；§4 加「M0 未获批」横幅；§6 批次表改 M0 ❌ / M1 ✅ 待开工 / M2 ✅ 已完成 / M3 ❌；§7 由「待裁决」改「裁决台账（已全部关闭）」。
+- **`manual` 三条实现硬约束**（写进 §3.2.3，均取自代码现状）：①**绝不新增 `phase` 值**——`pending_restore_points()` 把非 `committed`/`manual` 全当「还没判」、`_point_state()` 对其余值 fail-closed，加新值会导致启动期重复判定与误判；②标记只能写 `state.json`（恢复点在 DB 无主记录，`site_restore_runs.restore_point_id` 仅外键引用），且不得借用 `status` 传标记；③普通淘汰、打标删除、超期删除三者收敛到同一 `rmtree` 出口。
+- **墓碑落独立表**（本文定稿，理由入档）：新增迁移 **0012 `site_restore_point_evictions`**（`point_id`/`evicted_at`/`reason`/`phase_at_evict`）；否决「写 `site_restore_runs`」——该表受本次新批的 90 天清理约束，墓碑会被连带删掉，等于回到「点开就 404」。
+- **M1 交付清单与门禁**（§6.2/§6.3）：新增 1 端点 `POST /api/site-backup/restore-points/{id}/evict-request`（`{"requested": true|false}`，一个 toggle 覆盖打标与撤销）、1 迁移、2 个保留期配置键、`SiteRestorePointOut` 增 `evict_requested_at`、前端 `pointStatus.marked`=「待清理」；**预期契约基线 paths 82→83 / schemas 125→126**、`ERROR_STATUS` 35→36（优先复用既有码则不变）；**S6 危险动作 31→32**。6 条验收以反向断言为主（`manual` 第 4 代后仍在 / `running` 行不被删 / 超期点被删且写墓碑 / `marked` 非周期路径不删且删除留审计 / 墓碑在 runs 被清后仍在 / `<=0` 零删除）。
+- **红线顺序纪律（重要）**：S6 的**四处锚点**（《代码审查规范》§3.1 / `AGENTS.md` 红线 5 / `scripts/verify_redlines.sh` / `backend/tests/test_redline_assertions.py`）必须与埋点代码**同一笔**落地——先写 32 而代码仍 31 会让 `verify_redlines.sh` 直接红（脚本对若干 `AUDIT_*` 常量做正向存在性断言），故本笔**不动红线**。
+- **本文代定、owner 未单独裁决（可推翻）**：计时基线用 `created_at`（不引入 `last_used_at`）；不新增恢复点总数硬上限；墓碑落独立表（理由同上）。
+- **登记**：《文档管理规范》§6 登记表该行改 **v1.1**；**M1 已登记为统一批次表的「批次 6」**——`docs/代码核查-v2实施落地-2026-11-11.md` §9 串行链改 `0→6`、新增批次 6 行（编号 `M1` 与该行同指一批，规格指向方案文档 v1.1 §3.2/§6.2）、`§1.1` 命名空间表 `批次 0..4` → `批次 0..6`、`B1-8`（P2-5 淘汰留墓碑）由「未纳入批次 0–5」改归批次 6；`docs/交接-v2实施-2026-11-10.md` §2 批次表补第 6 行、§7 checklist 与进度链由「批次 0–5 收口、无待派批次」改为「批次 0–5 收口 + 批次 6 已批待开工」。
 
 **审查收口 · 提交 A：恢复点状态改机读码 + E81/R-028-12 文档同步 + site-restore.key 提示（2026-11-12）**
 
