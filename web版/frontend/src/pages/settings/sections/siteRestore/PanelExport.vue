@@ -268,15 +268,17 @@ onMounted(() => {
 function toggleUnit(unit: SiteExportUnit, checked: unknown): void {
   if (unit.disabled) return
   if (autoAdded.value.has(unit.id)) {
-    // 必需依赖不可单独取消：给「请一并取消 X」引导，不做静默忽略也不只报错。
+    // 自动加入项本身是 disabled，正常点不到；保留该分支防程序化触发（键盘/脚本）。
     attemptedDependency.value = unit.id
     return
   }
-  attemptedDependency.value = ''
   const next = new Set(selected.value)
   if (checked) next.add(unit.id)
   else next.delete(unit.id)
   selected.value = next
+  // 真机路径：用户点「取消」时闭包会立刻把它带回来（勾选态不变、行变置灰）。
+  // 此刻必须解释「为什么没取消」，否则就是静默忽略 —— 这正是 R-028-14 要的引导。
+  attemptedDependency.value = !checked && autoAdded.value.has(unit.id) ? unit.id : ''
 }
 function selectAll(): void {
   attemptedDependency.value = ''

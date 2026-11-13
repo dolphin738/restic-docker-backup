@@ -658,7 +658,8 @@ onScopeDispose(() => {
               <n-text v-else depth="3">{{ t('settings.siteRestore.planDiffAdmin') }}</n-text>
             </div>
           </div>
-          <div class="site-restore__diff-legend" data-testid="diff-legend">
+          <!-- 图例只在真有任务名差量时出现：global / admin 行没有列表，挂图例是纯噪音 -->
+          <div v-if="diffRows(row).length" class="site-restore__diff-legend" data-testid="diff-legend">
             <n-tag v-for="state in DIFF_STATES" :key="state" :type="diffType(state)" size="tiny" :bordered="false">
               {{ diffLabel(state) }}
             </n-tag>

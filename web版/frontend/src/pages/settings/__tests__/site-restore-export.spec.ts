@@ -405,6 +405,42 @@ describe('PanelExport（批次 4 S1-2/S1-3/S1-5 判据 8–12、15–17）', () 
     expect(wrapper.find('[data-testid="dependency-hint"]').text())
       .toContain(zhCN.settings.siteRestore.unitsDependencyHint)
   })
+
+  it('真机路径：取消被闭包带回的单元 → 当次点击即给引导（不靠 hover）', async () => {
+    // 自动加入项的勾选框是 disabled，用户点不到第二次；真机触发点只有「取消父项」这一下。
+    // 这里反方向造边：冷备仓库 → 默认仓库，于是取消默认仓库会被闭包立刻带回。
+    mocks.graph.edges = [
+      { from: 'r2', to: 'r1', reason_code: 'G3:mirror', reason_text: '因镜像自动加入' },
+    ]
+    const wrapper = mountPanel()
+    await flushPromises()
+    await button(wrapper, zhCN.settings.siteRestore.unitsClear)!.trigger('click')
+    await unitBoxes(wrapper).find((b) => b.text().includes('NAS-冷备'))!
+      .vm.$emit('update:checked', true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dependency-guidance"]').exists()).toBe(false)
+
+    await unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))!
+      .vm.$emit('update:checked', false)
+    await flushPromises()
+
+    const guidance = wrapper.find('[data-testid="dependency-guidance"]')
+    expect(guidance.exists()).toBe(true)
+    expect(guidance.text()).toContain('默认仓库')
+    expect(guidance.text()).toContain('NAS-冷备')
+    expect(guidance.text()).toContain(
+      zhCN.settings.siteRestore.unitsDependencyGuidance
+        .replaceAll('{name}', '默认仓库')
+        .replaceAll('{from}', 'NAS-冷备'),
+    )
+    // 取消没生效：勾选态被闭包带回来了
+    expect(unitBoxes(wrapper).find((b) => b.text().includes('默认仓库'))?.props('checked')).toBe(true)
+    // 只取消父项 → 两者都不再需要，引导消失
+    await unitBoxes(wrapper).find((b) => b.text().includes('NAS-冷备'))!
+      .vm.$emit('update:checked', false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dependency-guidance"]').exists()).toBe(false)
+  })
 })
 
 

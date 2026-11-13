@@ -56,6 +56,9 @@ node p17-host-restore.cjs http://localhost:5173   # 也可显式传 base
 | `p17-host-restore.cjs` | host 部署形态恢复链路 | **双前缀反证**：E20 预览 `target` 必须是展示形态（`/srv/data`），不得是 `/sources/srv/data`；树根 = `restore_root`；`/repo` deny 拦截 + 内联错误；1440/390 零溢出 | `.e2e/p17-host/` |
 | `p20-stepper-contrast.cjs` | 向导步骤条对比度（WCAG 2.1） | 亮暗双主题逐元素量 `color` / `opacity` / `background-color`，按 alpha 合成后算对比度（阈值 ≥4.5）；四处向导 | `.e2e/p20-contrast/` |
 | `p21-restore-pick.cjs` | 恢复第一步勾选反馈 | **取计算样式**（不查类名）：未选行 `rgba(0,0,0,0)` vs 选中行 12%/16% 底色 + `inset 2px` 左竖线；多选 2 行 + 已选清单 2 条；逐条 ×／清空后归零；亮暗双跑；零 pageerror | `.e2e/p21-restore-pick/` |
+| `p22-site-restore-v2.cjs` | 全站备份恢复 v2 卡静态骨架 | 容器 / 安全文案 / 口令门 / 旧包三段式 / 空态 / 四视口零溢出 | `.e2e/p22-*` |
+| `p23-site-restore-batch3.cjs` | 批次 3 前端 12 条（并回放批次 4/5 的关键面） | 单元勾选与 payload、影响面三列、倒计时与到期禁用、环境类 ✓/✗、包摘要、进度区、报告表、会话警告、401 抑制位；三处反向断言各用独立 context；零 pageerror | `.e2e/p23-site-restore-batch3/` |
+| `p24-site-restore-batch9.cjs` | 批次 9/10 新交互（`R-028-12` / `R-028-18` / `R-028-14`） | 并排两列**量宽度**（548/548 等宽同排）+ 三档 tag **量计算样式**三色 + 13 条折 10 行 + 1440/390 零溢出；代数控件初值取后端 / 超上限夹取 / 只发 `PUT /api/config`；取消必需依赖即给引导且勾选态不变 | `.e2e/p24-site-restore-batch9/` |
 
 > **恢复类探针入口变更（2026-10-28）**：恢复流程已并入快照浏览页（原 `/restore` 入口页与 `/restore/:id/{select-files,options,progress}` 三条路由删除，且不做 redirect 兼容）。p14 / p16 / p17 / p21 的入口统一改为 `/snapshots?restore=<id>`；其中 **p16 需在进页后再点一次「下一步」**（面板不再支持直达步骤 2，恒从步骤 1 起步），p14 的路由清单项由 `restore` 改为 `snapshots-restore`。
 
