@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Layout
 
-**single-context** — 一个仓库共用一套用语：根目录一份 `GLOSSARY.md`，架构决定放 `docs/adr/`。不建 `GLOSSARY-MAP.md`，也不给子项目各建一份。`docs/adr/` 已于 2026-11-09 惰性创建（现行 `0002-条目级选择.md`；`0001-全站备份分段选择.md` 已标 `superseded by ADR 0002` 并归档至 `docs/archive/`）；根目录 `GLOSSARY.md` 已于 2026-11-09 惰性创建（首个词条「条目 / Entry」），见下文「惰性创建」。
+**single-context** — 一个仓库共用一套用语：根目录一份 `GLOSSARY.md`，架构决定放 `docs/adr/`。不建 `GLOSSARY-MAP.md`，也不给子项目各建一份。`docs/adr/` 已于 2026-11-09 惰性创建（2026-11-13 收口后**现行仅 `0004-恢复单元与包格式v3.md`**；`0001-全站备份分段选择.md`、`0002-条目级选择.md`、`0003-B级落地原子与回滚粒度.md` 均已标 `superseded` 并归档至 `docs/archive/`）；根目录 `GLOSSARY.md` 已于 2026-11-09 惰性创建（首个词条「条目 / Entry」），见下文「惰性创建」。
 
 ## Before exploring, read these
 
