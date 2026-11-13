@@ -717,35 +717,6 @@ class RestoreRepo:
             )
         return ids
 
-    async def record_point_evictions(self, rows: Sequence[Mapping[str, Any]]) -> None:
-        """写恢复点淘汰墓碑（迁移 0012）；同一点重复淘汰幂等，不产生第二行。
-
-        ``rows`` 每项含 ``point_id / evicted_at / reason / phase_at_evict``；调用方
-        已把 reason 归一到 ``constants.EVICT_REASON_*`` 短码，本层不校验内容但绝不
-        接受凭据、目录路径或包原文（S3）。
-        """
-        for row in rows:
-            await self._db.write(
-                "INSERT OR IGNORE INTO site_restore_point_evictions "
-                "(point_id, evicted_at, reason, phase_at_evict) VALUES (?, ?, ?, ?)",
-                (
-                    str(row["point_id"]), str(row["evicted_at"]),
-                    str(row["reason"]), str(row["phase_at_evict"]),
-                ),
-            )
-
-    async def list_point_evictions(self) -> list[dict[str, Any]]:
-        """列出全部墓碑（按淘汰时间倒序），供恢复点列表派生 ``evicted`` 行。
-
-        本表**不参与任何保留期清理**（M0 统一框架已落地，但按设计 §7 仍不引入
-        墓碑自身的清理语义），故返回全量；墓碑行只有四个短码字段，体积可忽略。
-        """
-        rows = await self._db.fetch_all(
-            "SELECT point_id, evicted_at, reason, phase_at_evict "
-            "FROM site_restore_point_evictions ORDER BY evicted_at DESC"
-        )
-        return [dict(row) for row in rows]
-
     async def admin_password_hash(self) -> str | None:
         """当前管理员口令哈希（apply 自检只比 hash，永不比明文）。
 

@@ -579,7 +579,6 @@ class RetentionService:
             RETENTION_SITE_RESTORE_POINTS_DAYS_KEY, RETENTION_SITE_RESTORE_POINTS_DAYS_DEFAULT
         )
         return await site_restore_cleanup.evict_points(
-            repo=self._restore_repo,
             settings=self._settings,
             audit=self._audit,
             config=self._config,

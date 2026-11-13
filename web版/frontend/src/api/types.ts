@@ -1264,7 +1264,7 @@ export interface SiteRestorePointOut {
   created_at: string | null
   manifest_short: string | null
   unit_names: string[]
-  /** available / used / unavailable / marked（M1 打标）/ evicted（M1 墓碑） */
+  /** available / used / unavailable / marked（M1 打标） */
   status_code: string
   kind: string | null
   /** M1：state.json 打标时间；撤销后缺省或 null */
@@ -1320,12 +1320,11 @@ export interface MaintenanceItem {
   last_run_at: string | null
 }
 
-/** GET /api/maintenance/items 的恢复点状态汇总（事故现场 / 待清理 / 已淘汰）。 */
+/** GET /api/maintenance/items 的恢复点状态汇总（事故现场 / 待清理）。 */
 export interface RestorePointsSummary {
   total: number
   manual: number
   marked: number
-  evicted: number
   /** 批次 9 / R-028-18：当前生效的恢复点保留代数上限（0 = 不按代数淘汰）。 */
   keep_count: number
   /** 合法最大值（后端单一真源，前端控件上限不硬编码）。 */

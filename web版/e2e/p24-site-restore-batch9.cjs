@@ -164,7 +164,7 @@ function maintenanceItems(keepCount, keepMax) {
     last_run_at: NOW,
     server_time: NOW,
     restore_points_summary: {
-      total: 6, manual: 2, marked: 1, evicted: 3,
+      total: 6, manual: 2, marked: 1,
       keep_count: keepCount, keep_count_max: keepMax,
     },
   };

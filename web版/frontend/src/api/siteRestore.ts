@@ -69,7 +69,7 @@ export function getSiteRestoreRun(runId: string): Promise<SiteRunReport> {
 }
 
 /** E78 GET /restore-points：恢复点列表（只回显示名 / 状态，不回不透明 unit_id）。
- * M1：另含 marked / evicted 两态与 can_request_evict 判据，墓碑行由后端派生。 */
+ * M1：另含 marked 态与 can_request_evict 判据；被淘汰的目录不再出现。 */
 export function listSiteRestorePoints(): Promise<SiteRestorePointOut[]> {
   return request<SiteRestorePointOut[]>('/api/site-backup/restore-points')
 }

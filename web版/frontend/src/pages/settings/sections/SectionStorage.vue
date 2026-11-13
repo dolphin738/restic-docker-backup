@@ -5,7 +5,7 @@
  * - 每行一项（9 项）：名称 / 当前占用 / 保留期 / 上次维护 / 立即清理；
  * - 占用按 usage_rows / usage_files / usage_bytes 渲染，字节走 utils/format 并标「约」；
  * - 保留期仅 config_key 非空才可编辑，复用既有 PUT /api/config（putConfig）保存；
- * - 恢复点行额外展示 restore_points_summary 的 manual / marked / evicted 计数；
+ * - 恢复点行额外展示 restore_points_summary 的 manual / marked 计数；
  * - 立即清理：先 dry_run=true 预览 → estimated_* 进 ConfirmGate.#preview →
  *   用户二次确认后才 dry_run=false 真删 → 刷新清单；0 候选给空态并禁用真删。
  *
@@ -279,7 +279,7 @@ async function onGateConfirm(): Promise<void> {
             </n-button>
           </div>
 
-          <!-- 恢复点行额外展示 manual / marked / evicted 计数 -->
+          <!-- 恢复点行额外展示 manual / marked 计数 -->
           <div
             v-if="item.name === 'restore_points' && restorePointsSummary"
             class="storage__points"
@@ -290,9 +290,6 @@ async function onGateConfirm(): Promise<void> {
             </n-tag>
             <n-tag size="small" type="warning">
               {{ t('settings.storage.restorePoints.marked', { n: restorePointsSummary.marked }) }}
-            </n-tag>
-            <n-tag size="small" type="default">
-              {{ t('settings.storage.restorePoints.evicted', { n: restorePointsSummary.evicted }) }}
             </n-tag>
             <!-- 批次 9 / R-028-18：代数可配（0 = 不按代数淘汰；上限由后端下发） -->
             <div class="storage__keep-count" data-testid="keep-count-control">

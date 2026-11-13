@@ -3980,11 +3980,6 @@
         "additionalProperties": false,
         "description": "恢复点项的额外计数（机读，不含路径 / 凭据）。",
         "properties": {
-          "evicted": {
-            "description": "已被淘汰的墓碑条数",
-            "title": "Evicted",
-            "type": "integer"
-          },
           "keep_count": {
             "description": "当前生效的恢复点保留代数上限（R-028-18；0=不按代数淘汰）",
             "title": "Keep Count",
@@ -4014,7 +4009,6 @@
           "total",
           "manual",
           "marked",
-          "evicted",
           "keep_count",
           "keep_count_max"
         ],
@@ -4618,7 +4612,7 @@
       },
       "SiteRestorePointOut": {
         "additionalProperties": false,
-        "description": "E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。\n\nM1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；\n``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——\n``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），\n前端不能凭文案猜。墓碑行（``status_code=evicted``）两者恒为中性值。",
+        "description": "E78 恢复点列表行：时间 / 短码 / 涉及单元显示名 / 状态。\n\nM1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；\n``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——\n``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），\n前端不能凭文案猜。",
         "properties": {
           "can_request_evict": {
             "default": false,

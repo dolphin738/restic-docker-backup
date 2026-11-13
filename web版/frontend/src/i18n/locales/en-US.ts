@@ -1483,7 +1483,6 @@ export default {
       restorePoints: {
         manual: 'Incident snapshots (never auto-deleted): {n}',
         marked: 'Pending cleanup: {n}',
-        evicted: 'Evicted: {n}',
       },
       cleanup: {
         button: 'Clean up now',
@@ -1892,7 +1891,7 @@ export default {
       pointsTitle: 'Restore points',
       pointsEmpty: 'No restore points yet',
       pointsKeyHint: 'Restore points on this machine depend on site-restore.key — back it up together with the /repos volume; losing the key makes every restore point unreadable.',
-      pointStatus: { available: 'Available', used: 'Used', evicted: 'Evicted', unavailable: 'Unavailable', marked: 'Pending cleanup' },
+      pointStatus: { available: 'Available', used: 'Used', unavailable: 'Unavailable', marked: 'Pending cleanup' },
       markEvictBtn: 'Mark for cleanup',
       unmarkEvictBtn: 'Undo mark',
       markedHint: 'An incident scene is never evicted automatically. Once marked it is removed during the daily cleanup (within 24 hours); you can undo the mark at any time before deletion.',

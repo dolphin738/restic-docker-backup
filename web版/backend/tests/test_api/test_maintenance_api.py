@@ -1,7 +1,7 @@
 """M3 存储与清理端点 E83/E84 集成断言（设计 v1.4 §6.6）。
 
 反向断言为主：
-1. dry-run **零删除、零写、零审计**（含审计归档落盘与恢复点墓碑）；
+1. dry-run **零删除、零写、零审计**（含审计归档落盘；恢复点墓碑表恒为空）；
 2. dry-run 候选数与非预览真删数一致（证明共用筛选，无第二份判定）；
 3. ``<=0`` 不启用时预览与真删都是 0；
 4. 未知项 404 / 未登录 401 / 跨站 403；
@@ -68,7 +68,7 @@ async def test_items_snapshot_has_nine_items_and_counts(make_app):
     assert {item["name"] for item in data["items"]} == _EXPECTED_ITEMS
     assert all({"retention_days", "usage_rows", "usage_bytes"} <= set(item) for item in data["items"])
     assert set(data["restore_points_summary"]) == {
-        "total", "manual", "marked", "evicted", "keep_count", "keep_count_max",
+        "total", "manual", "marked", "keep_count", "keep_count_max",
     }
     assert data["restore_points_summary"]["keep_count"] > 0
     assert data["restore_points_summary"]["keep_count_max"] >= data["restore_points_summary"]["keep_count"]
@@ -187,9 +187,6 @@ async def test_dry_run_all_nine_items_zero_write(make_app):
     archives_before = set(archive_dir.glob("*.jsonl.gz")) if archive_dir.is_dir() else set()
     dumps_before = {p.name for p in dump_dir.glob("*") if p.is_file()}
     audit_before = await _scalar(ns, "SELECT COUNT(*) AS total FROM audit_logs")
-    tombs_before = await _scalar(
-        ns, "SELECT COUNT(*) AS total FROM site_restore_point_evictions"
-    )
     summary_before = await _scalar(
         ns, "SELECT COUNT(*) AS total FROM audit_logs WHERE action = ?", (AUDIT_MAINTENANCE_CLEANUP,)
     )
@@ -204,7 +201,7 @@ async def test_dry_run_all_nine_items_zero_write(make_app):
         ) == summary_before, name
         assert await _scalar(
             ns, "SELECT COUNT(*) AS total FROM site_restore_point_evictions"
-        ) == tombs_before, name
+        ) == 0, name  # 墓碑功能已移除：表恒为空
         archives_now = set(archive_dir.glob("*.jsonl.gz")) if archive_dir.is_dir() else set()
         assert archives_now == archives_before, name
         dumps_now = {p.name for p in dump_dir.glob("*") if p.is_file()}
@@ -271,7 +268,7 @@ def _write_point(root, point_id: str, *, phase: str, created_at: str) -> None:
 
 @pytest.mark.asyncio
 async def test_dry_run_restore_points_keeps_manual_and_writes_no_tombstone(make_app):
-    """预览不删目录、不写墓碑；manual 双豁免在预览与真删下都生效。"""
+    """预览不删目录；墓碑功能已移除，表恒为空；manual 双豁免在预览与真删下都生效。"""
     ns = await _login(make_app)
     await ns.app.state.config_repo.set(RETENTION_SITE_RESTORE_POINTS_DAYS_KEY, "1")
     root = restore_fs.points_root(ns.app.state.settings)
@@ -292,7 +289,7 @@ async def test_dry_run_restore_points_keeps_manual_and_writes_no_tombstone(make_
     assert (root / manual_point).is_dir()
     assert await _scalar(
         ns, "SELECT COUNT(*) AS total FROM site_restore_point_evictions"
-    ) == 0
+    ) == 0  # 墓碑功能已移除：预览不写表
 
     real = await _post_cleanup(ns, "restore_points", False)
     assert real.status_code == 200, real.text
@@ -301,7 +298,7 @@ async def test_dry_run_restore_points_keeps_manual_and_writes_no_tombstone(make_
     assert (root / manual_point).is_dir()  # manual 双豁免
     assert await _scalar(
         ns, "SELECT COUNT(*) AS total FROM site_restore_point_evictions"
-    ) == 1
+    ) == 0  # 墓碑功能已移除：真删后也不写表
 
 
 @pytest.mark.asyncio

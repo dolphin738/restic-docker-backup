@@ -4078,11 +4078,6 @@ export interface components {
          */
         RestorePointsSummary: {
             /**
-             * Evicted
-             * @description 已被淘汰的墓碑条数
-             */
-            evicted: number;
-            /**
              * Keep Count
              * @description 当前生效的恢复点保留代数上限（R-028-18；0=不按代数淘汰）
              */
@@ -4416,7 +4411,7 @@ export interface components {
          *     M1：``evict_requested_at`` 是 ``state.json`` 打标时间的回显（撤销后为 None）；
          *     ``can_request_evict`` 是后端按 ``phase=manual`` 派生的**唯一**可打标判据——
          *     ``status_code`` 无法区分 manual 与 pending/interrupted（同为 unavailable），
-         *     前端不能凭文案猜。墓碑行（``status_code=evicted``）两者恒为中性值。
+         *     前端不能凭文案猜。
          */
         SiteRestorePointOut: {
             /**

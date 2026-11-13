@@ -1458,7 +1458,6 @@ export default {
       restorePoints: {
         manual: '事故现场（永不自动删）：{n}',
         marked: '待清理：{n}',
-        evicted: '已淘汰：{n}',
       },
       cleanup: {
         button: '立即清理',
@@ -1873,7 +1872,7 @@ export default {
       pointsTitle: '恢复点',
       pointsEmpty: '暂无恢复点',
       pointsKeyHint: '本机恢复点依赖 site-restore.key，请随 /repos 卷一并备份；密钥丢失后全部恢复点不可读。',
-      pointStatus: { available: '可回滚', used: '已被使用', evicted: '已被淘汰', unavailable: '不可回滚', marked: '待清理' },
+      pointStatus: { available: '可回滚', used: '已被使用', unavailable: '不可回滚', marked: '待清理' },
       markEvictBtn: '标记可清理',
       unmarkEvictBtn: '撤销标记',
       markedHint: '需人工处置的现场不会自动淘汰；标记后将于每日清理时删除（最长 24 小时），删除前可随时撤销。',

@@ -5,7 +5,7 @@
  * - 列表只回显示名 / 短码 / 状态（后端不回不透明 unit_id，R-028-02）；
  * - 回滚按钮旁必须逐字展示 PRD 定稿的三句边界（不改写、不缩略）；
  * - 回滚自身也生成新的一代：成功后 bump version，容器通知刷新列表；
- * - M1：「已被淘汰」由后端墓碑表派生真实行；manual 现场可打标「待清理」，
+ * - M1：被淘汰的目录不再出现在列表；manual 现场可打标「待清理」，
  *   打标本身不删目录，真正删除在每日清理周期（文案不承诺具体钟点）。
  * - 打磨 #10 / P2-8 收口：状态判定只读机读码 status_code，文案全走 i18n；
  *   后端不再回中文字面量，切语言不会再让回滚按钮静默消失。
@@ -124,7 +124,6 @@ async function toggleEvict(point: SiteRestorePointOut): Promise<void> {
 const STATUS_VIEW: Record<string, { key: string; type: 'success' | 'warning' | 'default' }> = {
   available: { key: 'settings.siteRestore.pointStatus.available', type: 'success' },
   used: { key: 'settings.siteRestore.pointStatus.used', type: 'warning' },
-  evicted: { key: 'settings.siteRestore.pointStatus.evicted', type: 'default' },
   marked: { key: 'settings.siteRestore.pointStatus.marked', type: 'warning' },
 }
 const UNKNOWN_VIEW = { key: 'settings.siteRestore.pointStatus.unavailable', type: 'default' as const }

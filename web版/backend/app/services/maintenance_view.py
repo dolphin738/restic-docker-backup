@@ -111,14 +111,10 @@ class MaintenanceViewService:
 
     async def _restore_points_summary(self) -> dict[str, int]:
         points = await asyncio.to_thread(restore_fs.list_restore_points, self._settings)
-        evicted = 0
-        if self._restore_repo is not None:
-            evicted = len(await self._restore_repo.list_point_evictions())
         return {
             "total": len(points),
             "manual": sum(1 for p in points if p.get("phase") == restore_fs.PHASE_MANUAL),
             "marked": sum(1 for p in points if bool(p.get("evict_requested_at"))),
-            "evicted": evicted,
             # 批次 9 / R-028-18：当前生效的代数上限（配置键优先，缺键回落部署缺省）
             "keep_count": await resolve_keep_count(self._config, self._settings),
             "keep_count_max": RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,

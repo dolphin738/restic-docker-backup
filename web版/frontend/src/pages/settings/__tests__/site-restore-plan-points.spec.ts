@@ -649,7 +649,7 @@ describe('打磨 #10：三态只看机读码，文案全走 i18n', () => {
   })
 })
 
-describe('M1 存储清理：恢复点打标 / 撤销 / 墓碑行', () => {
+describe('M1 存储清理：恢复点打标 / 撤销 / 状态渲染', () => {
   const point = (overrides: Record<string, unknown> = {}) => ({
     point_id: '20261112T010000Z-aaa111',
     created_at: '2026-11-12T01:00:00Z',
@@ -694,16 +694,18 @@ describe('M1 存储清理：恢复点打标 / 撤销 / 墓碑行', () => {
     wrapper.unmount()
   })
 
-  it('反向：可回滚点与墓碑行都不给打标入口；墓碑显示「已被淘汰」', async () => {
+  it('反向：可回滚点不给打标入口；列表不再渲染「已被淘汰」墓碑态', async () => {
     mocks.points = [
       point({ point_id: 'p-available', status_code: 'available', can_request_evict: false }),
+      // 墓碑功能已移除：即便后端残留 evicted 码，也只回退到不可用态，不显示「已被淘汰」
       point({ point_id: 'p-evicted', status_code: 'evicted', can_request_evict: false, unit_names: [] }),
     ]
     const wrapper = mountPoints()
     await flushPromises()
     expect(wrapper.findAll('[data-testid="point-evict-toggle"]')).toHaveLength(0)
     expect(wrapper.findAll('[data-testid="point-rollback"]')).toHaveLength(1)
-    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.pointStatus.evicted)
+    expect(wrapper.text()).not.toContain('已被淘汰')
+    expect(wrapper.text()).toContain(zhCN.settings.siteRestore.pointStatus.unavailable)
     expect(wrapper.find('[data-testid="points-marked-hint"]').exists()).toBe(false)
     expect(mocks.evictCalls).toHaveLength(0)
     wrapper.unmount()

@@ -490,7 +490,8 @@ RETENTION_RCLONE_ARCHIVE_DAYS_DEFAULT = 365
 RETENTION_REPO_PASSFILE_DAYS_KEY = "retention.repo_passfile_days"
 RETENTION_REPO_PASSFILE_DAYS_DEFAULT = 30
 
-# M1 存储清理（《存储清理与保留策略设计》v1.1 §3.1/§3.2）：两个此前无清理入口/维度不全的面。
+# M1 存储清理（现行规格：`docs/架构设计文档.md` §7.6d「存储清理与保留」）：两个此前无清理入口/维度不全的面。
+# 原方案源《存储清理与保留策略设计》v1.1 §3.1/§3.2 已于 2026-11-14 归档（`docs/archive/`），此处仅留指路。
 # - site_restore_runs_days：apply / 回滚作业行保留天数（缺省 90，对齐 jobs_days）；
 # - site_restore_points_days：恢复点目录按 created_at 的保留天数（缺省 30）。
 # 两者一律 ``<=0`` = 不启用自动清理（fail-safe，与 retention.audit_days 同语义）。
@@ -499,7 +500,7 @@ RETENTION_SITE_RESTORE_RUNS_DAYS_DEFAULT = 90
 RETENTION_SITE_RESTORE_POINTS_DAYS_KEY = "retention.site_restore_points_days"
 RETENTION_SITE_RESTORE_POINTS_DAYS_DEFAULT = 30
 
-# 恢复点墓碑 reason 短码（迁移 0012 / §3.2.4）：只记为什么被淘汰，不记任何内容或路径。
+# 恢复点淘汰 reason 短码（审计 reasons 汇总用）：只记为什么被淘汰，不记任何内容或路径。
 EVICT_REASON_KEEP_COUNT = "keep_count"    # 代数挤占
 EVICT_REASON_AGE = "age"                 # 超出保留天数
 EVICT_REASON_MARKED = "marked"           # 人工打标后由每日周期复核删除

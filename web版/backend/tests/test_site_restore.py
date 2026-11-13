@@ -577,7 +577,7 @@ def test_evict_keeps_three_generations(tmp_path, monkeypatch):
     ]
     evicted = restore_fs.evict_restore_points(settings)
 
-    # M1：淘汰结果升级为 PointEviction（多带 reason / phase_at_evict 供墓碑落库），
+    # M1：淘汰结果为 PointEviction（多带 reason / phase_at_evict 供审计 reasons 汇总），
     # 被删的 id 顺序与旧口径一致。
     assert [item.point_id for item in evicted] == [ids[0]]  # 目录按 point_id 倒序，最早的最先淘汰
     assert evicted[0].reason == EVICT_REASON_KEEP_COUNT

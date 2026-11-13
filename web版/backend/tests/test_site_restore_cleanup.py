@@ -3,9 +3,9 @@
 守护口径（设计 v1.1 §3.1/§3.2/§6.3）：
 1. ``manual`` 事故现场双豁免——不因代数被挤掉、也不因超期被删；
 2. ``site_restore_runs`` 的 ``running`` / ``pending`` 行永不被保留期清理；
-3. 「最新 N 代 **∪** 保留天数内」是**并集**，只超一个维度的点不动；两个都超才删且写墓碑；
+3. 「最新 N 代 **∪** 保留天数内」是**并集**，只超一个维度的点不动；两个都超才删；
 4. ``marked`` 点非周期路径不删、周期内复核 state.json 后删且留审计、撤销后不删；
-5. 墓碑落独立表——runs 被清 90 天后墓碑仍在（不落错表）；
+5. 墓碑功能已整体移除——迁移 0012 的表保留为空表，代码不再读写；
 6. 两个 ``retention.*_days <= 0`` 时零删除（fail-safe）。
 
 真机接线证据：本文件用**真 Database / 真 RestoreRepo / 真 RetentionService.cleanup_once**
@@ -98,6 +98,14 @@ def _exists(env, pid: str) -> bool:
     return (restore_fs.points_root(env.settings) / pid).is_dir()
 
 
+async def _tombstone_rows(env) -> int:
+    """墓碑功能已整体移除：迁移 0012 的表仍在，但代码不再写入，行数恒为 0。"""
+    row = await env.db.fetch_one(
+        "SELECT COUNT(*) AS total FROM site_restore_point_evictions"
+    )
+    return int(row["total"])
+
+
 async def _seed_run(env, run_id: str, *, status: str, created_at: str) -> None:
     await env.db.write(
         "INSERT INTO site_restore_runs (id, kind, status, plan_fingerprint, "
@@ -109,7 +117,7 @@ async def _seed_run(env, run_id: str, *, status: str, created_at: str) -> None:
 
 async def _evict(env, *, periodic: bool, points_days: int = 30) -> list[str]:
     return await site_restore_cleanup.evict_points(
-        repo=env.repo, settings=env.settings, audit=env.audit,
+        settings=env.settings, audit=env.audit,
         periodic=periodic, points_days=points_days, now=NOW,
     )
 
@@ -129,7 +137,7 @@ async def test_1_manual_survives_generation_and_age_eviction(tmp_path):
         env.settings, points_days=30, now=NOW, periodic=True
     ) == []  # 周期：代数 ∪ 时间
     assert _exists(env, "p01")
-    assert await env.repo.list_point_evictions() == []
+    assert await _tombstone_rows(env) == 0
     await env.db.close()
 
 
@@ -154,10 +162,10 @@ async def test_2_active_runs_never_deleted(tmp_path):
     await env.db.close()
 
 
-# ---------------------------------------------------------------- ③ 并集保留 + 墓碑
+# ---------------------------------------------------------------- ③ 并集保留 + 不写墓碑
 
-async def test_3_aged_and_out_of_generation_is_evicted_with_tombstone(tmp_path):
-    """验收 ③：两个维度都超才删，写墓碑 + 留一条 purge 审计，列表派生 evicted 行。"""
+async def test_3_aged_and_out_of_generation_is_evicted_without_tombstone_row(tmp_path):
+    """验收 ③：两个维度都超才删，目录被删 + purge 审计仍在，列表不出现 evicted 行。"""
     env = await _env(tmp_path)
     _point(env, "p04", age_days=1)
     _point(env, "p03", age_days=2)
@@ -166,11 +174,7 @@ async def test_3_aged_and_out_of_generation_is_evicted_with_tombstone(tmp_path):
 
     assert await _evict(env, periodic=True) == ["p01"]
     assert not _exists(env, "p01")
-    tombs = await env.repo.list_point_evictions()
-    assert len(tombs) == 1
-    assert tombs[0]["point_id"] == "p01"
-    assert tombs[0]["reason"] == EVICT_REASON_AGE
-    assert tombs[0]["phase_at_evict"] == restore_fs.PHASE_COMMITTED
+    assert await _tombstone_rows(env) == 0  # 墓碑功能已移除：不再写表
 
     rows, total = await env.audit.query(action=AUDIT_RESTORE_POINT_PURGE)
     assert total == 1
@@ -179,8 +183,9 @@ async def test_3_aged_and_out_of_generation_is_evicted_with_tombstone(tmp_path):
     # S3：审计 detail 不含目录路径 / 包原文 / 凭据字样
     assert "/data" not in detail and "password" not in detail
 
-    listed = site_restore_rollback.list_points(env.settings, evictions=tombs)
-    assert any(row["status_code"] == site_restore_rollback.POINT_EVICTED for row in listed)
+    listed = site_restore_rollback.list_points(env.settings)
+    assert not any(row["status_code"] == "evicted" for row in listed)
+    assert "p01" not in {row["point_id"] for row in listed}
     await env.db.close()
 
 
@@ -214,9 +219,7 @@ async def test_4_marked_only_deleted_in_daily_cycle_with_audit_and_undo(tmp_path
 
     assert await _evict(env, periodic=True) == ["p01"]
     assert not _exists(env, "p01")
-    tombs = await env.repo.list_point_evictions()
-    assert tombs[0]["reason"] == EVICT_REASON_MARKED
-    assert tombs[0]["phase_at_evict"] == restore_fs.PHASE_MANUAL
+    assert await _tombstone_rows(env) == 0  # 不再写墓碑
     rows, total = await env.audit.query(action=AUDIT_RESTORE_POINT_PURGE)
     assert total == 1 and EVICT_REASON_MARKED in (rows[0].detail or "")
 
@@ -241,14 +244,15 @@ async def test_4b_recheck_refuses_marked_point_with_changed_phase(tmp_path):
 
     assert await _evict(env, periodic=True) == []
     assert _exists(env, "p01")
-    assert await env.repo.list_point_evictions() == []
+    assert await _tombstone_rows(env) == 0
     await env.db.close()
 
 
-# ---------------------------------------------------------------- ⑤ 墓碑独立表
+# ---------------------------------------------------------------- ⑤ 墓碑表不再写入
 
-async def test_5_tombstone_survives_run_purge(tmp_path):
-    """验收 ⑤：同一次 ``cleanup_once`` 清掉 100 天前的 runs 行，墓碑仍在。"""
+async def test_5_no_tombstone_written_after_run_purge(tmp_path):
+    """验收 ⑤：同一次 ``cleanup_once`` 清掉 100 天前的 runs 行、删掉超期恢复点，
+    墓碑表仍为空（功能移除后代码不再写墓碑）。"""
     env = await _env(tmp_path)
     _point(env, "p04", age_days=1)
     _point(env, "p03", age_days=2)
@@ -260,8 +264,7 @@ async def test_5_tombstone_survives_run_purge(tmp_path):
 
     assert not _exists(env, "p01")
     assert (await env.db.fetch_one("SELECT id FROM site_restore_runs WHERE id = 'r-old-ok'")) is None
-    tombs = await env.repo.list_point_evictions()
-    assert len(tombs) == 1 and tombs[0]["point_id"] == "p01"
+    assert await _tombstone_rows(env) == 0
     await env.db.close()
 
 
@@ -282,7 +285,7 @@ async def test_6_days_disabled_means_zero_deletion(tmp_path):
 
     assert all(_exists(env, pid) for pid in ("p04", "p03", "p02", "p01"))
     assert (await env.db.fetch_one("SELECT id FROM site_restore_runs WHERE id = 'r-old-ok'")) is not None
-    assert await env.repo.list_point_evictions() == []
+    assert await _tombstone_rows(env) == 0
     _, total = await env.audit.query(action=AUDIT_RESTORE_POINT_PURGE)
     assert total == 0
     await env.db.close()
@@ -357,7 +360,7 @@ async def test_keep_count_config_drives_daily_and_apply_eviction(tmp_path):
     # ② apply / 回滚用的非周期路径同样读配置键
     _point(env, "p05", age_days=100)
     removed = await site_restore_cleanup.evict_points(
-        repo=env.repo, settings=env.settings, audit=env.audit, config=env.config,
+        settings=env.settings, audit=env.audit, config=env.config,
         periodic=False, now=NOW,
     )
     assert removed == ["p03"]

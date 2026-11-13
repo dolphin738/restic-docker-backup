@@ -55,7 +55,7 @@ const mocks = vi.hoisted(() => ({
   listCalls: [] as number[],
   cleanupCalls: [] as Array<{ name: string; dry_run: boolean }>,
   items: [] as Array<Record<string, unknown>>,
-  summary: { total: 0, manual: 0, marked: 0, evicted: 0, keep_count: 3, keep_count_max: 20 } as Record<string, number>,
+  summary: { total: 0, manual: 0, marked: 0, keep_count: 3, keep_count_max: 20 } as Record<string, number>,
   configPatches: [] as Array<Record<string, string | null>>,
   dryRunResult: null as Record<string, unknown> | null,
   realResult: null as Record<string, unknown> | null,
@@ -120,7 +120,7 @@ beforeEach(() => {
   mocks.listCalls.length = 0
   mocks.cleanupCalls.length = 0
   mocks.items = allItems()
-  mocks.summary = { total: 6, manual: 2, marked: 1, evicted: 3, keep_count: 3, keep_count_max: 20 }
+  mocks.summary = { total: 6, manual: 2, marked: 1, keep_count: 3, keep_count_max: 20 }
   mocks.configPatches.length = 0
   mocks.dryRunResult = dryRunResult()
   mocks.realResult = {

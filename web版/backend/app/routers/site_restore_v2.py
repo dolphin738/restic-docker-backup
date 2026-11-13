@@ -481,11 +481,9 @@ def _sse_frame(event: str, data: dict[str, Any], event_id: int) -> str:
     dependencies=_PROTECTED,
 )
 async def list_restore_points(request: Request) -> list[SiteRestorePointOut]:
-    # M1：墓碑行由仓储注入（本层不碰 SQL），列表把「已被淘汰」作为真实行回给 UI，
-    # 不再让前端靠「曾见过但已不在列表」臆测。磁盘真值优先，同 id 不重复。
-    evictions = await _run_repo(request).list_point_evictions()
+    # 列表完全由磁盘真值决定：被淘汰的目录不再显示，也不另造「已被淘汰」行。
     rows = await asyncio.to_thread(
-        site_restore_rollback.list_points, request.app.state.settings, evictions=evictions
+        site_restore_rollback.list_points, request.app.state.settings
     )
     return [SiteRestorePointOut(**row) for row in rows]
 
@@ -539,10 +537,7 @@ async def request_point_eviction(
             "恢复点状态不可读，请刷新列表后重试",
             data={"reason": "point_state_unreadable", "point_id": point_id},
         )
-    evictions = await _run_repo(request).list_point_evictions()
-    rows = await asyncio.to_thread(
-        site_restore_rollback.list_points, settings, evictions=evictions
-    )
+    rows = await asyncio.to_thread(site_restore_rollback.list_points, settings)
     row = next((item for item in rows if item["point_id"] == point_id), None)
     if row is None:  # 打标成功却读不回来：不静默返回空行
         raise NotFoundError(

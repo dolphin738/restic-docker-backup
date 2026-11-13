@@ -32,7 +32,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,7 +55,6 @@ POINT_AVAILABLE = "available"
 POINT_USED = "used"
 POINT_UNAVAILABLE = "unavailable"
 POINT_MARKED = "marked"      # M1：manual 点已人工打标，待每日周期复核删除
-POINT_EVICTED = "evicted"    # M1：目录已淘汰（由墓碑表派生，不再是「点开就 404」）
 
 
 @dataclass
@@ -134,21 +132,15 @@ def _point_state(settings: Any, point_id: str) -> dict[str, Any] | None:
     return point
 
 
-def list_points(
-    settings: Any,
-    *,
-    evictions: Sequence[Mapping[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
+def list_points(settings: Any) -> list[dict[str, Any]]:
     """恢复点列表（R-028-07）：时间 / 短码 / 涉及单元**显示名** / 状态。
 
     状态映射：`phase=committed` + `status=available` → `available`；`status=used`
     → `used`（目录保留、`phase` 仍为 committed，避免启动期误判为未收敛点）；
     `phase=manual` 且已打标 → `marked`（第 5 个机读码，不新增 phase）。
 
-    M1：被淘汰的目录已不存在，改由**墓碑表**（迁移 0012）派生 `evicted` 行，
-    不再靠前端「曾见过但已不在列表」臆测。墓碑行只有短码与淘汰时间，其余
-    显示字段一律置空 / 中性，不伪造单元名或指纹。``evictions`` 由路由从
-    ``RestoreRepo.list_point_evictions()`` 注入，本函数保持纯同步、不碰 DB。
+    列表完全由**磁盘真值**决定：被淘汰的目录已不存在，不再出现在列表中，
+    也不另造「已被淘汰」行。本函数保持纯同步、不碰 DB。
     """
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -179,22 +171,6 @@ def list_points(
                 "kind": row.get("kind"),
                 "evict_requested_at": str(requested_at) if requested_at else None,
                 "can_request_evict": can_evict,
-            }
-        )
-    for row in evictions or ():
-        pid = str(row["point_id"])
-        if pid in seen:
-            continue  # 目录仍在（例如手工重建同名目录）：磁盘真值优先
-        out.append(
-            {
-                "point_id": pid,
-                "created_at": str(row.get("evicted_at") or "") or None,
-                "manifest_short": None,
-                "unit_names": [],
-                "status_code": POINT_EVICTED,
-                "kind": None,
-                "evict_requested_at": None,
-                "can_request_evict": False,
             }
         )
     return out
@@ -323,9 +299,8 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
             restore_fs.mark_restore_point, settings, new_point_id,
             phase=restore_fs.PHASE_COMMITTED, status=STATUS_AVAILABLE,
         )
-        # M1：走编排层补墓碑 + restore_point.purge 审计（非周期路径跳过 manual / marked）。
+        # M1：走编排层埋 restore_point.purge 审计（非周期路径跳过 manual / marked）。
         report.evicted = await site_restore_cleanup.evict_points(
-            repo=RestoreRepo(app.state.db),
             settings=settings,
             audit=getattr(app.state, "audit", None),
             config=getattr(app.state, "config_repo", None),

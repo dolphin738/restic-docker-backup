@@ -956,10 +956,9 @@ async def apply_site_restore(
             restore_fs.mark_restore_point, settings, point_id,
             phase=restore_fs.PHASE_COMMITTED, status="available",
         )
-        # M1：淘汰改走编排层——同一个 rmtree 出口之外补墓碑与 restore_point.purge
+        # M1：淘汰改走编排层——同一个 rmtree 出口之外埋 restore_point.purge
         # 审计；非周期路径只按代数淘汰，manual / marked 一律跳过。
         await site_restore_cleanup.evict_points(
-            repo=RestoreRepo(app.state.db),
             settings=settings,
             audit=getattr(app.state, "audit", None),
             config=getattr(app.state, "config_repo", None),
