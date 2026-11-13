@@ -972,14 +972,37 @@ _FAILURE_HINTS: tuple[tuple[tuple[str, ...], str, str], ...] = (
 )
 
 
+# 超时被杀时**仍然可信**的网络信号（实测 restic 0.19.1：端点拒绝连接时它自己
+# 会无限重试、永不退出，我们只能在超时后 SIGKILL，此时退出码只剩 -1）。
+# 刻意**不含** ``i/o timeout``——那是超时语义本身，混进来会把慢后端误报成网络不通。
+_TIMEOUT_NETWORK_HINTS: tuple[str, ...] = (
+    "connection refused",
+    "no such host",
+    "network is unreachable",
+    "no route to host",
+    "connection reset",
+    "tls handshake",
+)
+
+
+def _has_timeout_network_hint(lines: list[str]) -> bool:
+    """超时前是否已出现明确的网络层错误（用于把「超时」细分为「网络不可达」）。"""
+    joined = "\n".join(lines).lower()
+    return any(hint in joined for hint in _TIMEOUT_NETWORK_HINTS)
+
+
 def failure_kind(exit_code: int, lines: list[str]) -> str:
     """把探测失败归到**结构化分类**（供 UI 判定该给哪个动作，不必匹配中文文案）。
 
+    ``exit_code == -1`` 表示被超时终止，但**不代表原因就是慢**：restic 对拒绝连接
+    的端点会持续重试到被杀，此时输出里已有明确网络错误。因此 -1 仍先按网络信号
+    归类，否则会把「端点不通」误导成「探测超时」，让排查走向凭据 / 容器。
+
     Returns:
-        ``FAILURE_KIND_*`` 之一；无命中（含退出码 -1 超时）分别为 unknown / timeout。
+        ``FAILURE_KIND_*`` 之一；-1 且无网络信号为 timeout，其余无命中为 unknown。
     """
     if exit_code == -1:
-        return FAILURE_KIND_TIMEOUT
+        return FAILURE_KIND_NETWORK if _has_timeout_network_hint(lines) else FAILURE_KIND_TIMEOUT
     joined = "\n".join(lines).lower()
     for keywords, kind, _reason in _FAILURE_HINTS:
         if any(keyword in joined for keyword in keywords):
@@ -999,6 +1022,12 @@ def failure_reason(exit_code: int, lines: list[str], timeout_seconds: float | No
         中文原因文案（锁残留 / 凭据缺失 / 仓库未初始化 / 网络不可达 / 原始退出码 + 首条错误）。
     """
     if exit_code == -1:
+        if _has_timeout_network_hint(lines):
+            tried = (
+                f"重试至 {timeout_seconds:g}s 超时被杀" if timeout_seconds
+                else "重试至被超时终止"
+            )
+            return f"网络不可达或端点错误（端点持续拒绝连接，restic {tried}）"
         if timeout_seconds:
             return f"restic 探测超时（超过 {timeout_seconds:g}s）"
         return "restic 探测超时"
