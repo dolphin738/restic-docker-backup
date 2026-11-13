@@ -9,10 +9,31 @@
 - **`R-028-18` 代数可配**：新配置键 `retention.site_restore_keep_count`（缺省 3、上限 20、`0` = 不按代数淘汰）；`routers/config.py` 键级校验（非整数/超上限 422）；读侧 `site_restore_cleanup.resolve_keep_count()` 唯一入口，缺键 / 非法 / 越界一律 WARNING 回落缺省**不抛错**，周期清理 / apply / 回滚三处共用；E83 `restore_points_summary` 增 `keep_count` + `keep_count_max`（前端 InputNumber 上限不硬编码）；设置页「存储与清理」增「保留代数」控件。
 - **`R-028-14` 引导文案**：点「自动加入」的必需依赖时，脚注**同节点换文案**给「「X」是「Y」的必需依赖…请一并取消「Y」」（不新增节点 → 下方内容不被顶走），行 tooltip 同源；勾选态不被改动，一并取消父项后引导自动消失。中英双份。
 - **`R-028-16` 取消后的清理**：包摘要删除「是否签名」行（6 项 + 自动加入项 = 7 行），`sitePackSummary` 不再派生 `signed`；断言正文**不含**「签名 / Signature」，包内即使带 `signature` 键也不得出现「已签名」。
-- **ADR 0004 四项实测回填（用生产代码路径，非推断）**：①plan 计算段 3/10/30/200 单元 = **114 / 123 / 118 / 125 ms**（Argon2id `m=65536,t=3` 占 ~110 ms，几乎与 N 无关）+ DB probe **4.35 ms p50**（开发库副本）→ 「N>200 改异步」**不成立**；②包体积 **9.2 KiB / 45 KiB / 147 KiB / 1.0 MiB**（3/10/30/200 单元），64 MiB 上限余量 64×，4 MiB 切分**不触发**；③恢复点 5000 条 `jobs` 旧行一代 **921 KiB**（`db.json` 密文占 99.7%）→ 3 代 ≤ 2.8 MB，**不需降份数**；④restic 0.19.1 三分类实测**两稳一不稳**：口令错（exit 12）/ 仓库不存在（exit 10）归类正确，**「端点拒绝连接」因 restic 自身持续重试不退出，被 `failure_kind(-1)` 归为 `timeout` 而非 `network`** —— 缺口已登记 ADR（修法：timeout 分支先扫关键词），**本批不改代码**，留独立小批（会动既有失败分类断言）。
+- **ADR 0004 四项实测回填（用生产代码路径，非推断）**：①plan 计算段 3/10/30/200 单元 = **114 / 123 / 118 / 125 ms**（Argon2id `m=65536,t=3` 占 ~110 ms，几乎与 N 无关）+ DB probe **4.35 ms p50**（开发库副本）→ 「N>200 改异步」**不成立**；②包体积 **9.2 KiB / 45 KiB / 147 KiB / 1.0 MiB**（3/10/30/200 单元），64 MiB 上限余量 64×，4 MiB 切分**不触发**；③恢复点 5000 条 `jobs` 旧行一代 **921 KiB**（`db.json` 密文占 99.7%）→ 3 代 ≤ 2.8 MB，**不需降份数**；④restic 0.19.1 三分类实测**两稳一不稳**：口令错（exit 12）/ 仓库不存在（exit 10）归类正确，**「端点拒绝连接」因 restic 自身持续重试不退出，被 `failure_kind(-1)` 归为 `timeout` 而非 `network`** —— 缺口当场登记 ADR，**已由紧随的独立小批修复（见下一段）**。
 - **门禁**：`verify_redlines.sh` **19/19**、`ruff check` 全通过、后端全量 `pytest` **1627 passed**（522 s）、`vue-tsc --noEmit` **0 error**、前端全量 `vitest` **73 files / 711 tests passed**（含相关 4 个 spec 70 条）、契约重生后 **paths 85 / schemas 131 不变**（仅 `RestorePointsSummary` 内 +2 字段）。
 - **文档落点**：核查报告新增 **§9.11**（逐项落点 + 判据 + 差异登记）并回填 §1 三行状态；PRD `R-028-12/14/18` 改 ✅；ADR 0004「待补充」1–4 换成实测数字（5、7 明确标「未测」）；设计方案 §6 更新代数键与实测体积；交接文档 §7 同步。
-- **仍未做**：批次 9 的**浏览器真机探针**（`e2e/` 未跑新交互；UI 由 vitest + vue-tsc 覆盖）、`m=256m` 低内存容器 Argon2 实测、文案终稿走查；工作树**未提交**（按纪律 AI 不自行 commit）。
+- **仍未做（本段记录时点）**：批次 9 的**浏览器真机探针**、`m=256m` 低内存容器 Argon2 实测、文案终稿走查——**这三项已由紧随的「真机取证」段补齐**（含两个由此暴露的缺陷修复）。按 owner 指令已于同日提交（5 个 commit，**未 push**）。
+
+**restic 失败分类修复：端点拒连不再误报为「探测超时」（2026-11-13，后端小批）**
+
+> 来源 = 上一段 ADR 实测暴露的缺口。owner 指令「提交 → 修网络误报 → 补取证」。
+
+- **根因**：restic 0.19.1 对拒绝连接的端点**自己无限重试、永不退出**，只能超时 SIGKILL，退出码因此变成 `-1`；而 `failure_kind()` 见 `-1` 直接 `return timeout`，从不看已采集的输出 —— 输出里 `connect: connection refused` 其实已经出现好几行。
+- **修法**：`restic.py` 新增 `_TIMEOUT_NETWORK_HINTS`（`connection refused` / `no such host` / `network is unreachable` / `no route to host` / `connection reset` / `tls handshake`）与 `_has_timeout_network_hint()`；`exit_code == -1` 时先按该组归类，命中 → `network`，未命中才回 `timeout`。**刻意排除 `i/o timeout`**：它本身就是超时语义，纳入会把慢后端误报成网络不通，属于把误判方向调反。
+- **文案**：`failure_reason()` 在 -1 且命中网络信号时给「网络不可达或端点错误（端点持续拒绝连接，restic 重试至 30s 超时被杀）」，既指出排查方向又保留「是我们杀了它」这一事实，不再只报「探测超时」。
+- **验证**：新增 `tests/test_restic_failure_kind.py` **8 条**（拒连→`network` / 空输出→`timeout` / 仅 `i/o timeout`→`timeout` / DNS 与无路由→`network` / 非 -1 分类不变 / `ProbeResult.kind()` 同源 / 两条文案）；相关 **131 条**（`test_repos` / `test_repo_backends` / `test_site_restore_apply` / `test_restore_repo`）全绿、`ruff` 净；**真机复验** `rest:http://127.0.0.1:59999/` → `failure_kind=network`、文案正确，且 restic 已自行把 URL 内口令打成 `***`。
+- **影响面**：`E17/E18/E29/E30` 与 apply 内 `_restic_probe` 的「存储不可达」文案从「探测超时」变为「网络或端点地址错误」，更贴近真实原因；**无契约变化**（`failure_kind` 取值集合未变，只是归类更准）。
+
+**真机取证 + 两个真缺陷修复（2026-11-13，owner 指令「补取证」）**
+
+> 收尾时还挂着三个空白：批次 9 新交互没有浏览器证据、`m=256m` 下 Argon2 未测、文案终稿未走查。本轮补齐，并因此抓到两个「单测 + 类型检查都抓不到」的缺陷。
+
+- **新探针 `e2e/p24-site-restore-batch9.cjs`（37/37 PASS）**：A 段量**布局**——并排两列 **548 / 548 px 等宽同排**、右列 13 条折到 10 行 +「还有 3 个」、三档 tag 取**计算样式**确认三种颜色、凭据只出「凭据 3 项」且全文无 `access_key` / `secret_key`、旧计数级 `existing` 仍可展开、1440 / 390 展开后 `overflow=0`；B 段量**控件契约**——初值取后端 `keep_count`、填 99 被夹到后端下发的 `keep_count_max`（前端不硬编码）、保存只发 `PUT /api/config`；C 段量**依赖引导**——取消必需依赖后勾选态不变、行转置灰、同一次点击即出「请一并取消 X」、tooltip 与脚注同源、取消父项后复原。
+- **既有 p23 回归 72/72 PASS**：批次 9 扩 `existing` 与批次 10 删签名行**没有打翻**它（前者靠 `taskCount()` 兼容计数级/名称级两种形状，后者 p23 只查「自动加入行」、不查总行数）。
+- **Argon2 低内存实测（ADR 待补充第 5 项收口）**：项目镜像 + 逐档 `--memory`，**峰值 RSS 78.0 MiB**、单次 114–152 ms；`256m` / `128m` / `96m` / `80m` 全 PASS，**`72m` 被 OOM 杀（exit 137）**。→ 下界 ≈ 78 MiB，`256m` 有 3.3× 余量，**不需要降 `m=32 MiB`**。
+- **修复缺陷 1（依赖引导真机不可达）**：自动加入项的 `n-checkbox` 是 `disabled`，所以「点它 → 给引导」这条分支**用户永远触发不了**（只剩 `title` 悬停）。真机触发点其实是**取消的那一下**——闭包会立刻把该项带回（勾选态不变、行转置灰），那一刻必须解释「为什么没取消」。改 `toggleUnit`：`selected` 更新后读重算过的 `autoAdded`，仍命中就设 `attemptedDependency`；补 vitest 用例（`r2 → r1` 反向边直击该路径）。
+- **修复缺陷 2（图例噪音）**：`global` / `admin` 行没有任务名列表却仍渲染三档图例 → 改为 `v-if="diffRows(row).length"`。
+- **仍未走查**：三段式旧包文案、信封两句——需要一份 v2 旧包样本（当前无 fixture），已在 ADR 0004 明标「不得按已定稿引用」。
 
 **`manual` 处置口径定稿：首选幂等重放（2026-11-13，纯文档）**
 
