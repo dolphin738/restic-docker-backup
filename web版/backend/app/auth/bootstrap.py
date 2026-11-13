@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -54,6 +55,15 @@ class LockState:
     locked: bool
     retry_after: int
     locked_until: str | None
+
+
+def _verify_any(plain: str, candidates: list[str | None]) -> bool:
+    """批量校验旧密码（同步纯函数；C4/L3 由调用方 ``to_thread`` 卸载）。
+
+    ``password.py`` 保持同步契约不变——把 async 引进那里会破坏既有单测与
+    ``hash_password`` / ``verify_password`` 的纯函数语义。
+    """
+    return any(password_mod.verify_password(plain, candidate) for candidate in candidates)
 
 
 class AdminAccountStore:
@@ -112,7 +122,7 @@ class AdminAccountStore:
     async def _create_with_random_password(self) -> tuple[AdminAccount, str]:
         """首次初始化：写入随机密码哈希（password_hash 与 bootstrap_password_hash 同值）。"""
         plain = password_mod.generate_random_password()
-        hashed = password_mod.hash_password(plain)
+        hashed = await asyncio.to_thread(password_mod.hash_password, plain)
         now = utc_iso()
         await self._db.write(
             "INSERT INTO admin_account (id, password_hash, must_change, bootstrap_shown, "
@@ -133,7 +143,7 @@ class AdminAccountStore:
         容器重启不得清零，否则攻击者可用"重启"洗掉锁定状态。
         """
         plain = password_mod.generate_random_password()
-        hashed = password_mod.hash_password(plain)
+        hashed = await asyncio.to_thread(password_mod.hash_password, plain)
         await self._db.write(
             "UPDATE admin_account SET password_hash = ?, bootstrap_password_hash = ?, updated_at = ? WHERE id = 1",
             (hashed, hashed, utc_iso()),
@@ -298,7 +308,9 @@ class BootstrapService:
         candidates = [account.password_hash]
         if account.bootstrap_password_hash:
             candidates.append(account.bootstrap_password_hash)
-        if not any(password_mod.verify_password(old_password, candidate) for candidate in candidates):
+        # C4/L3：改密最多 verify×2 + hash×1（≈170 ms），全部搬出事件循环。
+        old_password_ok = await asyncio.to_thread(_verify_any, old_password, candidates)
+        if not old_password_ok:
             await self._audit.record(
                 "password.change_failed",
                 target="admin",
@@ -311,7 +323,8 @@ class BootstrapService:
         if new_password == old_password:
             raise ValidationError("新密码不能与旧密码相同")
 
-        await self._admin.apply_new_password(password_mod.hash_password(new_password))
+        new_hash = await asyncio.to_thread(password_mod.hash_password, new_password)
+        await self._admin.apply_new_password(new_hash)
         destroyed = 0
         if destroy_other_sessions is not None:
             destroyed = int(await destroy_other_sessions(current_token))

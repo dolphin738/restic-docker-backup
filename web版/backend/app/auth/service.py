@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -134,7 +135,12 @@ class AuthService:
         if account is None:
             raise InternalError("管理员账户未初始化")
 
-        if not password_mod.verify_password(password, account.password_hash):
+        # C4/L3：Argon2id verify 是同步 CPU 密集（本机实测 57.4 ms），整段卸载；
+        # password.py 保持同步纯函数，不在其内部引入 async。
+        password_ok = await asyncio.to_thread(
+            password_mod.verify_password, password, account.password_hash
+        )
+        if not password_ok:
             await self._admin.register_failure()
             await self._audit.record(
                 AUDIT_LOGIN_FAILED,

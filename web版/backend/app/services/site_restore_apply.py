@@ -762,7 +762,11 @@ async def apply_site_restore(
     # selected_unit_ids 由 W5 精确给出，未选单元一个 data 块都不读
     # （R-028-04 / ADR 0004 验收 test_apply_reads_only_selected_blocks）。
     selected_ids = list(entry.selected_unit_ids)
-    data_blocks = entry.opened.decrypt_blocks(selected_ids, roles=("data",))
+    # C4/L5：AES-GCM 全量解密是 CPU 密集，虽在后台 task 里，仍与 SSE / 其他请求
+    # 共享同一条事件循环——整段卸载到线程（与 plan 侧解 meta 块同纪律）。
+    data_blocks = await asyncio.to_thread(
+        entry.opened.decrypt_blocks, selected_ids, roles=("data",)
+    )
     write_set = _rebuild_write_set(entry, data_blocks)
     state = _merge_data_blocks(data_blocks)
     # D8（W11 删旧面时丢掉的步骤）：包内 config 是**明文**，而 ``replace_unit`` 收到什么

@@ -81,6 +81,7 @@ from app.services.crypto import CryptoProvider, EncryptionState
 from app.services.env_sync import load_credentials, sync_env_overrides, sync_env_repo_overrides
 from app.services.job_runner import JobRunner
 from app.services.log_control import apply_log_level
+from app.services.loop_lag import get_sampler
 from app.services.maintenance import MaintenanceService, build_items
 from app.services.maintenance_view import MaintenanceViewService
 from app.services.notifier import Notifier
@@ -503,9 +504,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 item.point_id, item.verdict, item.detail,
             )
 
+    # L4 观测：100 ms 采样的事件循环延迟（挂已有 /api/metrics，不新增端点）。
+    # RESTIC_LOOP_DEBUG=1 另开 asyncio 慢回调日志（仅 dev/CI；生产常开有开销），
+    # 它会把「Executing <Task…> took 0.134 s」直接点名到函数，补上 gauge 只说
+    # 「卡了」而不说「哪卡的」这一半。
+    lag_sampler = get_sampler()
+    lag_sampler.reset()
+    lag_sampler.start()
+    loop_debug = os.environ.get("RESTIC_LOOP_DEBUG") == "1"
+    if loop_debug:
+        _loop.set_debug(True)
+        _loop.slow_callback_duration = 0.05
+        logger.info("事件循环慢回调日志已开启（slow_callback_duration=0.05s）")
+
     try:
         yield
     finally:
+        await lag_sampler.stop()
+        if loop_debug:
+            _loop.set_debug(False)
         # 容器 stop 收尾（§4.3 时序）：先停调度（不再触发新任务）再收尾 restic 子进程
         await scheduler.shutdown()
         await job_runner.on_shutdown()

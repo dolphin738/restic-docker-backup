@@ -17,7 +17,8 @@ main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 
 纪律：S3（口令只在请求体、报告/审计/日志/异常零凭据）、S4/S5/S8（全挂鉴权 +
 首启门，SSE 与普通 API 同 cookie、无 query token）、A1（路由不碰 DB，作业现状经
-RestoreRepo.get_run）、C4（导出封包由 W4 内部 to_thread offload）。
+RestoreRepo.get_run）、C4（导出封包 / 预检解包整段 ``asyncio.to_thread`` offload；
+下载字节复用 ``canonical_json`` 单一口径，路由不再二次序列化）。
 W8 边界：旧 A 级端点 E70 inspect / E71 import 随本波下线，代码上不存在第二条
 恢复路径；旧服务文件与模型留 W11 物理处置。
 """
@@ -153,8 +154,11 @@ async def export_v3_pack(payload: SitePackExportRequest, request: Request) -> Re
         result="ok",
     )
     logger.info("v3 全站包已导出：units=%s blocks=%s", len(report.units), report.block_count)
+    # L2：复用导出侧已算好的 canonical_json 字节（pack_sha256 即它的 sha256）。
+    # 旧实现在这里 json.dumps(indent=1) 又序列化一遍：下载文件与 pack_sha256 /
+    # stage_upload 的暂存字节不是同一份东西，且缩进白白膨胀下载体积。
     return Response(
-        content=json.dumps(report.pack, ensure_ascii=False, indent=1),
+        content=report.raw,
         media_type="application/json",
         headers={
             "Content-Disposition": (

@@ -20,8 +20,12 @@ ERROR_STATUS 仍 34。故 plan 过期复用 409 JOB_CONFLICT + data{stale:["expi
 409 JOB_CONFLICT + data{active_jobs}；W8 立码时按 data 形状对齐替换即可。
 
 纪律：A1（DB 只读经 RestoreRepo.plan_probe）、S3（报告不含凭据值 / 条目 ID /
-config key 名 / 口令 / 包原文）、C8（时间语义只走 utils/time）；阻塞 IO 由调用方
-asyncio.to_thread 卸载（本模块的文件读取均为同步小 IO，由 W8 路由层统一 offload）。
+config key 名 / 口令 / 包原文）、C8（时间语义只走 utils/time）、**C4**：读暂存包 +
+Argon2id KDF + AES-GCM 解 meta 块整段收在 :func:`_open_staged_and_meta` 里，由
+:func:`plan_site_restore` 用 ``asyncio.to_thread`` 卸载——与导出侧
+``site_restore.export_site_pack`` 的 ``to_thread(build_v3_pack)`` 是同一把 KDF、
+同一条纪律（2026-11-13 L1：此前留在事件循环里，每次预检白卡 133.8 ms）。
+文件面探测（``_passfile_presence`` / ``_fs_blocker_inputs``）同样由本模块 offload。
 """
 
 from __future__ import annotations
@@ -503,6 +507,44 @@ def assert_plan_fresh(table: PlanTable, plan_fingerprint: str) -> PlanEntry:
     return entry
 
 
+def _open_staged_and_meta(
+    settings: Any,
+    pack_id: str,
+    password: str,
+    plan_table: PlanTable,
+) -> tuple[dict[str, Any], Any, dict[str, dict[str, bytes]], dict[str, dict[str, bytes]], Any]:
+    """同步段：读暂存包 → 解 envelope 拿 DEK → 解全部 meta 块。
+
+    **由调用方整段 ``asyncio.to_thread`` 卸载（C4）**：这里既有阻塞文件读 +
+    sha256，也有 Argon2id KDF（``m=64 MiB / t=3 / p=1``，本机实测 133.8 ms）
+    与 AES-GCM 全量解密。导出侧同一把 KDF 早在 ``to_thread(build_v3_pack)`` 内，
+    预检侧此前直接留在事件循环里——L1 修的正是这个不对称。
+
+    异常（暂存失联 404 / 包损坏 422 / 口令错 401 / 包结构非法 422）在线程里抛出后
+    由 ``await`` 原样传播到调用方，错误码与 ``data`` 形状逐字节不变。
+
+    Returns:
+        ``(pack, stage_info, unit_blocks, meta_blocks, opened)``。
+    """
+    staged = restore_fs.read_staged(settings, pack_id)
+    if staged is None:
+        message, reason = staged_loss(plan_table, pack_id)
+        raise NotFoundError(message, data={"reason": reason, "action": "reupload"})
+    raw, stage_info = staged
+    try:
+        pack = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise SitePackInvalidError("暂存包内容已损坏", data={"reason": "staged_corrupt"}) from exc
+
+    # 唯一解密点：open_pack 内部跑 Argon2id 派生 DEK；不自动解块。
+    opened = open_pack(pack, password)
+    # 解**全部 meta 块**：显示名 / 任务名 / 依赖边 / 计数（未选单元也要进正面清单）。
+    all_unit_ids = [unit["unit_id"] for unit in pack["manifest"]["units"]]
+    meta_blocks = opened.decrypt_blocks(all_unit_ids, roles=("meta",))
+    unit_blocks = {uid: {"meta": blocks.get("meta", b"")} for uid, blocks in meta_blocks.items()}
+    return pack, stage_info, unit_blocks, meta_blocks, opened
+
+
 # ---------------------------------------------------------------- 主入口
 
 
@@ -538,23 +580,11 @@ async def plan_site_restore(
     plan_table = table if table is not None else get_plan_table()
     plan_table.purge_expired()
 
-    # 1) 读暂存包（不落 /data；访问懒清扫；sha256 对齐 pack_sha256）
-    staged = restore_fs.read_staged(settings, pack_id)
-    if staged is None:
-        message, reason = staged_loss(plan_table, pack_id)
-        raise NotFoundError(message, data={"reason": reason, "action": "reupload"})
-    raw, stage_info = staged
-    try:
-        pack = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise SitePackInvalidError("暂存包内容已损坏", data={"reason": "staged_corrupt"}) from exc
-
-    # 2) 解 envelope 拿 DEK（唯一解密点；不自动解块）
-    opened = open_pack(pack, password)
-    # 3) 解**全部 meta 块**：显示名 / 任务名 / 依赖边 / 计数（未选单元也要进正面清单）
-    all_unit_ids = [unit["unit_id"] for unit in pack["manifest"]["units"]]
-    meta_blocks = opened.decrypt_blocks(all_unit_ids, roles=("meta",))
-    unit_blocks = {uid: {"meta": blocks.get("meta", b"")} for uid, blocks in meta_blocks.items()}
+    # 1–3) 读暂存包 / 解 envelope 拿 DEK / 解全部 meta 块：整段 offload（C4/L1）。
+    # 与导出侧共用同一把 Argon2id KDF，不能再让 133.8 ms 的同步段压在事件循环上。
+    pack, stage_info, unit_blocks, meta_blocks, opened = await asyncio.to_thread(
+        _open_staged_and_meta, settings, pack_id, password, plan_table
+    )
 
     # 4) 目标机现状（零写入、不写审计）
     probe = await RestoreRepo(app.state.db).plan_probe()

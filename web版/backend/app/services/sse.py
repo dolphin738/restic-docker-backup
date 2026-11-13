@@ -33,6 +33,27 @@ from app.services.parser import (
 )
 
 
+def _scan_offset(log_path: Path, start_line: int) -> tuple[int, int]:
+    """把行号游标换算成字节偏移（纯函数，不碰缓存）。
+
+    C4/L6：断线重连且缓存未命中时要逐行扫描整个日志（20 万行实测 53 ms），
+    **必须**由异步调用方 ``asyncio.to_thread`` 卸载。拆成无 ``self`` 的纯函数
+    就是为了让扫描在线程里跑、``_offset_cache`` 的写回留在事件循环线程，
+    避免跨线程改字典。
+    """
+    if start_line <= 0 or not log_path.exists():
+        return 0, 0
+    offset = 0
+    line_no = 0
+    with log_path.open("rb") as handle:
+        for raw in handle:
+            offset += len(raw)
+            line_no += 1
+            if line_no >= start_line:
+                break
+    return offset, line_no
+
+
 class SseChannel:
     """任务日志 → SSE 事件流的转换通道。"""
 
@@ -71,7 +92,13 @@ class SseChannel:
         """
         log_path = Path(job.log_path)
         start_line = max(0, int(last_event_id))
-        offset, line_no = self._resume(log_path, job.id, start_line)
+        cached = self._offset_cache.get((job.id, start_line))
+        if cached is not None:
+            offset, line_no = cached, start_line
+        else:
+            # C4/L6：缓存未命中的逐行扫描搬出事件循环；缓存写回仍在循环线程。
+            offset, line_no = await asyncio.to_thread(_scan_offset, log_path, start_line)
+            self._offset_cache[(job.id, line_no)] = offset
         last_activity = time.monotonic()
         snapshot_id = job.snapshot_id
         pending = ""
@@ -152,14 +179,9 @@ class SseChannel:
             return cached, start_line
         if not log_path.exists():
             return 0, 0
-        offset = 0
-        line_no = 0
-        with log_path.open("rb") as handle:
-            for raw in handle:
-                offset += len(raw)
-                line_no += 1
-                if line_no >= start_line:
-                    break
+        # 生产路径在 stream() 内走 to_thread(_scan_offset)；这里保留同步入口，
+        # 供既有单测直接验证换算结果（两条路径共用同一个纯函数，口径不分叉）。
+        offset, line_no = _scan_offset(log_path, start_line)
         self._offset_cache[(job_id, line_no)] = offset
         return offset, line_no
 

@@ -121,6 +121,10 @@ class ExportReport:
     units: tuple[str, ...]
     unit_names: tuple[str, ...]
     block_count: int
+    # canonical_json(pack) 的原字节：下载 / 暂存 / pack_sha256 的**唯一口径**。
+    # 路由不得再 json.dumps(indent=...) 另发一份——那会让下载文件与 pack_sha256
+    # 对不上，也让 stage_upload 重新序列化一次（2026-11-13 L2）。
+    raw: bytes
 
 
 def _app_version() -> str:
@@ -827,6 +831,16 @@ def _filter_state_to_selection(
 # ---------------------------------------------------------------- 导出总入口
 
 
+def _serialize_v3_pack(pack: dict[str, Any]) -> tuple[bytes, str]:
+    """确定性序列化 + sha256（C4：与封包同批 offload，不在循环里再算一遍）。
+
+    ``canonical_json`` 是「所有哈希与暂存落盘字节的唯一口径」（pack_v3.py:98）；
+    下载响应必须复用这里产出的 ``raw``，而不是另做一次带缩进的 ``json.dumps``。
+    """
+    raw = canonical_json(pack)
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
 async def export_site_pack(
     app: Any,
     password: str,
@@ -950,7 +964,10 @@ async def export_site_pack(
         inclusion_reasons=reasons,
         block_max_bytes=int(app.state.settings.site_pack_block_max_bytes),
     )
-    raw = canonical_json(pack)
+    # C4/L2：canonical_json + sha256 同批卸载，产出的 raw 直接作为下载字节复用
+    # （旧实现路由又 json.dumps(indent=1) 全量序列化一次，既重复劳动、又让下载
+    #  文件与 pack_sha256 / 暂存字节不是同一份东西）。
+    raw, pack_sha = await asyncio.to_thread(_serialize_v3_pack, pack)
     # fail-closed ④ 单包上限（与上传侧同口径：走 settings，常量只作默认值）
     limit = int(app.state.settings.site_pack_max_bytes or SITE_PACK_MAX_BYTES)
     if len(raw) > limit:
@@ -966,10 +983,11 @@ async def export_site_pack(
         pack=pack,
         manifest_short=short,
         manifest_sha256=manifest_sha256(pack["manifest"]),
-        pack_sha256=hashlib.sha256(raw).hexdigest(),
+        pack_sha256=pack_sha,
         units=unit_ids,
         unit_names=unit_names,
         block_count=len(pack["blocks"]),
+        raw=raw,
     )
 
 

@@ -25,6 +25,7 @@ from typing import Any
 
 from app.constants import REPORTS_MAX_DAYS
 from app.db.repositories.job_repo import Job, JobRepo
+from app.services.loop_lag import get_sampler
 from app.utils.time import now_utc, parse_iso, resolve_timezone, utc_iso
 
 METRIC_PREFIX = "restic_web"
@@ -189,6 +190,28 @@ def render_prometheus(snapshot: MetricsSnapshot) -> str:
             f"{METRIC_PREFIX}_backup_last_skipped_files",
             last_skipped,
             "最近一次终态 backup 的跳过文件数（R-012 skipped；无历史为 -1）",
+        )
+    )
+    # L4：事件循环调度延迟（100 ms 采样 / 60 s 窗口）。渲染时从进程内采样器取快照，
+    # 不改 MetricsSnapshot 结构（既有测试与 pull 模型都保持原样）；未启动/无样本
+    # 时三个分位均为 -1，samples=0 可据此区分「没采到」与「真的没延迟」。
+    lag = get_sampler().snapshot()
+    parts.append(
+        _family(
+            f"{METRIC_PREFIX}_event_loop_lag_seconds",
+            "事件循环调度延迟（秒；100 ms 采样 / 60 s 窗口；无样本为 -1）",
+            [
+                ({"quantile": "0.5"}, lag.p50),
+                ({"quantile": "0.99"}, lag.p99),
+                ({"quantile": "max"}, lag.maximum),
+            ],
+        )
+    )
+    parts.append(
+        _gauge(
+            f"{METRIC_PREFIX}_event_loop_lag_samples",
+            lag.samples,
+            "延迟窗口内的样本数（0 = 采样器未启动或刚重置）",
         )
     )
     return "".join(parts)
