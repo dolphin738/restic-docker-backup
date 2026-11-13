@@ -174,7 +174,7 @@ def test_s6_audit_action_constants_exist():
         "AUDIT_RCLONE_CONF_DECRYPT", "AUDIT_RCLONE_CONF_UNLOCK",
         "AUDIT_SITE_ROLLBACK",  # v1.23 / v2 W7：回滚是独立危险动作，常量不得悬空
         "AUDIT_RESTORE_POINT_PURGE",  # M1 批次 6：删除恢复点目录（含凭据副本）不可逆，S6 31 → 32
-        "AUDIT_MAINTENANCE_CLEANUP",  # M0 批次 7：汇总留痕（不入危险清单，仍 32 项），常量不得悬空
+        "AUDIT_MAINTENANCE_CLEANUP",  # M0 批次 7：汇总留痕（不入危险清单，仍 30 项），常量不得悬空
     ):
         assert re.search(rf"^{action} =", constants, re.M), f"S6 缺少审计动作常量 {action}"
 
@@ -197,6 +197,15 @@ def test_s6_v2_old_surface_removed():
     assert len(ERROR_STATUS) == 35
     assert "SITE_PACK_LEGACY" in ERROR_STATUS and "SITE_PLAN_STALE" in ERROR_STATUS
     assert "SITE_TARGET_NOT_EMPTY" not in ERROR_STATUS
+
+
+def test_s6_e36b_config_pack_surface_removed():
+    """2026-11-14：E36b 单任务配置包与 E72 对侧导入整体下架，旧面不得复活。"""
+    for old in ("services/config_transfer.py", "services/pack_crypto.py"):
+        assert not (APP / old).exists(), f"E36b 旧面仍残留：{old}"
+    constants = (APP / "constants.py").read_text(encoding="utf-8", errors="ignore")
+    for action in ("AUDIT_CONFIG_EXPORT", "AUDIT_CONFIG_IMPORT"):
+        assert not re.search(rf"^{action} =", constants, re.M), f"S6 已下架的审计动作常量仍存在：{action}"
 
 
 def test_s6_archive_retention_keys_exist():

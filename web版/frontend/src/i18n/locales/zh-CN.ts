@@ -396,17 +396,9 @@ export default {
     new: '新建备份任务',
     edit: '编辑任务',
     delete: '删除任务',
-    export: '导出任务配置',
     // 三点菜单分组（§4.5.6：Operations / Advanced / Reporting + Danger）
     groupAdvanced: '高级',
     groupReporting: '报告',
-    // Export 口令弹窗（P7 A3；口令 ≥10 位与后端 ConfigExportRequest 同口径）
-    exportTitle: '导出任务配置',
-    exportHint: '将任务「{name}」导出为加密配置包（含所属仓库与凭据，凭据段用口令加密）。口令至少 10 位，请自行保存——导入时需要同一口令。',
-    exportPassword: '导出口令（至少 10 位）',
-    exportPasswordTooShort: '口令至少 10 位',
-    exportBtn: '导出',
-    exportDone: '配置包已下载',
     noLogYet: '该任务还没有可查看的作业日志',
     menu: '更多操作',
     actions: '操作',

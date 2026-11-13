@@ -210,9 +210,18 @@ if ! grep -q "^AUDIT_RESTORE_POINT_PURGE = " backend/app/constants.py 2>/dev/nul
   violation 'S6 缺少审计动作常量 AUDIT_RESTORE_POINT_PURGE（M1 恢复点清理埋点悬空）'
 fi
 # 反向锚点（M0 统一清理框架）：maintenance.cleanup 是调度层汇总留痕，不是新危险动作
-# （清单仍 32 项），但常量必须存在，防动作名悬空。不增 ok 段，红线仍 20/20。
+# （清单仍 30 项），但常量必须存在，防动作名悬空。不增 ok 段，红线仍 20/20。
 if ! grep -q "^AUDIT_MAINTENANCE_CLEANUP = " backend/app/constants.py 2>/dev/null; then
   violation 'S6 缺少审计动作常量 AUDIT_MAINTENANCE_CLEANUP（M0 汇总留痕悬空）'
+fi
+
+# 反向锚点（2026-11-14，E36b 单任务配置包整体下架）：旧打包管线与两个审计常量
+# 必须已物理删除，防「端点删了、旧包格式代码留着被复活」。不增 ok 段，红线仍 20/20。
+if [ -f backend/app/services/config_transfer.py ] || [ -f backend/app/services/pack_crypto.py ]; then
+  violation 'E36b 旧配置包管线仍残留（应随整体下架物理删除）'
+fi
+if grep -qE '^AUDIT_CONFIG_(EXPORT|IMPORT) = ' backend/app/constants.py 2>/dev/null; then
+  violation 'E36b 已下架但 config.export / config.import 审计常量仍在'
 fi
 
 # 反向锚点（W11 破立同批）：旧 A 级 v1.5 全站面必须已物理删除、v2 路由在位。

@@ -403,18 +403,9 @@ export default {
     new: 'New backup task',
     edit: 'Edit task',
     delete: 'Delete task',
-    export: 'Export task config',
     // Menu groups (§4.5.6: Operations / Advanced / Reporting + Danger)
     groupAdvanced: 'Advanced',
     groupReporting: 'Reporting',
-    // Export password dialog (P7 A3; ≥10 chars matches ConfigExportRequest)
-    exportTitle: 'Export task config',
-    exportHint:
-      'Export task "{name}" as an encrypted config pack (includes its repository and credentials; credentials are encrypted with the passphrase). At least 10 characters — keep it, importing requires the same passphrase.',
-    exportPassword: 'Passphrase (min 10 characters)',
-    exportPasswordTooShort: 'At least 10 characters',
-    exportBtn: 'Export',
-    exportDone: 'Config pack downloaded',
     noLogYet: 'No job log available for this task yet',
     menu: 'More actions',
     actions: 'Actions',

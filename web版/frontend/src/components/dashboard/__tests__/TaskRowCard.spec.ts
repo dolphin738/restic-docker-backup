@@ -11,7 +11,7 @@
  * - 操作区：Start（播放图标 + 文案「开始」；dry-run 未预览时禁用）/ Cancel（运行中）/ 日志
  *   / **编辑画笔** / ⋯ 菜单；**三键同一形态档**（small + 有边框，非 quaternary 裸图标）；
  * - 菜单分组含 P7 要求的 **Export / Log / Verify / Restore / Delete**（编辑已提到行内），删除项运行中禁用；
- * - 事件全部对外抛（edit/restore/verify/export/log/delete/start/cancel），不自行跳转。
+ * - 事件全部对外抛（edit/restore/verify/log/delete/start/cancel），不自行跳转。
  *
  * 查询纪律：组件根即 .rw-row-card（div 根），原生 querySelector 不含自身，
  * 根断言走 w.classes()；后代走 w.element。
@@ -140,13 +140,13 @@ describe('TaskRowCard 任务行', () => {
     actual.unmount()
   })
 
-  it('菜单含 Export / Log / Verify / Restore，删除项运行中禁用', () => {
+  it('菜单含 Log / Verify / Restore，删除项运行中禁用', () => {
     const idle = mountRow()
     const idleGroups = idle.findComponent(TaskActionsMenu).props('groups') as {
       actions: { key: string; disabled?: boolean }[]
     }[]
     const idleKeys = idleGroups.flatMap((group) => group.actions.map((action) => action.key))
-    expect(idleKeys).toEqual(['restore', 'export', 'verify', 'log', 'delete'])
+    expect(idleKeys).toEqual(['restore', 'verify', 'log', 'delete'])
     // 条目图标（对齐 Duplicati 菜单：左图标 + 文案）——菜单条目不得裸文案
     const actions = idle.findComponent(TaskActionsMenu).props('groups') as {
       actions: { key: string; icon?: unknown }[]
@@ -167,15 +167,13 @@ describe('TaskRowCard 任务行', () => {
     running.unmount()
   })
 
-  it('菜单 select → 对外 emit（export / log 不自行跳转）', async () => {
+  it('菜单 select → 对外 emit（log 不自行跳转）', async () => {
     const w = mountRow()
     const menu = w.findComponent(TaskActionsMenu)
-    menu.vm.$emit('select', 'export')
     menu.vm.$emit('select', 'log')
     menu.vm.$emit('select', 'restore')
     menu.vm.$emit('select', 'verify')
     menu.vm.$emit('select', 'delete')
-    expect(w.emitted('export')?.[0]).toEqual([7])
     expect(w.emitted('log')?.[0]).toEqual([7])
     expect(w.emitted('restore')?.[0]).toEqual([7])
     expect(w.emitted('verify')?.[0]).toEqual([7])

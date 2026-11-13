@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # 敏感键清单（SENSITIVE_EXACT_KEYS / SENSITIVE_PREFIXES）唯一定义点在
 # services/crypto.py（密钥源归属 keys_of 与写侧加密同一口径）；此处仅再导出以兼容
-# 既有 import 点（config_transfer / notifier 等）。
+# 既有 import 点（notifier 等）。
 __all__ = ["ConfigRepo", "ConfigRow", "SENSITIVE_EXACT_KEYS", "SENSITIVE_PREFIXES"]
 
 

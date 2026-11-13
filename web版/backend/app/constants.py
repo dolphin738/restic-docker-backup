@@ -241,10 +241,9 @@ AUDIT_REPO_LIFECYCLE_BEGIN = "repo.lifecycle.begin"
 AUDIT_REPO_LIFECYCLE_FAILED = "repo.lifecycle.failed"
 AUDIT_NOTIFY_UPDATE = "notify.update"  # R-018 E23 写入通知配置
 AUDIT_NOTIFY_TEST = "notify.test"      # R-018 E24 测试消息发送
-AUDIT_CONFIG_EXPORT = "config.export"  # 批次 E：配置导出（凭据口令加密，文件出系统边界，危险操作留痕）
-AUDIT_CONFIG_IMPORT = "config.import"  # 批次 E：配置导入（改写仓库/任务/通知配置，危险操作留痕）
 # 全站数据备份（v1.5 §5.4）：导出落地全站凭据（仓库密码 + conf 加密口令），导入 replace 全部仓库/任务/配置，
-# 是「整个实例搬家」，危险等级等同乃至高于 config.import；detail 只记计数与模式，不含任何凭据（S3）。
+# 是「整个实例搬家」，危险等级等同乃至高于整机配置改写；
+# 原 config.import 已于 2026-11-14 下架。detail 只记计数与模式，不含任何凭据（S3）。
 AUDIT_SITE_EXPORT = "site.export"
 AUDIT_SITE_IMPORT = "site.import"
 # v2 整体替换（ADR 0004 D10 / 设计 §10.9.8）：回滚是独立危险动作，不复用 site.import

@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+**未发布 · E36b 单任务配置包整体下架（2026-11-14，owner 裁决「按 B 整体下架」）**
+
+> 结论：该功能的真实场景已被 v3 全站恢复（恢复单元 `repo:<id>` 自带口令与凭据、`global` 带 rclone conf/口令、E69 支持单元勾选）完整覆盖，且代码层由 `SITE_PACK_LEGACY` 明确隔离旧包；补齐 v2 包结构属已被否的「拆凭据段 / 条目级」方向，收益倒挂。故不修复「半成品」，整体下架。
+
+- **后端**：删 `POST /api/repos/{repo_id}/backup-tasks/{id}/export`（E36b）与 `POST /api/config/import`（E72）、3 个 `Config*` schema、2 个 `AUDIT_CONFIG_*` 常量、`services/config_transfer.py` + `services/pack_crypto.py` 整条打包管线及其 2 个测试文件；E06 / `pack_v3` / `site_restore` / `config_repo` 四处注释按现状校准。
+- **前端**：删仪表盘「导出任务配置」菜单项（list 行卡 + details 表格两处）、口令弹窗、`exportBackupTask` API、`ConfigExportRequest` / `ConfigExportPack` 手写类型、中英各 7 个 `task.export*` i18n 键，及 `TaskRowCard.spec.ts` / `page-render-smoke.spec.ts` 对应断言与 mock。
+- **门禁 / 契约**：重生 `openapi.json` / `schema.d.ts` → **paths 85 → 83 · schemas 131 → 128**；**S6 危险清单 32 → 30**（四处登记面同批：`代码审查规范` v1.27、`AGENTS.md` 红线 5、`verify_redlines.sh`、`test_redline_assertions.py`），新增「E36b 旧面已删」反向锚点（只加 violation，红线仍 **20/20**）；`ERROR_STATUS` 仍 **35**、迁移不变。
+- **文档**：架构 v1.28 → **v1.29**（§5.1 两端点段改下架注 + E06 历史追溯校准）、代码审查规范 v1.26 → **v1.27**、文档管理规范 v1.137 → **v1.139**（v1.138 登记下架、v1.139 收归档）、设计方案数量基线与两处「保留 pack_crypto」校准、ADR 0004 Consequences 加实施事实校准注、云端基线 §5.6.6 措辞、`UI全量改造方案` 与 `部署指南` 文首加作废/校准横幅、`说明-E36b…` 加 📦 横幅并 `git mv` 入 `docs/archive/` 完成归档（owner 确认「归档然后提交」）。历史修订行与 archive 件一律不改写。
+- **验证**：`verify_redlines.sh` **20/20** · `ruff check app tests` 全绿 · WSL 全量 `pytest` **1613 passed**（唯一失败为 `test_openapi_contains_only_v2_paths` 硬编码 85/131，已同步为 83/128 并补「下架端点不在契约」护栏，复跑该文件 + 契约/红线子集 **47 passed**）· `vue-tsc` 0 错 · WSL 全量 `vitest` **712 passed / 73 files** · 契约重生 `openapi.json` / `schema.d.ts` **均零漂移** · `ERROR_STATUS` 仍 35 · `git diff --check` 干净。**未自行提交 / push**。
+
 **未发布 · 恢复点墓碑功能整体移除（2026-11-14，owner 裁决）**
 
 > owner 裁决：恢复点目录被淘汰删除后，E78 列表不再显示「已被淘汰」行，也不再写墓碑标志。迁移 0012 的表保留为空表（不删文件 / 不改 `user_version` / 不加任何 DELETE），仅留升级路径；`restore_point.purge` 审计（S6 第 32 项）与作业报告 `report.evicted` 保持不变。

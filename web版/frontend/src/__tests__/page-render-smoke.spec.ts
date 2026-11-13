@@ -73,8 +73,6 @@ vi.mock('@/api/backupTasks', () => ({
       : Promise.resolve({ items: mocks.backupTasks, total: mocks.backupTasks.length }),
   ),
   deleteBackupTask: vi.fn(async () => ({ ok: true })),
-  // P7 A3：导出端点（菜单 Export → 口令弹窗 → 下载）
-  exportBackupTask: vi.fn(async () => ({ format: 'restic-web-config-export', created_at: '2026-10-23T00:00:00Z' })),
 }))
 
 vi.mock('@/api/jobs', () => ({

@@ -565,85 +565,6 @@
         "title": "CheckView",
         "type": "object"
       },
-      "ConfigExportRequest": {
-        "additionalProperties": false,
-        "description": "**单任务**配置导出（E36b）的导出口令（至少 10 位，保护加密凭据段）。\n\n全量配置迁移已由「全站备份 / 恢复」取代（阶段 ②），本模型只服务\n``POST /api/repos/{repo_id}/backup-tasks/{id}/export`。",
-        "properties": {
-          "password": {
-            "maxLength": 256,
-            "minLength": 10,
-            "title": "Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "password"
-        ],
-        "title": "ConfigExportRequest",
-        "type": "object"
-      },
-      "ConfigImportReport": {
-        "additionalProperties": false,
-        "description": "单任务包导入报告（逐项可展示；reason 为用户可读中文）。",
-        "properties": {
-          "creds_imported": {
-            "title": "Creds Imported",
-            "type": "integer"
-          },
-          "mirror_warnings": {
-            "items": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "type": "object"
-            },
-            "title": "Mirror Warnings",
-            "type": "array"
-          },
-          "repos": {
-            "additionalProperties": true,
-            "title": "Repos",
-            "type": "object"
-          },
-          "tasks": {
-            "additionalProperties": true,
-            "title": "Tasks",
-            "type": "object"
-          }
-        },
-        "required": [
-          "repos",
-          "tasks",
-          "mirror_warnings",
-          "creds_imported"
-        ],
-        "title": "ConfigImportReport",
-        "type": "object"
-      },
-      "ConfigImportRequest": {
-        "additionalProperties": false,
-        "description": "单任务包导入：包全文 + 口令（E36b 的对侧；无覆盖开关）。\n\n单任务包没有覆盖语义——同仓同名任务一律跳过（R-5），故请求体只有这两项；\n``extra=\"forbid\"`` 下旧客户端多发的 ``replace_existing`` 直接被 422 拒绝，\n不再保留 deprecated 兼容字段（D6：不设迁移窗口）。",
-        "properties": {
-          "pack": {
-            "additionalProperties": true,
-            "description": "单任务配置包 JSON 全文",
-            "title": "Pack",
-            "type": "object"
-          },
-          "password": {
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "pack",
-          "password"
-        ],
-        "title": "ConfigImportRequest",
-        "type": "object"
-      },
       "ConfigItem": {
         "additionalProperties": false,
         "description": "单个配置项输出：敏感项只回 ``has_value`` + ``source``，不回明文。\n\n``degraded`` 三态（方案 §8.4）：键的密钥源读不出来时，展示路径不抛异常、也不伪装\n成空值，而是 ``has_value=False`` + ``degraded=True`` + ``degraded_reason``。\n于是三种状态互不混淆：没配过（``has_value=False`` 且 ``degraded=False``）、有值\n（``has_value=True``）、失效（``has_value=False`` 且 ``degraded=True``）。",
@@ -6914,48 +6835,6 @@
         ]
       }
     },
-    "/api/config/import": {
-      "post": {
-        "description": "P2 单任务包导入（先仓后凭据，再落任务）。\n\n**只接受 ``kind=backup-task``**（阶段 ② / Q3）：全量配置迁移包已由「全站备份 /\n恢复」取代，``parse_export_pack`` 对 ``kind=full`` 与无 kind 的旧包一律 422 并\n指路新功能——本端点不做全量语义的任何猜测。\n\n- 仓按 id 匹配：缺失新建 / 同 id 同 url 复用 / 同 id 异 url 跳过；\n- 任务按 ``(repo_id, name)`` 匹配：缺失新建 / 已存在**一律跳过**（单任务包无覆盖\n  语义），``mirror_repo_ids`` 接前校验「id 在包内且 url 一致」，否则置空 + 警告；\n- 凭据（``cred.*``）从加密段解出后写入（ConfigRepo 透明加密）；\n- 全局 ``notify.*`` / ``behavior.*`` **不写**（那是全量包的语义，单任务包不带）；\n- 导入留审计 ``config.import``（detail 只含 kind/计数，绝不含凭据/包原文）。",
-        "operationId": "import_config_api_config_import_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigImportRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConfigImportReport"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Import Config",
-        "tags": [
-          "ops"
-        ]
-      }
-    },
     "/api/copy": {
       "post": {
         "description": "把源仓库快照原样复制到目标仓库（增量）。搬家 / 建异地副本场景。\n\n源=源仓库(env)，目的=目标仓库(secondary_repo_env)；两仓地址与密码须已配置，\n否则 422。copy 无 JSON 输出，逐行消费；中断安全（restic copy 增量可续传）。\n\n**成功语义（本次加固）**：``restic copy`` 的退出码只代表「进程没报错」——源/目标\n同仓、源无快照、快照已全部存在、``--tag`` 无匹配这四种情况都返回 0 且**零输出**\n（restic 0.19.1 真机实测；后者是「提示复制完成但目标仓看不到」的直接成因）。故：\n\n① 复制前读两侧快照 id 集合，把「注定零复制」的场景前移成 422（同仓 / 源空 /\n   目标不可读），不再让用户等一次静默成功；\n② 复制后复核目标仓，返回 ``copied``（新增条数）与 ``target_total``——``copied=0``\n   时界面必须说「未新增」而不是「复制完成」；\n③ 结束失效 E30 状态缓存与快照目录缓存，否则仓库页数字在 TTL 内仍是旧值。",
@@ -9075,61 +8954,6 @@
           }
         },
         "summary": "E36 任务域扫描范围预览",
-        "tags": [
-          "backup-tasks"
-        ]
-      }
-    },
-    "/api/repos/{repo_id}/backup-tasks/{task_id}/export": {
-      "post": {
-        "description": "导出**单个**备份任务的配置包（UI 改造 §4.5.5，Duplicati 单备份 Export 对位）。\n\n**本端点是「配置导出」能力的唯一出口**（原全量配置导出端点已于 2026-11-08 阶段 ②\n删除，D5/D6；配置整体搬迁改用「全站备份 / 恢复」E69）。包的结构：\n\n- ``kind=backup-task`` —— 导入侧（``POST /api/config/import``）据此落地，且**没有\n  覆盖语义**（R-5：同仓同名任务一律跳过）；\n- ``tasks`` 只有这一条；``repos`` 只有该任务所属仓 + 其引用的镜像仓；\n- ``notify`` / ``behavior`` 不带——那是**全局**设置，不该搭单任务包顺风车；\n- 凭据只带任务相关仓的 ``cred.{repo_id}.*``，且仍走口令加密段（S3：响应无明文）。\n\n口令校验与打包管线完全复用 :func:`build_export_pack`（不另造一套加密），\n审计埋 ``config.export``，detail 只含任务名与计数（**不含口令、不含凭据**）。",
-        "operationId": "export_task_api_repos__repo_id__backup_tasks__task_id__export_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "repo_id",
-            "required": true,
-            "schema": {
-              "title": "Repo Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "task_id",
-            "required": true,
-            "schema": {
-              "title": "Task Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigExportRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "P2 单任务配置导出",
         "tags": [
           "backup-tasks"
         ]

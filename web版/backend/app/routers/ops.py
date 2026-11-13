@@ -29,7 +29,6 @@ import re
 import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -38,7 +37,6 @@ from app.auth.dependencies import require_bootstrap_done, require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_CACHE_CLEAR,
-    AUDIT_CONFIG_IMPORT,
     AUDIT_COPY_RUN,
     AUDIT_FORGET_PREVIEW,
     AUDIT_KEY_ROTATE,
@@ -57,16 +55,13 @@ from app.constants import (
 from app.db.repositories.audit_repo import AuditRepo
 from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.repo_repo import ReposRepo
-from app.db.repositories.task_repo import TaskRepo
 from app.dependencies import current_repo_id
 from app.errors import (
     CopyNoSnapshotError,
     CopySameRepoError,
     CopyTargetUnusableError,
     CredentialDecryptError,
-    EnvOverriddenError,
     JobConflictError,
-    ReadonlyKeyError,
     ResticFailedError,
     ValidationError,
 )
@@ -75,8 +70,6 @@ from app.schemas.api_schemas import (
     AuditOut,
     AuditPageResponse,
     CacheUsageResponse,
-    ConfigImportReport,
-    ConfigImportRequest,
     ForgetPreviewRequest,
     ForgetPreviewResponse,
     ForgetPreviewSnapshot,
@@ -92,13 +85,6 @@ from app.schemas.api_schemas import (
     RepoKeyRotateRequest,
 )
 from app.schemas.enums import AuditResult
-from app.services.config_transfer import (
-    ImportReport,
-    creds_to_import,
-    mirror_ids_for_import,
-    parse_export_pack,
-    task_values_from_pack,
-)
 from app.services.crypto import keys_of
 from app.services.env_sync import passfile_path, passfile_status
 from app.services.notifier import (
@@ -475,136 +461,6 @@ async def preview_prune(
         clean=parsed["clean"],  # type: ignore[arg-type]
         lines=probe.lines,
     )
-
-
-# ---------------------------------------------------------------- P2 单任务配置包导入（E36b 的对侧）
-# 阶段 ②（owner 2026-11-08，D5/D6）：全量配置迁移已被《全站数据备份与恢复设计方案》
-# 取代——**全量配置导出端点已删除**，本导入端点**收窄不删**（Q3 / §9.3-G8）：只接受
-# ``kind=backup-task`` 的单任务包，全量包一律 422 并指路新功能。
-# 单任务包没有覆盖语义，同仓同名任务一律跳过（R-5），全局 ``notify.*`` 一个字节都不动。
-
-
-async def _set_config_pairs(
-    config_repo: ConfigRepo, pairs: list[tuple[str, str]]
-) -> tuple[int, list[dict[str, str]]]:
-    """逐键写入配置（env 覆盖/只读键捕获为警告，不中断整批）。"""
-    written = 0
-    warnings: list[dict[str, str]] = []
-    for key, value in pairs:
-        try:
-            await config_repo.set(key, value)
-            written += 1
-        except (EnvOverriddenError, ReadonlyKeyError) as exc:
-            warnings.append({"key": key, "reason": str(exc)[:200]})
-    return written, warnings
-
-
-@router.post("/config/import")
-async def import_config(
-    payload: ConfigImportRequest,
-    request: Request,
-    _session: SessionContext = Depends(require_session),
-    _boot: None = Depends(require_bootstrap_done),
-) -> ConfigImportReport:
-    """P2 单任务包导入（先仓后凭据，再落任务）。
-
-    **只接受 ``kind=backup-task``**（阶段 ② / Q3）：全量配置迁移包已由「全站备份 /
-    恢复」取代，``parse_export_pack`` 对 ``kind=full`` 与无 kind 的旧包一律 422 并
-    指路新功能——本端点不做全量语义的任何猜测。
-
-    - 仓按 id 匹配：缺失新建 / 同 id 同 url 复用 / 同 id 异 url 跳过；
-    - 任务按 ``(repo_id, name)`` 匹配：缺失新建 / 已存在**一律跳过**（单任务包无覆盖
-      语义），``mirror_repo_ids`` 接前校验「id 在包内且 url 一致」，否则置空 + 警告；
-    - 凭据（``cred.*``）从加密段解出后写入（ConfigRepo 透明加密）；
-    - 全局 ``notify.*`` / ``behavior.*`` **不写**（那是全量包的语义，单任务包不带）；
-    - 导入留审计 ``config.import``（detail 只含 kind/计数，绝不含凭据/包原文）。
-    """
-    config_repo: ConfigRepo = request.app.state.config_repo
-    repos_repo: ReposRepo = request.app.state.repos_repo
-    task_repo: TaskRepo = request.app.state.task_repo
-    audit = request.app.state.audit
-
-    parsed = parse_export_pack(payload.pack, payload.password)
-    kind = str(parsed["kind"])
-    report = ImportReport()
-    pack_urls = {str(r.get("id") or ""): r.get("url") for r in parsed["repos"]}
-    repo_final_urls: dict[str, str | None] = {}
-    imported_repo_ids: list[str] = []
-
-    # 1. 仓库（先仓后任务：mirror 引用与任务归属都依赖仓落位）
-    for entry in parsed["repos"]:
-        rid = str(entry.get("id") or "").strip()
-        if not rid:
-            continue
-        existing = await repos_repo.get(rid)
-        pack_url = entry.get("url") or None
-        if existing is None:
-            await repos_repo.create(
-                rid, str(entry.get("name") or rid), url=pack_url, host_tag=entry.get("host_tag")
-            )
-            report.repos_created.append(rid)
-            repo_final_urls[rid] = pack_url
-        elif (existing.url or None) == pack_url:
-            report.repos_reused.append(rid)
-            repo_final_urls[rid] = existing.url
-        else:
-            report.repos_skipped.append({"id": rid, "reason": "同 id 仓库已存在且 url 不同"})
-            repo_final_urls[rid] = existing.url
-        imported_repo_ids.append(rid)
-
-    # 2. 凭据（cred.*；失败键捕获为警告——env 覆盖/只读键不中断整批）
-    cred_pairs = creds_to_import(parsed["creds"], imported_repo_ids)
-    creds_written, creds_warnings = await _set_config_pairs(config_repo, cred_pairs)
-    report.creds_imported = creds_written
-    for warning in creds_warnings:
-        report.mirror_warnings.append({"mirror_id": "(config)", "reason": f"{warning['key']}：{warning['reason']}"})
-
-    # 3. 任务（按 (repo_id, name) 匹配；mirror 引用按裁决 2 细则校验）
-    existing_names: dict[str, dict[str, Any]] = {}
-    for rid in imported_repo_ids:
-        for task in await task_repo.list_all(rid):
-            existing_names[f"{rid}|{task.name}"] = {"id": task.id, "name": task.name}
-    for task in parsed["tasks"]:
-        rid = str(task.get("repo_id") or "default")
-        name = str(task.get("name") or "").strip()
-        if not name:
-            continue
-        if rid not in repo_final_urls:
-            report.tasks_skipped.append({"name": name, "reason": "所属仓库不可用（未导入或被跳过）"})
-            continue
-        key = f"{rid}|{name}"
-        mirror_ids, warnings = mirror_ids_for_import(
-            [str(m) for m in (task.get("mirror_repo_ids") or [])], pack_urls, repo_final_urls
-        )
-        for warning in warnings:
-            report.mirror_warnings.append(
-                {"mirror_id": warning["mirror_id"], "reason": f"任务「{name}」{warning['reason']}"}
-            )
-        values = task_values_from_pack(task, rid, mirror_ids)
-        if existing_names.get(key) is not None:
-            report.tasks_skipped.append(
-                {"name": name, "reason": "单任务包不覆盖已有任务（如需替换请在任务页手工编辑）"}
-            )
-            continue
-        await task_repo.create(values)
-        report.tasks_created.append(name)
-
-    await audit.record(
-        AUDIT_CONFIG_IMPORT,
-        target="config",
-        detail={
-            "kind": kind,
-            "repos_created": len(report.repos_created),
-            "repos_reused": len(report.repos_reused),
-            "repos_skipped": len(report.repos_skipped),
-            "tasks_created": len(report.tasks_created),
-            "tasks_skipped": len(report.tasks_skipped),
-            "creds": report.creds_imported,
-            "mirror_warnings": len(report.mirror_warnings),
-        },
-        result="ok",
-    )
-    return ConfigImportReport(**report.to_dict())
 
 
 # ---------------------------------------------------------------- C4 密钥轮换 + 手动 copy（搬家）

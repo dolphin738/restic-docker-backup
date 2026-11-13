@@ -92,7 +92,7 @@ __all__ = [
 ]
 
 # KDF 生产参数在 pack_v3（写侧单一真源）：KDF_M_KIB / KDF_T / KDF_P，此处不再复制一份。
-_PASSWORD_MIN_LENGTH = 10  # 与 pack_crypto.PASSWORD_MIN_LENGTH 同口径（保护全部凭据）
+_PASSWORD_MIN_LENGTH = 10  # 包口令长度下限（保护全部凭据）
 _SALT_BYTES = 16
 _SHORT_LEN = 12
 

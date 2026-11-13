@@ -376,37 +376,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/config/import": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Import Config
-         * @description P2 单任务包导入（先仓后凭据，再落任务）。
-         *
-         *     **只接受 ``kind=backup-task``**（阶段 ② / Q3）：全量配置迁移包已由「全站备份 /
-         *     恢复」取代，``parse_export_pack`` 对 ``kind=full`` 与无 kind 的旧包一律 422 并
-         *     指路新功能——本端点不做全量语义的任何猜测。
-         *
-         *     - 仓按 id 匹配：缺失新建 / 同 id 同 url 复用 / 同 id 异 url 跳过；
-         *     - 任务按 ``(repo_id, name)`` 匹配：缺失新建 / 已存在**一律跳过**（单任务包无覆盖
-         *       语义），``mirror_repo_ids`` 接前校验「id 在包内且 url 一致」，否则置空 + 警告；
-         *     - 凭据（``cred.*``）从加密段解出后写入（ConfigRepo 透明加密）；
-         *     - 全局 ``notify.*`` / ``behavior.*`` **不写**（那是全量包的语义，单任务包不带）；
-         *     - 导入留审计 ``config.import``（detail 只含 kind/计数，绝不含凭据/包原文）。
-         */
-        post: operations["import_config_api_config_import_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/copy": {
         parameters: {
             query?: never;
@@ -1363,38 +1332,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/repos/{repo_id}/backup-tasks/{task_id}/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * P2 单任务配置导出
-         * @description 导出**单个**备份任务的配置包（UI 改造 §4.5.5，Duplicati 单备份 Export 对位）。
-         *
-         *     **本端点是「配置导出」能力的唯一出口**（原全量配置导出端点已于 2026-11-08 阶段 ②
-         *     删除，D5/D6；配置整体搬迁改用「全站备份 / 恢复」E69）。包的结构：
-         *
-         *     - ``kind=backup-task`` —— 导入侧（``POST /api/config/import``）据此落地，且**没有
-         *       覆盖语义**（R-5：同仓同名任务一律跳过）；
-         *     - ``tasks`` 只有这一条；``repos`` 只有该任务所属仓 + 其引用的镜像仓；
-         *     - ``notify`` / ``behavior`` 不带——那是**全局**设置，不该搭单任务包顺风车；
-         *     - 凭据只带任务相关仓的 ``cred.{repo_id}.*``，且仍走口令加密段（S3：响应无明文）。
-         *
-         *     口令校验与打包管线完全复用 :func:`build_export_pack`（不另造一套加密），
-         *     审计埋 ``config.export``，detail 只含任务名与计数（**不含口令、不含凭据**）。
-         */
-        post: operations["export_task_api_repos__repo_id__backup_tasks__task_id__export_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/repos/{repo_id}/keys": {
         parameters: {
             query?: never;
@@ -2343,56 +2280,6 @@ export interface components {
              * @default false
              */
             suggest_repair_index: boolean;
-        };
-        /**
-         * ConfigExportRequest
-         * @description **单任务**配置导出（E36b）的导出口令（至少 10 位，保护加密凭据段）。
-         *
-         *     全量配置迁移已由「全站备份 / 恢复」取代（阶段 ②），本模型只服务
-         *     ``POST /api/repos/{repo_id}/backup-tasks/{id}/export`。
-         */
-        ConfigExportRequest: {
-            /** Password */
-            password: string;
-        };
-        /**
-         * ConfigImportReport
-         * @description 单任务包导入报告（逐项可展示；reason 为用户可读中文）。
-         */
-        ConfigImportReport: {
-            /** Creds Imported */
-            creds_imported: number;
-            /** Mirror Warnings */
-            mirror_warnings: {
-                [key: string]: string;
-            }[];
-            /** Repos */
-            repos: {
-                [key: string]: unknown;
-            };
-            /** Tasks */
-            tasks: {
-                [key: string]: unknown;
-            };
-        };
-        /**
-         * ConfigImportRequest
-         * @description 单任务包导入：包全文 + 口令（E36b 的对侧；无覆盖开关）。
-         *
-         *     单任务包没有覆盖语义——同仓同名任务一律跳过（R-5），故请求体只有这两项；
-         *     ``extra="forbid"`` 下旧客户端多发的 ``replace_existing`` 直接被 422 拒绝，
-         *     不再保留 deprecated 兼容字段（D6：不设迁移窗口）。
-         */
-        ConfigImportRequest: {
-            /**
-             * Pack
-             * @description 单任务配置包 JSON 全文
-             */
-            pack: {
-                [key: string]: unknown;
-            };
-            /** Password */
-            password: string;
         };
         /**
          * ConfigItem
@@ -5719,39 +5606,6 @@ export interface operations {
             };
         };
     };
-    import_config_api_config_import_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfigImportRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConfigImportReport"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     manual_copy_api_copy_post: {
         parameters: {
             query?: never;
@@ -7191,40 +7045,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DryRunResponse"];
                 };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_task_api_repos__repo_id__backup_tasks__task_id__export_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                repo_id: string;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfigExportRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Validation Error */
             422: {

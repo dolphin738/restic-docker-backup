@@ -23,7 +23,6 @@ import type { TaskCard as TaskCardModel } from '@/api/types'
 import StatusTag from '@/components/StatusTag.vue'
 import TaskActionsMenu from '@/components/dashboard/TaskActionsMenu.vue'
 import {
-  IconDownload,
   IconEdit,
   IconFile,
   IconPlay,
@@ -50,7 +49,6 @@ const emit = defineEmits<{
   (e: 'delete', taskId: number): void
   (e: 'restore', taskId: number): void
   (e: 'verify', taskId: number): void
-  (e: 'export', taskId: number): void
   (e: 'log', taskId: number): void
 }>()
 
@@ -121,14 +119,13 @@ const lastResultText = computed(() => {
 })
 
 /** 三点菜单（§4.5.6：Operations / Advanced / Reporting 三组 + Danger）。
- *  P7 菜单清单 Restore / Export / Delete / Verify / Log 全部在此落地。
+ *  P7 菜单清单 Restore / Delete / Verify / Log 全部在此落地。
  *  编辑已提到行内画笔按钮（对齐 Duplicati 行：常用操作不藏进菜单），故菜单不再含 edit。
  *  条目图标：与 Duplicati 菜单一致（左图标 + 文案），图标取 icons.ts 既有资产。 */
 const menuGroups = computed(() => [
   {
     actions: [
       { key: 'restore', label: t('task.restore'), icon: IconRestore },
-      { key: 'export', label: t('task.export'), icon: IconDownload },
     ],
   },
   {
@@ -154,8 +151,6 @@ function onMenuSelect(key: string): void {
     emit('restore', props.task.id)
   } else if (key === 'verify') {
     emit('verify', props.task.id)
-  } else if (key === 'export') {
-    emit('export', props.task.id)
   } else if (key === 'log') {
     emit('log', props.task.id)
   }

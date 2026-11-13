@@ -64,12 +64,16 @@ def test_openapi_contains_only_v2_paths():
     spec_path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "openapi.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     paths = spec["paths"]
-    assert len(paths) == 85  # M3：E83 items + E84 cleanup 纯新增（基线 83）
-    assert len(spec["components"]["schemas"]) == 131  # M3：+5 个总览模型（基线 126）
+    assert len(paths) == 83  # 2026-11-14：E36b / E72 整体下架（M3 基线 85 → 83）
+    assert len(spec["components"]["schemas"]) == 128  # 删 3 个 Config* 模型（131 → 128）
     assert all(path in paths for path in _V2_PATHS)
     # 旧 A 级端点随 W8 下线（代码上不存在第二条恢复路径）
     assert "/api/site-backup/inspect" not in paths
     assert "/api/site-backup/import" not in paths
+    # 2026-11-14：单任务配置包两端点整体下架，配置导出 / 导入面归零
+    assert "/api/config/import" not in paths
+    assert "/api/config/export" not in paths
+    assert "/api/repos/{repo_id}/backup-tasks/{task_id}/export" not in paths
 
 
 # ---------------------------------------------------------------- 2 鉴权 / CSRF

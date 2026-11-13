@@ -1122,26 +1122,6 @@ export interface ManualCopyResponse {
 }
 
 
-// ---------------------------------------------------------------- 单任务配置包（E36b）
-// 阶段 ②（owner 2026-11-08，D5/D6）：全量「配置迁移」已由「全站备份 / 恢复」取代，
-// 前端只保留 **单任务导出**（仪表盘 Export，走 E36b）所需的最小契约——导入端
-// ``POST /api/config/import` 后端仍收窄保留（只接受 `kind=backup-task`），当前前端
-// 无入口（与拆除前的实测一致）。
-
-/** 单任务导出请求（导出口令至少 10 位，保护加密凭据段）。 */
-export interface ConfigExportRequest {
-  password: string
-}
-
-/** 单任务导出包（前端只透传，不解释内容；secrets 为加密凭据段）。 */
-export interface ConfigExportPack {
-  format: string
-  version: number
-  created_at: string
-  encryption: Record<string, unknown>
-  data: Record<string, unknown>
-}
-
 // ---------------------------------------------------------------- 全站备份 / 恢复 v2（W9 接线）
 // 端点：E69 / E73–E80（设计 §10.9.5 / ADR 0004）。字段名与后端
 // app/schemas/api_schemas.py 的 12 个 Site* 模型一一对应，由

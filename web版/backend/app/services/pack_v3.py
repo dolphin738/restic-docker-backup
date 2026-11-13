@@ -1,8 +1,8 @@
 """全站备份 / 恢复 v2 的包格式 3 原语（W1，纯新增、未接线）。
 
-与 app.services.pack_crypto 的边界（ADR 0004 / 方案 10.9.9）：本模块只服务
-全站包 v3（manifest 明文 + N 个独立块 + envelope 信封）；pack_crypto 仍服务单任务
-配置包（E36b）与既有全站包 v2，两套算法族不合并、不互相改写。
+本模块是全站备份 / 恢复 v2 唯一的包格式 3 原语（ADR 0004 / 方案 10.9.9）：
+manifest 明文 + N 个独立块 + envelope 信封。旧配置迁移包（E36b）及其 PBKDF2
+原语已于 2026-11-14 随功能整体下架，不再存在第二套算法族。
 
 结构（10.9.3）：外层五键 format / version / manifest / envelope / blocks（+ P2 预留
 signature）。manifest 是明文目录；blocks 为逐块 AES-256-GCM 密文；envelope 以 KEK

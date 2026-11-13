@@ -17,7 +17,6 @@ import {
   NGi,
   NGrid,
   NIcon,
-  NModal,
   NSelect,
   NSkeleton,
   NSpace,
@@ -25,11 +24,10 @@ import {
   NTooltip,
   useMessage,
 } from 'naive-ui'
-import PasswordInput from '@/components/PasswordInput.vue'
 import { computed, h, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { deleteBackupTask, exportBackupTask, listBackupTasks } from '@/api/backupTasks'
+import { deleteBackupTask, listBackupTasks } from '@/api/backupTasks'
 import { hasCode, isAppError } from '@/api/http'
 import { cancelJob, createJob, listJobsHistory } from '@/api/jobs'
 import { getRepoStatus } from '@/api/repo'
@@ -48,7 +46,6 @@ import { formatDateTimeOr } from '@/utils/datetime'
 import { formatBytes } from '@/utils/format'
 import { formatDurationMs, statusKind, timeText } from '@/utils/taskFormat'
 import {
-  IconDownload,
   IconEdit,
   IconFile,
   IconFolderOpen,
@@ -271,7 +268,6 @@ function rowGroups(row: TaskCardModel) {
     {
       actions: [
         { key: 'restore', label: t('task.restore'), icon: IconRestore },
-        { key: 'export', label: t('task.export'), icon: IconDownload },
       ],
     },
     {
@@ -296,8 +292,6 @@ function onRowMenuSelect(key: string, row: TaskCardModel): void {
     goRestore()
   } else if (key === 'verify') {
     void onVerify(row.id)
-  } else if (key === 'export') {
-    askExport(row.id)
   } else if (key === 'log') {
     openTaskLog(row.id)
   }
@@ -437,58 +431,6 @@ async function onVerify(taskId: number): Promise<void> {
     // C9（owner 2026-10-23 裁决）：不再 rethrow —— 调用点多为 `void onXxx()`，
     // 抛出会变成 unhandled rejection；统一落成用户可见的错误提示。
     message.error(toText(error))
-  }
-}
-
-// ---------------------------------------------------------------- 导出（P7 菜单 Export，§4.5.4 裁决④）
-/** 导出口令弹窗状态。口令只用于本地加密打包（后端 `build_export_pack`，≥10 位），
- *  **不落库、不进 URL**；成功后立刻清空，避免留在内存/剪贴板旁。 */
-const exportTarget = ref<TaskCardModel | null>(null)
-const exportShow = ref(false)
-const exportPassword = ref('')
-const exporting = ref(false)
-
-function askExport(taskId: number): void {
-  const target = tasks.value.find((task) => task.id === taskId) ?? null
-  if (!target) {
-    return
-  }
-  exportTarget.value = target
-  exportPassword.value = ''
-  exportShow.value = true
-}
-
-function closeExport(): void {
-  exportShow.value = false
-  exportPassword.value = ''
-  exportTarget.value = null
-}
-
-/** 口令下限与后端 `ConfigExportRequest`（min_length=10）保持一致，前端先拦一道避免 422。 */
-const exportDisabled = computed(() => exporting.value || exportPassword.value.length < 10)
-
-async function onExportConfirmed(): Promise<void> {
-  const target = exportTarget.value
-  if (!target || exportDisabled.value) {
-    return
-  }
-  exporting.value = true
-  try {
-    const pack = await exportBackupTask(target.id, exportPassword.value)
-    const blob = new Blob([JSON.stringify(pack, null, 1)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `restic-web-task-${target.id}-${String(pack.created_at).slice(0, 10)}.json`
-    anchor.click()
-    URL.revokeObjectURL(url)
-    message.success(t('task.exportDone'))
-    closeExport()
-  } catch (error) {
-    // C9：不 rethrow（调用点多在 `void` 上下文，抛出即未处理 rejection）
-    message.error(toText(error))
-  } finally {
-    exporting.value = false
   }
 }
 
@@ -768,7 +710,6 @@ async function onDeleteConfirmed(): Promise<void> {
               @delete="askDelete"
               @restore="goRestore"
               @verify="onVerify"
-              @export="askExport"
               @log="openTaskLog"
             />
           </div>
@@ -809,35 +750,6 @@ async function onDeleteConfirmed(): Promise<void> {
       </n-space>
     </template>
   </ConfirmGate>
-
-  <!-- Export 口令弹窗（P7 菜单 Export；口令 ≥10 位与后端 ConfigExportRequest 同口径） -->
-  <n-modal
-    v-model:show="exportShow"
-    preset="card"
-    :title="t('task.exportTitle')"
-    style="width: 460px"
-    @after-leave="closeExport"
-  >
-    <n-space vertical :size="12">
-      <n-text depth="3">{{ t('task.exportHint', { name: exportTarget?.name ?? '' }) }}</n-text>
-      <PasswordInput
-        v-model="exportPassword"
-        width="100%"
-        :placeholder="t('task.exportPassword')"
-        :maxlength="256"
-        @keyup.enter="onExportConfirmed"
-      />
-      <n-text v-if="exportPassword.length > 0 && exportPassword.length < 10" depth="3" type="warning">
-        {{ t('task.exportPasswordTooShort') }}
-      </n-text>
-      <n-space justify="end" :size="8">
-        <n-button size="small" @click="closeExport">{{ t('common.cancel') }}</n-button>
-        <n-button size="small" type="primary" :disabled="exportDisabled" :loading="exporting" @click="onExportConfirmed">
-          {{ t('task.exportBtn') }}
-        </n-button>
-      </n-space>
-    </n-space>
-  </n-modal>
 
   <!-- 日志抽屉（与 jobs 页共用 JobLogDrawer；已结束作业同样可看历史日志） -->
   <JobLogDrawer v-model:show="logShow" :job-id="logJobId" :skipped-count="logSkipped" />
