@@ -514,3 +514,68 @@ def test_build_forget_args_maps_all_fields():
     assert args.tags == ("task-1",)
     assert args.dry_run is True
     assert args.prune is False
+
+
+# ---------------------------------------------------------------- P0-3 纯重构等价基线（合并前锚点）
+
+def test_p0_3_rule_active_boundary_values():
+    """等价基线①：单个规则值的生效判定边界（三处门禁共用的口径）。
+
+    钉住 None / 空串 / 空列表 / 空元组 / 0 / False / 非空值 的结论；
+    重构后若任一调用点判定漂移，这些断言会变红。
+    """
+    # 未启用：None / 空串（含纯空白）/ 空容器 / 0 / False
+    for inactive in (None, "", "   ", [], (), 0, False):
+        with pytest.raises(ValidationError) as exc_info:
+            require_keep_rule(inactive)
+        assert exc_info.value.code == "VALIDATION_ERROR"
+        assert "keep_fields" in (exc_info.value.data or {})
+
+    # 启用：正计数 / 非空时长 / 非空 tag 清单 / 非空字符串
+    for active in (1, 7, "30d", ["important"], ("legal",), "0d1h", True):
+        require_keep_rule(active)  # 不抛即放行
+
+
+def test_p0_3_require_keep_rule_error_surface_byte_identical():
+    """等价基线②：预览门禁 422 的 code / 消息 / data.keep_fields 全 13 项逐字节钉住。"""
+    with pytest.raises(ValidationError) as exc_info:
+        require_keep_rule(*([None] * 13))
+    err = exc_info.value
+    assert (
+        err.args[0]
+        == "forget 必须至少指定一个保留规则（keep_last/keep_hourly/…、keep_within/keep_tags），"
+        "否则会删除分组内全部快照"
+    )
+    assert err.data["keep_fields"] == [
+        "keep_last", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly",
+        "keep_within", "keep_within_hourly", "keep_within_daily", "keep_within_weekly",
+        "keep_within_monthly", "keep_within_yearly", "keep_tags",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_p0_3_exec_gate_error_surface_distinct_from_preview(tmp_path):
+    """等价基线⑥：执行门禁 422 的错误面逐字节钉住（message + data.keep_fields）。
+
+    其字段清单由 [*keep, "keep_tags"] 动态拼出，与预览端的常量元组来源不同但
+    结果同为 13 项同序；重构后不得改变任一来源的产出。
+
+    直接调 _build_args（既有私有访问先例）避免起真实作业，只钉错误面。
+    """
+    db, runner, _jobs, _tasks = await make_runner(tmp_path)
+    try:
+        with pytest.raises(ValidationError) as exc_info:
+            runner._build_args("forget", None, {}, {})
+        err = exc_info.value
+        assert (
+            err.args[0]
+            == "forget 必须至少指定一个保留规则（keep_last/keep_hourly/…、keep_within/keep_tags），"
+            "否则会删除分组内全部快照"
+        )
+        assert err.data["keep_fields"] == [
+            "keep_last", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly",
+            "keep_within", "keep_within_hourly", "keep_within_daily", "keep_within_weekly",
+            "keep_within_monthly", "keep_within_yearly", "keep_tags",
+        ]
+    finally:
+        await db.close()

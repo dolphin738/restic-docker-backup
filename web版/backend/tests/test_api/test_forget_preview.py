@@ -134,3 +134,44 @@ async def test_e21_requires_session(app_client):
     ns = app_client
     resp = await ns.client.post("/api/forget/preview", json={"keep_daily": 7}, headers=ORIGIN)
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------- P0-3 纯重构等价基线
+
+async def test_p0_3_preview_422_error_surface(app_client):
+    """等价基线③：预览端点无规则 → 422，消息与 data.keep_fields 全 13 项逐字节钉住。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _setup_repo(ns)
+    _patch_run_json(ns, lines=FORGET_LINES)
+
+    resp = await ns.client.post("/api/forget/preview", json={"tag": "task-1"}, headers=ORIGIN)
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert (
+        body["message"]
+        == "forget 必须至少指定一个保留规则（keep_last/keep_hourly/…、keep_within/keep_tags），"
+        "否则会删除分组内全部快照"
+    )
+    assert body["data"]["keep_fields"] == [
+        "keep_last", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly",
+        "keep_within", "keep_within_hourly", "keep_within_daily", "keep_within_weekly",
+        "keep_within_monthly", "keep_within_yearly", "keep_tags",
+    ]
+
+
+async def test_p0_3_preview_accepts_each_rule_family(app_client):
+    """等价基线③（续）：计数/时长/tag 任一档单独给出均放行（200，不 422）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _setup_repo(ns)
+    for payload in (
+        {"keep_last": 3},
+        {"keep_within": "30d"},
+        {"keep_tags": ["important"]},
+    ):
+        _patch_run_json(ns, lines=FORGET_LINES)
+        resp = await ns.client.post("/api/forget/preview", json=payload, headers=ORIGIN)
+        assert resp.status_code == 200, (payload, resp.text)
+        assert resp.json()["remove_count"] == 1, (payload, resp.json())

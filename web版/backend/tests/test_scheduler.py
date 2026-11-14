@@ -1347,3 +1347,68 @@ async def test_fire_dump_cleanup_noop_when_retention_zero(tmp_path):
 
     assert keep.exists()
     await db.close()
+
+
+# ---------------------------------------------------------------- P0-3 纯重构等价基线
+
+async def test_p0_3_no_rules_log_message_byte_identical(tmp_path, caplog):
+    """等价基线④：全空任务跳过自动 forget，且 info 日志文案逐字节钉住。
+
+    三处门禁口径合一时，调度器的「跳过 + 原日志」行为不得改变。
+    """
+    db, scheduler, task_repo, job_repo, _, _ = await make_scheduler(tmp_path)
+    no_rules = await create_task(task_repo, "无保留规则", prune_interval_days=7)
+    await insert_success_job(
+        job_repo, "job-p03-bk", no_rules.id, utc_iso(now_utc() - timedelta(days=10))
+    )
+    with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+        await scheduler.maybe_auto_forget(no_rules.id)
+    expected = (
+        f"任务 {no_rules.id} 未配置任何保留规则（keep_*=0 且无 keep_within/keep_tags），"
+        "跳过自动 forget（G3）"
+    )
+    assert any(
+        rec.name == "app.services.scheduler"
+        and rec.levelno == logging.INFO
+        and rec.getMessage() == expected
+        for rec in caplog.records
+    ), [rec.getMessage() for rec in caplog.records]
+    jobs, _ = await job_repo.list_page()
+    assert all(job.type != "forget" for job in jobs)
+    await db.close()
+
+
+def test_p0_3_shared_rule_matches_scheduler_db_value_semantics():
+    """等价基线⑤：共享判定对 DB 存量值（int/str/list）与调度器原口径逐例等价。
+
+    TaskRepo._to_task 强制计数档为 int、时长档为 str、keep_tags 为 list；
+    本用例钉住这些真实形态，并作为「scheduler 保持原判定不与预览端点合并」的依据
+    ——正常 DB 形态两者等价，但异常形态（None/非 str）口径不同，不可统一。
+    """
+    from app.services.forget_policy import keep_rule_active
+
+    def old_gate(keep_rules, within_rules, keep_tags):
+        return (
+            all(rule <= 0 for rule in keep_rules)
+            and not any(str(rule).strip() for rule in within_rules)
+            and not keep_tags
+        )
+
+    def new_gate(keep_rules, within_rules, keep_tags):
+        return not any(
+            keep_rule_active(value) for value in (*keep_rules, *within_rules, keep_tags)
+        )
+
+    cases = [
+        ([0] * 6, [""] * 6, []),
+        ([0, 0, 0, 0, 0, 7], [""] * 6, []),
+        ([0] * 6, ["", "", "30d", "", "", ""], []),
+        ([0] * 6, [""] * 6, ["important"]),
+        ([-1] + [0] * 5, [""] * 6, []),
+        ([0] * 6, ["  "] * 6, []),
+        ([7] * 6, ["1y"] * 6, ["legal"]),
+    ]
+    for keep_rules, within_rules, keep_tags in cases:
+        assert old_gate(keep_rules, within_rules, keep_tags) == new_gate(
+            keep_rules, within_rules, keep_tags
+        ), (keep_rules, within_rules, keep_tags)
