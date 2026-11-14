@@ -50,14 +50,27 @@ class _FakeDryRunProcess:
         pass
 
 
-def _patch_restic_spawn(ns, lines: list[str], exit_code: int = 0) -> list[list[str]]:
-    """替身 spawn：记录 argv 供白名单断言。返回 argv 收集器。"""
-    argv_log: list[list[str]] = []
+def _patch_restic_spawn(ns, lines: list[str], exit_code: int = 0):
+    """替身 spawn：记录 argv 与临时日志路径。返回 (argv 收集器, log_path 收集器)。
+
+    P0-1 等价基线：log_path 由 consume 按 log_prefix 命名，观测它即可锁死
+    两个 dry-run 调用点各自的日志前缀（dryrun / dryrun-task）。
+    """
+    class _ArgvLog(list):
+        """list 语义不变，额外挂 log_paths 收集器供前缀观测。"""
+
+        log_paths: list[str]
+
+    argv_log = _ArgvLog()
+    log_path_log: list[str] = []
 
     async def _spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
         argv_log.append(list(argv))
+        log_path_log.append(str(log_path))
         return _FakeDryRunProcess(lines, Path(log_path), exit_code)
 
+    # 挂属性：既有调用仍拿到 argv_log（list），新增观测者读 .log_paths
+    argv_log.log_paths = log_path_log  # type: ignore[attr-defined]
     ns.app.state.restic.spawn = _spawn  # 实例级替身（app.state 可变）
     return argv_log
 
@@ -562,3 +575,133 @@ async def test_e31_dry_run_uses_payload_exclude_spec(app_client):
     argv = argv_log[0]
     assert argv[argv.index("--exclude-larger-than") + 1] == "1g"
     assert "--exclude-caches" in argv
+
+
+# ---------------------------------------------------------------- P0-1 纯重构等价基线（合并前锚点）
+
+async def test_e36_dry_run_one_file_system_follows_task(app_client):
+    """等价基线①：E36 预览的 --one-file-system 随任务配置变化（不是恒定值）。
+
+    首备预览（E31）恒定带该 flag；任务预览（E36）取任务存量 one_file_system。
+    这是两个调用点真实的行为差异，重构后必须原样保留。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    created = await _create_task(ns, one_file_system=False)
+    argv_log = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+
+    resp = await ns.client.post(
+        f"/api/repos/default/backup-tasks/{created['id']}/dry-run", json={}, headers=ORIGIN
+    )
+    assert resp.status_code == 200, resp.text
+    assert "--one-file-system" not in argv_log[0], "任务配置关闭时不得注入该 flag"
+
+    created_on = await _create_task(ns, name="单文件系统开", one_file_system=True)
+    argv_log_on = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+    resp_on = await ns.client.post(
+        f"/api/repos/default/backup-tasks/{created_on['id']}/dry-run", json={}, headers=ORIGIN
+    )
+    assert resp_on.status_code == 200, resp_on.text
+    assert "--one-file-system" in argv_log_on[0], "任务配置开启时应注入该 flag"
+
+
+async def test_e31_dry_run_one_file_system_always_on(app_client):
+    """等价基线①（续）：E31 首备预览恒定带 --one-file-system，无请求体开关。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    argv_log = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+
+    resp = await ns.client.post(
+        "/api/sources/dry-run", json={"sources": ["/etc"]}, headers=ORIGIN
+    )
+    assert resp.status_code == 200, resp.text
+    assert "--one-file-system" in argv_log[0]
+
+
+async def test_e31_e36_dry_run_log_prefix_differs(app_client):
+    """等价基线②：两个 dry-run 调用点各有自己的临时日志前缀。
+
+    该前缀只影响 consume 内部用完即删的临时日志文件名，当前零覆盖；
+    重构后不得被合并成同一个值。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+
+    argv_e31 = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+    resp_e31 = await ns.client.post(
+        "/api/sources/dry-run", json={"sources": ["/etc"]}, headers=ORIGIN
+    )
+    assert resp_e31.status_code == 200, resp_e31.text
+    assert argv_e31.log_paths, "consume 未传 log_path"
+    assert Path(argv_e31.log_paths[0]).name.startswith("dryrun-"), argv_e31.log_paths[0]
+    assert not Path(argv_e31.log_paths[0]).name.startswith("dryrun-task-")
+
+    created = await _create_task(ns)
+    argv_e36 = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+    resp_e36 = await ns.client.post(
+        f"/api/repos/default/backup-tasks/{created['id']}/dry-run", json={}, headers=ORIGIN
+    )
+    assert resp_e36.status_code == 200, resp_e36.text
+    assert argv_e36.log_paths, "consume 未传 log_path"
+    assert Path(argv_e36.log_paths[0]).name.startswith("dryrun-task-"), argv_e36.log_paths[0]
+
+
+async def test_e36_dry_run_truncated_keeps_pending(app_client):
+    """等价基线③：结果被截断时不清除首跑门（用户未见到完整扫描范围）。
+
+    门控是「error is None 且 not truncated」；截断路径此前零覆盖，
+    重构后必须原样保留，否则会误放行首次备份。
+
+    只经公开接口触发：让 restic 干跑输出超过预览条目上限的行，由
+    consume 的 stopped_early 置 truncated，不 patch 任何内部常量。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    created = await _create_task(ns)
+    # 超过 DRY_RUN_MAX_ITEMS（5000）的 verbose_status 行 → on_line 宣告「够了」
+    line = (
+        '{"message_type":"verbose_status","action":"modified",'
+        '"item":"/sources/etc/f","duration":0,"data_size":1,"size":1,'
+        '"metadata_time":0,"metadata_size":0}'
+    )
+    lines = [line] * 5001
+    _patch_restic_spawn(ns, lines, exit_code=0)
+
+    resp = await ns.client.post(
+        f"/api/repos/default/backup-tasks/{created['id']}/dry-run", json={}, headers=ORIGIN
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["truncated"] is True
+    assert body["error"] is None
+
+    detail = (await ns.client.get(f"/api/repos/default/backup-tasks/{created['id']}")).json()
+    assert detail["dry_run_pending"] is True, "截断结果不得清除首跑门"
+
+async def test_e36_dry_run_payload_spec_overrides_task_spec(app_client):
+    """等价基线④：请求体带 exclude_spec 时优先于任务存量 exclude_spec。
+
+    现有 test_e36_dry_run_uses_task_exclude_spec 只覆盖「空请求体回落存量」，
+    覆盖优先级此前零覆盖；重构后不得把 precedence 写反。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    stored = {
+        "quick": {"largerThan": "100M", "ifPresent": [".nobackup"]},
+        "rules": [],
+    }
+    created = await _create_task(ns, exclude_spec=stored)
+    argv_log = _patch_restic_spawn(ns, _DRY_RUN_LINES, exit_code=0)
+    override = {"quick": {"largerThan": "2g", "caches": True}, "rules": []}
+
+    resp = await ns.client.post(
+        f"/api/repos/default/backup-tasks/{created['id']}/dry-run",
+        json={"exclude_spec": override},
+        headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text
+    argv = argv_log[0]
+    assert argv[argv.index("--exclude-larger-than") + 1] == "2g", "请求体规则应生效"
+    assert "--exclude-caches" in argv, "请求体新启用的 caches 应生效"
+    assert "100M" not in argv, "存量规则不得残留"
+    assert ".nobackup" not in argv, "存量 if-present 不得残留"

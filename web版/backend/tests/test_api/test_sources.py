@@ -47,14 +47,27 @@ class _FakeDryRunProcess:
         pass
 
 
-def _patch_restic_spawn(ns, lines: list[str], exit_code: int = 0) -> list[list[str]]:
-    """替身 spawn：记录 argv 供白名单断言。返回 argv 收集器。"""
-    argv_log: list[list[str]] = []
+def _patch_restic_spawn(ns, lines: list[str], exit_code: int = 0):
+    """替身 spawn：记录 argv 与临时日志路径。返回 (argv 收集器, log_path 收集器)。
+
+    P0-1 等价基线：log_path 由 consume 按 log_prefix 命名，观测它即可锁死
+    两个 dry-run 调用点各自的日志前缀（dryrun / dryrun-task）。
+    """
+    class _ArgvLog(list):
+        """list 语义不变，额外挂 log_paths 收集器供前缀观测。"""
+
+        log_paths: list[str]
+
+    argv_log = _ArgvLog()
+    log_path_log: list[str] = []
 
     async def _spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
         argv_log.append(list(argv))
+        log_path_log.append(str(log_path))
         return _FakeDryRunProcess(lines, Path(log_path), exit_code)
 
+    # 挂属性：既有调用仍拿到 argv_log（list），新增观测者读 .log_paths
+    argv_log.log_paths = log_path_log  # type: ignore[attr-defined]
     ns.app.state.restic.spawn = _spawn  # 实例级替身（app.state 可变）
     return argv_log
 
