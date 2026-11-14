@@ -1117,3 +1117,70 @@ async def test_converge_async_auto_restores_partial(tmp_path):
         assert len(restore_fs.read_restore_point(settings, pid)["state"]["unit_write_sets"]) == 2
     finally:
         await db.close()
+
+
+def test_normalize_rows_digest_composite_key_order_independent():
+    """等价基线①：复合排序键下，同主键多行的输入顺序不影响摘要。
+
+    表单类数据以 (remote, field) 为复合唯一键；崩溃收敛恒传 tuple 键。
+    若合并后的实现把 tuple 塌成单键，同 remote 多行会顺序不定 → 误判 partial。
+    """
+    a = [
+        {"remote": "r1", "field": "a", "value": "1"},
+        {"remote": "r1", "field": "b", "value": "2"},
+        {"remote": "r2", "field": "a", "value": "3"},
+    ]
+    b = [a[2], a[0], a[1]]
+    changed = [dict(row) for row in a]
+    changed[1]["value"] = "CHANGED"
+
+    key = ("remote", "field")
+    da = site_restore_apply.normalize_rows_digest(a, sort_key=key)
+    assert da == site_restore_apply.normalize_rows_digest(b, sort_key=key)
+    assert da != site_restore_apply.normalize_rows_digest(changed, sort_key=key)
+
+
+def test_normalize_rows_digest_tolerates_empty_and_none_rows():
+    """等价基线②：空列表与空行容忍，恢复点快照含 None 时不崩溃且结果确定。"""
+    empty = site_restore_apply.normalize_rows_digest([], sort_key="id")
+    none_list = site_restore_apply.normalize_rows_digest(None, sort_key="id")
+    assert empty == none_list, "None 列表应等价于空列表"
+    with_none_row = site_restore_apply.normalize_rows_digest(
+        [{"id": "x", "name": "A"}, None], sort_key="id"
+    )
+    assert isinstance(with_none_row, str) and len(with_none_row) == 64
+    assert with_none_row == site_restore_apply.normalize_rows_digest(
+        [None, {"id": "x", "name": "A"}], sort_key="id"
+    ), "None 行参与排序后结果须确定"
+
+
+def test_normalize_rows_digest_str_key_equals_single_tuple_key():
+    """等价基线③：单字符串键与单元素元组键产出相同摘要。
+
+    前后比对门传单字符串键、崩溃收敛传 tuple；合并后统一实现下两者必须等价，
+    否则闸门③ 的既有判定会漂移。
+    """
+    rows = [
+        {"id": "b", "name": "B"},
+        {"id": "a", "name": "A"},
+    ]
+    as_str = site_restore_apply.normalize_rows_digest(rows, sort_key="id")
+    as_tuple = site_restore_apply.normalize_rows_digest(rows, sort_key=("id",))
+    assert as_str == as_tuple
+
+
+def test_normalize_rows_digest_golden_value():
+    """等价基线④：钉住旧实现产出的真实摘要值（独立真源，非关系断言）。
+
+    前三条只断言「关系」（顺序无关 / 空值确定 / 键形态等价），若有人改了
+    json.dumps 参数或哈希算法仍会全绿。本条用拆分前实现在固定输入上算出的
+    字面量作锚，任何序列化/算法漂移都会变红。
+    """
+    rows = [
+        {"id": "b", "name": "B", "updated_at": "2026-01-01"},
+        {"id": "a", "name": "A", "updated_at": "2099-12-31", "last_run_at": "x"},
+    ]
+    assert (
+        site_restore_apply.normalize_rows_digest(rows, sort_key="id")
+        == "11467b6a5b7ecc245fae96bde53d9b238d45c3bab747dada607e54bbb78e7e04"
+    )
