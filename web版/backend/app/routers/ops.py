@@ -33,7 +33,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_CACHE_CLEAR,
@@ -65,6 +65,7 @@ from app.errors import (
     ResticFailedError,
     ValidationError,
 )
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     AuditArchiveItem,
     AuditOut,
@@ -138,7 +139,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["ops"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # keep_* → WhitelistArgs 具名字段（执行/预览共用一批语义，杜绝两边漂移）
 _KEEP_FIELDS: tuple[str, ...] = (

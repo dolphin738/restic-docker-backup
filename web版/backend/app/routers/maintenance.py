@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.errors import NotFoundError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     MaintenanceCleanupRequest,
     MaintenanceCleanupResponse,
@@ -23,7 +24,7 @@ from app.schemas.api_schemas import (
 
 router = APIRouter(prefix="/api/maintenance", tags=["maintenance"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 @router.get(

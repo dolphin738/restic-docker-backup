@@ -17,10 +17,11 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import AUDIT_TIME_SYNC, DEPLOY_MODE_HOST
 from app.db.repositories.config_repo import ConfigRepo
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     NtpProbeOut,
     SystemRuntimeOut,
@@ -42,7 +43,7 @@ from app.utils.time import now_utc, resolve_timezone, utc_iso
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 def _format_offset(offset: timedelta | None) -> str:

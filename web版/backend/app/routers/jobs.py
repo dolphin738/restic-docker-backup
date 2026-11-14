@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     HISTORY_QUERY_MAX_LIMIT,
@@ -24,6 +24,7 @@ from app.constants import (
 from app.dependencies import current_repo_id
 from app.errors import NotFoundError, ValidationError
 from app.exclusions import normalize_user_excludes
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     JobCleanupResponse,
     JobCreateRequest,
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 def _to_out(job: object) -> JobOut:

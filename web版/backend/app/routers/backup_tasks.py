@@ -14,7 +14,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_TASK_CREATE,
@@ -26,6 +26,7 @@ from app.db.repositories.repo_repo import ReposRepo
 from app.db.repositories.task_repo import Task, TaskRepo
 from app.errors import NotFoundError, RepoNotFoundError, TaskRunningError, ValidationError
 from app.exclusions import ExclusionRules, normalize_user_excludes
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     DryRunResponse,
     OkResponse,
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/repos/{repo_id}/backup-tasks", tags=["backup-tasks"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # 卡片派生状态词表（§1.2：backup_tasks 无 status 列，卡片状态为派生值）
 CARD_PAUSED = "paused"

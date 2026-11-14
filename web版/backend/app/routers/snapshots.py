@@ -23,7 +23,7 @@ import time
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_TAG_UPDATE,
@@ -40,6 +40,7 @@ from app.constants import (
 from app.db.repositories.repo_repo import ReposRepo
 from app.dependencies import current_repo_id
 from app.errors import ResticFailedError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     Page,
     SnapshotFileOut,
@@ -69,7 +70,7 @@ def _is_snapshot_id(value: str) -> bool:
 
 router = APIRouter(prefix="/api", tags=["snapshots"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # ---------------------------------------------------------------- 搜索缓存（B3）
 # 快照 id 是内容寻址且**不可变**（restic 快照不会原地改变），因此缓存无需考虑失效逻辑，

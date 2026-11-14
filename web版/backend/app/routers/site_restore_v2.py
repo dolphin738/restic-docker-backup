@@ -31,13 +31,13 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.auth.dependencies import require_bootstrap_done, require_session
 from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT, REPO_PROBE_TIMEOUT_SECONDS
 from app.db.repositories.restore_repo import RUN_TERMINAL, RestoreRepo
 from app.errors import JobConflictError, NotFoundError, SitePackLegacyError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     SiteApplyReport,
     SiteApplyRequest,
@@ -66,7 +66,7 @@ from app.services.restic import ResticCmd
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["site-backup"])
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # SSE 只是加速（设计 §10.9.5）：site_restore_runs.report_json 才是刷新唯一真源，
 # 故轮询 run 记录而非复用 SseChannel 的日志文件底座（A4/A6 不动）。

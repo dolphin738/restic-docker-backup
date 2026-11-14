@@ -19,10 +19,11 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import SOURCE_BROWSE_DEFAULT_LIMIT, SOURCE_BROWSE_MAX_LIMIT
 from app.errors import ForbiddenError, InternalError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     FsBrowseResponse,
     FsItem,
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["fs"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # /proc/mounts 里的伪文件系统：不是用户可用的挂载位置，快跳列表里没有意义
 _PSEUDO_FS_TYPES = frozenset(

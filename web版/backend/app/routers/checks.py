@@ -16,16 +16,17 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import LOG_TAIL_MAX_BYTES
 from app.errors import NotFoundError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import CheckDetailResponse, CheckErrorOut, CheckView
 from app.services.parser import OutputParser
 
 router = APIRouter(prefix="/api", tags=["checks"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 @router.get(

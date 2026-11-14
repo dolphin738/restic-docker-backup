@@ -15,7 +15,7 @@ import re
 
 from fastapi import APIRouter, Depends, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_CONFIG_UPDATE,
@@ -56,6 +56,7 @@ from app.constants import (
 )
 from app.db.repositories.config_repo import ConfigRepo
 from app.errors import CredentialKeyUnavailableError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     ConfigItem,
     ConfigPatchRequest,
@@ -75,7 +76,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["config"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # 键名形态白名单：小写字母开头，仅含小写字母/数字/点/下划线/连字符/星号（防污染键空间）
 _KEY_PATTERN = re.compile(r"^[a-z][a-z0-9.*_-]{0,63}$")

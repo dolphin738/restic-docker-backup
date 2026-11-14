@@ -20,13 +20,14 @@ import logging
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import SOURCE_BROWSE_DEFAULT_LIMIT, SOURCE_BROWSE_MAX_LIMIT
 from app.db.repositories.repo_repo import ReposRepo
 from app.dependencies import current_repo_id
 from app.exclusions import ExclusionRules, normalize_user_excludes
 from app.routers.fs import _mount_points as read_mount_points
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     DryRunRequest,
     DryRunResponse,
@@ -56,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["sources"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 @router.get(

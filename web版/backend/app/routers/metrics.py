@@ -22,6 +22,7 @@ from app.auth.session import SessionContext
 from app.constants import METRICS_TOKEN_KEY, REPORTS_MAX_DAYS
 from app.db.repositories.config_repo import ConfigRepo
 from app.errors import ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import BackupSuccessReportOut, ReportBucketOut
 from app.services.metrics import (
     MetricsSnapshot,
@@ -34,7 +35,7 @@ from app.services.scheduler import TIMEZONE_KEY
 
 router = APIRouter(prefix="/api", tags=["metrics"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 
 async def require_metrics_access(request: Request) -> None:

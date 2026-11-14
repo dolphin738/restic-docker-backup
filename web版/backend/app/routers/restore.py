@@ -32,7 +32,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
-from app.auth.dependencies import require_bootstrap_done, require_session
+from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_RESTORE_INPLACE,
@@ -46,6 +46,7 @@ from app.db.repositories.config_repo import ConfigRepo
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID, ReposRepo
 from app.dependencies import current_repo_id
 from app.errors import PathOutOfPrefixError, RestoreForbiddenError, ValidationError
+from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     RestorePreviewItem,
     RestorePreviewRequest,
@@ -72,7 +73,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["restore"])
 
-_PROTECTED = [Depends(require_session), Depends(require_bootstrap_done)]
+_PROTECTED = PROTECTED
 
 # 子目录名字典：源目录名只保留安全字符，避免把任意路径片段拼进文件系统名
 _STEM_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
