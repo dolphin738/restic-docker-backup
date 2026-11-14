@@ -87,6 +87,7 @@ from app.schemas.api_schemas import (
 from app.schemas.enums import AuditResult
 from app.services.crypto import keys_of
 from app.services.env_sync import passfile_path, passfile_status
+from app.services.forget_policy import keep_rule_active
 from app.services.notifier import (
     DEFAULT_MAIL_REDACT,
     DEFAULT_MEOW_REDACT,
@@ -161,25 +162,6 @@ _KEEP_WITHIN_FIELDS: tuple[str, ...] = (
 _KEEP_TAG_FIELD = "keep_tags"
 
 
-def _rule_active(value: object) -> bool:
-    """保留规则是否生效：None/空串/空列表/0 = 未启用（A2 起时长档与 tag 档入列）。
-
-    计数档 int 的 0 口径由调用侧（job_runner ``_as_keep_rule``）预先归一为 None，
-    此处仍防御性处理（E21 请求 schema 已 ``ge=1``，0 到不了本函数）。
-    """
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, list | tuple):
-        return bool(value)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value > 0
-    return True
-
-
 def require_keep_rule(*keep_values: object) -> None:
     """G3 兜底：至少一个保留规则显式给出，否则 422。
 
@@ -190,7 +172,7 @@ def require_keep_rule(*keep_values: object) -> None:
     Raises:
         ValidationError: 全部未指定。
     """
-    if all(not _rule_active(value) for value in keep_values):
+    if all(not keep_rule_active(value) for value in keep_values):
         raise ValidationError(
             "forget 必须至少指定一个保留规则（keep_last/keep_hourly/…、keep_within/keep_tags），"
             "否则会删除分组内全部快照",
@@ -318,7 +300,7 @@ async def preview_forget(
     if payload.tag:
         echo_params["tags"] = [payload.tag]
     for field, value in keep_all.items():
-        if _rule_active(value):
+        if keep_rule_active(value):
             echo_params[field] = list(value) if isinstance(value, tuple) else value
 
     await audit.record(
@@ -328,7 +310,7 @@ async def preview_forget(
             "tag": payload.tag,
             "remove_count": len(items),
             "prune": payload.prune,
-            "keep_fields": sorted(field for field, value in keep_all.items() if _rule_active(value)),
+            "keep_fields": sorted(field for field, value in keep_all.items() if keep_rule_active(value)),
         },
         result="ok",
     )
