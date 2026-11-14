@@ -228,3 +228,33 @@ def inplace_restore_allowed_prefixes(settings: Settings | None = None) -> tuple[
 def browse_allowed_prefixes(settings: Settings | None = None) -> tuple[str, ...]:
     """E05/E33 浏览允许的前缀：与备份源同源（见 :func:`source_allowed_prefixes`）。"""
     return source_allowed_prefixes(settings)
+
+
+def to_container_path(
+    mapper: PathMapper,
+    raw: str,
+    *,
+    allowed_prefixes: tuple[str, ...],
+) -> str:
+    """把客户端路径入参还原为容器内路径（展示形态 / 旧容器形态双兼容）。
+
+    E05 目录浏览、E31 首备预览、E36 任务预览共用此实现：新契约收**展示路径**
+    （如 ``/etc/nginx``）经 ``to_snapshot`` 还原；兼容入参已带当前模式根前缀的
+    旧容器形态时原样通过校验。两种形态都越出白名单则抛
+    :class:`PathOutOfPrefixError`（路由层映射 400）。
+
+    Args:
+        mapper: 路径映射器。
+        raw: 客户端入参（展示路径或旧形态容器路径）。
+        allowed_prefixes: 允许的容器前缀白名单（由部署形态派生，勿硬编码）。
+
+    Returns:
+        规范化且通过白名单校验的容器内路径。
+
+    Raises:
+        PathOutOfPrefixError: 两种形态都越出白名单。
+    """
+    try:
+        return mapper.validate(raw, allowed_prefixes=allowed_prefixes)
+    except PathOutOfPrefixError:
+        return mapper.validate(mapper.to_snapshot(raw), allowed_prefixes=allowed_prefixes)
