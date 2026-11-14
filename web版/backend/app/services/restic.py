@@ -596,8 +596,11 @@ class ResticCmd:
             timeout_seconds: 超时秒数；超时即 SIGKILL 并置 ``timed_out``。
             on_line: 每读到一行调用一次；**返回真值表示"够了"**，本方法停止读取并
                 kill 子进程（返回 None/False 表示继续）。
-            log_prefix: 临时日志文件名前缀。**命名权归本方法**（Q4 裁决 A）——两个
-                dry-run 调用点此前的唯一差异就是 ``dryrun-`` / ``dryrun-task-`` 前缀。
+            log_prefix: 临时日志文件名前缀。**命名权归本方法**（Q4 裁决 A）。
+                两个 dry-run 调用点分别传 ``dryrun`` / ``dryrun-task``（本方法追加
+                ``-<uuid>.log`` 后缀）；
+                它们的其余差异（输入解析、单文件系统取值、排除规则回落、成功后
+                清除首跑门等）由各自的路由层保留，共享核心见 :mod:`app.services.dry_run`。
             retain_log: 需要**留存**日志时给出的目标路径（如 copy 的产物留存）；
                 给定时日志写在该路径并保留，不给则用 ``jobs_dir/<prefix>-<uuid>.log``
                 并在结束时删除。

@@ -10,7 +10,6 @@ repo 作用域（E6）：路径前缀 ``/api/repos/{repo_id}/backup-tasks``；``
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -21,19 +20,14 @@ from app.constants import (
     AUDIT_TASK_CREATE,
     AUDIT_TASK_DELETE,
     AUDIT_TASK_UPDATE,
-    DRY_RUN_MAX_ITEMS,
-    DRY_RUN_TIMEOUT_SECONDS,
-    PSEUDO_FS_NAMES,
 )
 from app.db.repositories.job_repo import Job, JobRepo
 from app.db.repositories.repo_repo import ReposRepo
 from app.db.repositories.task_repo import Task, TaskRepo
-from app.errors import NotFoundError, PathOutOfPrefixError, RepoNotFoundError, TaskRunningError, ValidationError
+from app.errors import NotFoundError, RepoNotFoundError, TaskRunningError, ValidationError
 from app.exclusions import ExclusionRules, normalize_user_excludes
 from app.schemas.api_schemas import (
-    DryRunItem,
     DryRunResponse,
-    DryRunWarning,
     OkResponse,
     Page,
     TaskCardOut,
@@ -41,14 +35,15 @@ from app.schemas.api_schemas import (
     TaskOut,
     TaskUpsertRequest,
 )
+from app.services.dry_run import DryRunInput, run_dry_run
 from app.services.exclude_spec import (
     assemble_excludes,
     flatten_exclude_spec,
     spec_from_wire,
 )
-from app.services.parser import FileRecord, OutputParser
-from app.services.path_mapper import PathMapper, source_allowed_prefixes
-from app.services.restic import ResticCmd, WhitelistArgs
+from app.services.parser import OutputParser
+from app.services.path_mapper import PathMapper, source_allowed_prefixes, to_container_path
+from app.services.restic import ResticCmd
 from app.services.scheduler import SchedulerService
 from app.services.snapshot_catalog import SnapshotCatalog
 
@@ -345,7 +340,7 @@ async def dry_run_task(
         raise ValidationError("任务尚未配置备份源（请先保存 sources 后再预览）", data={"task_id": task_id})
 
     sources = tuple(
-        _to_container_path(mapper, item, allowed_prefixes=source_allowed_prefixes(settings))
+        to_container_path(mapper, item, allowed_prefixes=source_allowed_prefixes(settings))
         for item in raw_sources
     )
     # 批次②：优先用请求体 spec（向导未保存改动），否则任务存量 spec（含大小/标记/
@@ -364,83 +359,37 @@ async def dry_run_task(
         excludes = assemble_excludes(user_excludes, ExclusionRules(settings).built_in())
         iexcludes, larger_than = (), None
         if_present, caches = (), False
-    args = WhitelistArgs(
-        targets=sources,
-        excludes=excludes,
-        iexcludes=iexcludes,
-        exclude_larger_than=larger_than,
-        exclude_if_present=if_present,
-        exclude_caches=caches,
-        json_output=True,
-        dry_run=True,
-        verbose=True,
-        one_file_system=task.one_file_system,
-    )
-
     repos_repo: ReposRepo = request.app.state.repos_repo
     repo = await repos_repo.get(repo_id)
     repo_url = (repo.url if repo is not None else None) or ""
-    argv = restic.build("backup", args=args, env_extras=await restic.credential_extras(repo_id))
 
-    items: list[DryRunItem] = []
-    warnings: list[DryRunWarning] = []
-    truncated = False
-
-    async def _on_line(line: str) -> bool:
-        """逐行解析；达到条目上限时返回真值要求机制层停止读取。"""
-        nonlocal truncated
-        event = await asyncio.to_thread(parser.parse_line, line)
-        if not isinstance(event, FileRecord):
-            return False
-        file_path = event.path
-        if not file_path:
-            # restic 会对目标根本身吐一条 item="" 的空记录；不是内容，不进预览条目
-            return False
-        items.append(
-            DryRunItem(
-                path=file_path,
-                display_path=mapper.to_display(file_path),
-                type=event.type,
-                size=event.size,
-            )
-        )
-        warning = _pseudo_warning(file_path)
-        if warning is not None:
-            warnings.append(warning)
-        if len(items) >= DRY_RUN_MAX_ITEMS:
-            truncated = True
-            return True
-        return False
-
-    result = await restic.consume(
-        argv,
-        repo_url=repo_url,
-        repo_id=repo_id,
-        timeout_seconds=DRY_RUN_TIMEOUT_SECONDS,
-        on_line=_on_line,
-        log_prefix="dryrun-task",
+    response = await run_dry_run(
+        DryRunInput(
+            sources=sources,
+            excludes=tuple(excludes),
+            iexcludes=tuple(iexcludes),
+            exclude_larger_than=larger_than,
+            exclude_if_present=tuple(if_present),
+            exclude_caches=caches,
+            warning_sources=tuple(raw_sources),
+            one_file_system=task.one_file_system,
+            log_prefix="dryrun-task",
+            repo_id=repo_id,
+            repo_url=repo_url,
+        ),
+        mapper=mapper,
+        restic=restic,
+        parser=parser,
+        on_timeout=lambda: logger.warning(
+            "任务 dry-run 预览超时：task=%s sources=%s", task_id, sources
+        ),
     )
-    if result.stopped_early:
-        truncated = True
-    error: str | None = None
-    if result.timed_out:
-        truncated = True
-        error = f"预览超时（>{DRY_RUN_TIMEOUT_SECONDS}s），结果不完整"
-        logger.warning("任务 dry-run 预览超时：task=%s sources=%s", task_id, sources)
 
-    if error is None and not truncated and result.exit_code != 0:
-        error = f"restic 退出码 {result.exit_code}：仓库可能未初始化或凭据缺失"
-
-    for source in raw_sources:
-        warning = _pseudo_warning(source)
-        if warning is not None:
-            warnings.append(warning)
-
-    if error is None and not truncated:
+    if response.error is None and not response.truncated:
         # 用户已见完整扫描范围 → 清除首跑门标记（R-026-08）
         await task_repo.clear_dry_run_pending(task_id)
 
-    return DryRunResponse(items=items, warnings=_dedupe_warnings(warnings), truncated=truncated, error=error)
+    return response
 
 
 # ---------------------------------------------------------------- 内部实现
@@ -525,55 +474,3 @@ async def _snapshot_counts_by_tag(request: Request, repo_id: str) -> dict[str, i
     return await catalog.counts_by_tag(
         restic=restic, parser=parser, repo_id=repo_id, repo_url=repo_url, env=env
     )
-
-
-def _to_container_path(
-    mapper: PathMapper,
-    raw: str,
-    *,
-    allowed_prefixes: tuple[str, ...],
-) -> str:
-    """把 E36 的路径入参还原为容器内路径（与 E31 ``_to_container_path`` 同口径）。
-
-    新契约收**展示路径**（``/etc/nginx``）→ ``to_snapshot`` 还原；兼容容器路径形态：
-    入参已带当前模式根前缀（A0 收敛后即 ``/sources``）时原样通过校验（任务存量值即此形态）。
-
-    Args:
-        mapper: 路径映射器。
-        raw: 客户端入参（展示路径或容器路径）。
-        allowed_prefixes: 允许的容器前缀白名单。
-
-    Returns:
-        规范化且通过白名单校验的容器内路径。
-
-    Raises:
-        PathOutOfPrefixError: 两种形态都越出白名单（400）。
-    """
-    try:
-        return mapper.validate(raw, allowed_prefixes=allowed_prefixes)
-    except PathOutOfPrefixError:
-        # 展示路径 → 还原为容器路径后再次校验（normpath 折叠 ../ 防穿越）
-        return mapper.validate(mapper.to_snapshot(raw), allowed_prefixes=allowed_prefixes)
-
-
-def _pseudo_warning(path: str) -> DryRunWarning | None:
-    """命中伪文件系统目录名时生成黄色警告（不拦截，方案 §3.2 第三层）。"""
-    parts = [part for part in path.split("/") if part]
-    for part in parts:
-        if part in PSEUDO_FS_NAMES:
-            return DryRunWarning(type="pseudo_fs_name", path=path)
-    return None
-
-
-def _dedupe_warnings(warnings: list[DryRunWarning]) -> list[DryRunWarning]:
-    """按路径去重警告（扫描过程同一目录可能被多次命中）。"""
-    seen: set[str] = set()
-    result: list[DryRunWarning] = []
-    for warning in warnings:
-        if warning.path in seen:
-            continue
-        seen.add(warning.path)
-        result.append(warning)
-    return result
-
-
