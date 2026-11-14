@@ -20,6 +20,7 @@ import {
   NDrawerContent,
   NEmpty,
   NIcon,
+  NPagination,
   NPopconfirm,
   NSelect,
   NSpace,
@@ -155,16 +156,6 @@ const historyQuery = useQuery({
 
 const historyRows = computed(() => historyQuery.data.value?.items ?? [])
 const historyTotal = computed(() => historyQuery.data.value?.total ?? 0)
-
-const historyPagination = computed(() => ({
-  page: historyPage.value,
-  pageSize: HISTORY_PAGE_SIZE,
-  itemCount: historyTotal.value,
-  onChange: (value: number) => {
-    historyPage.value = value
-  },
-  prefix: () => t('jobs.historyTotal', { n: historyTotal.value }),
-}))
 
 function jobStatusTagType(status: JobStatus): 'default' | 'info' | 'success' | 'warning' | 'error' {
   switch (status) {
@@ -475,15 +466,26 @@ onMounted(() => {
             {{ String(historyQuery.error.value) }}
           </n-alert>
 
+          <!-- 服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
           <n-data-table
             size="small"
             :scroll-x="900"
             :columns="historyColumns"
             :data="historyRows"
             :loading="historyQuery.isFetching.value"
-            :pagination="historyPagination"
             :row-key="(row: JobOut) => row.id"
           />
+          <n-space justify="end">
+            <n-pagination
+              :page="historyPage"
+              :page-size="HISTORY_PAGE_SIZE"
+              :item-count="historyTotal"
+              :disabled="historyQuery.isFetching.value"
+              @update:page="(value: number) => (historyPage = value)"
+            >
+              <template #prefix>{{ t('jobs.historyTotal', { n: historyTotal }) }}</template>
+            </n-pagination>
+          </n-space>
           <n-text v-if="!historyQuery.isFetching.value && historyRows.length === 0" depth="3">
             {{ t('jobs.historyEmpty') }}
           </n-text>

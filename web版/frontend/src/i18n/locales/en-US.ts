@@ -1136,6 +1136,8 @@ export default {
     },
   },
   snap: {
+    /** Pagination prefix: same shape as the audit / job-history pages. */
+    total: '{n} snapshot(s)',
     archivedView:
       'Viewing snapshots of archived repository "{id}" (read-only): restore is disabled here — restore the repository on the Archive page first.',
     id: 'Snapshot ID',

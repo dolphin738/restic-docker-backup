@@ -24,6 +24,7 @@ import {
   NIcon,
   NInput,
   NInputNumber,
+  NPagination,
   NSelect,
   NSpace,
   NTable,
@@ -181,16 +182,6 @@ watch(
   },
   { immediate: true },
 )
-
-const pagination = computed(() => ({
-  page: page.value,
-  pageSize: PAGE_SIZE,
-  itemCount: total.value,
-  onChange: (value: number) => {
-    page.value = value
-  },
-  prefix: () => t('audit.total', { n: total.value }),
-}))
 
 // ---------------------------------------------------------------- 表格列（含 detail 行展开；无任何操作列）
 
@@ -407,16 +398,27 @@ async function onSaveRetention(): Promise<void> {
 
         <n-alert v-if="errorText" type="error" :show-icon="false">{{ errorText }}</n-alert>
 
-        <!-- 数据表：行展开展示 detail（JSON 美化），主表无删除/编辑操作列 -->
+        <!-- 数据表：行展开展示 detail（JSON 美化），主表无删除/编辑操作列。
+             服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
         <n-data-table
           size="small"
           :scroll-x="720"
           :columns="columns"
           :data="rows"
           :loading="auditQuery.isFetching.value"
-          :pagination="pagination"
           :row-key="(row: AuditOut) => row.id"
         />
+        <n-space justify="end">
+          <n-pagination
+            :page="page"
+            :page-size="PAGE_SIZE"
+            :item-count="total"
+            :disabled="auditQuery.isFetching.value"
+            @update:page="(value: number) => (page = value)"
+          >
+            <template #prefix>{{ t('audit.total', { n: total }) }}</template>
+          </n-pagination>
+        </n-space>
           <n-text v-if="!auditQuery.isFetching.value && rows.length === 0 && !errorText" depth="3">
             {{ t('audit.empty') }}
           </n-text>

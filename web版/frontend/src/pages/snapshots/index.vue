@@ -708,8 +708,11 @@ async function applyTag(): Promise<void> {
             :page="page"
             :page-size="PAGE_SIZE"
             :item-count="total"
+            :disabled="snapshotsQuery.isFetching.value"
             @update:page="(value: number) => (page = value)"
-          />
+          >
+            <template #prefix>{{ t('snap.total', { n: total }) }}</template>
+          </n-pagination>
         </n-space>
       </template>
     </n-card>
