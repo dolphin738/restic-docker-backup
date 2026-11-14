@@ -55,6 +55,7 @@ from app.constants import (
     FAILURE_KIND_UNKNOWN,
 )
 from app.db.repositories.restore_repo import RestoreRepo, WriteSet
+from app.db.repositories.restore_repo import rows_digest as normalize_rows_digest
 from app.errors import (
     CredentialDecryptError,
     CredentialKeyUnavailableError,
@@ -210,34 +211,6 @@ def _normalize_outcome(outcome: Any) -> tuple[bool, str]:
     if outcome:
         return True, "ok"
     return False, probe_failure_reason(FAILURE_KIND_UNKNOWN)
-
-
-def normalize_rows_digest(
-    rows: list[dict[str, Any]] | None, *, sort_key: str | tuple[str, ...]
-) -> str:
-    """规范化 sha256（行按给定主键排序、键排序、忽略运行期列），与 W3 同口径。
-
-    Args:
-        rows: 待摘要的行（可为 None）。
-        sort_key: 排序键；复合唯一键（如 forms 的 ``("remote", "field")``）必须全给，
-            只按首列排序会让同 remote 的多行顺序不定，产生假「不相等」。
-    """
-    import hashlib
-
-    keys = (sort_key,) if isinstance(sort_key, str) else tuple(sort_key)
-    normalized = [
-        {key: value for key, value in sorted((row or {}).items()) if key not in _VOLATILE}
-        for row in sorted(
-            rows or [],
-            key=lambda row: tuple(str((row or {}).get(key, "")) for key in keys),
-        )
-    ]
-    payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-# 与 W3 _VOLATILE_COLUMNS 同口径（比对忽略运行期列，避免假差异）
-_VOLATILE = frozenset({"updated_at", "last_run_at", "last_seen_at", "dry_run_pending"})
 
 
 # ---------------------------------------------------------------- 四道复核

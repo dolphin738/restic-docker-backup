@@ -46,6 +46,7 @@ __all__ = [
     "RUN_TERMINAL",
     "WriteSet",
     "RestoreRepo",
+    "rows_digest",
 ]
 
 # site_restore_runs.status：与 JobRunner 六态同形（不含 cancelled——apply 不提供 cancel，
@@ -77,11 +78,25 @@ _JOB_COLUMNS = (
 _VOLATILE_COLUMNS = frozenset({"updated_at", "last_run_at", "last_seen_at", "dry_run_pending"})
 
 
-def _rows_digest(rows: Sequence[Mapping[str, Any]], *, sort_key: str) -> str:
-    """规范化 sha256：行按主键排序、忽略运行期列、json 键排序无空白（比对口径唯一真源）。"""
+def rows_digest(
+    rows: Sequence[Mapping[str, Any]] | None,
+    *,
+    sort_key: str | tuple[str, ...],
+) -> str:
+    """规范化 sha256：行按主键排序、忽略运行期列、json 键排序无空白。
+
+    「域外零触碰」前后比对门与启动期崩溃收敛共用的**唯一真源**（ADR 0004 §63
+    机器闸门③ / §105 收敛判定）。sort_key 既收单列字符串，也收复合唯一键元组
+    （表单类数据须按 (remote, field) 排序，只按首列会让同 remote 多行顺序不定）。
+    容忍 rows 为 None 及列表内含 None 行（恢复点 db.json 快照可能含空值）。
+    """
+    keys = (sort_key,) if isinstance(sort_key, str) else tuple(sort_key)
     normalized = [
-        {key: value for key, value in sorted(row.items()) if key not in _VOLATILE_COLUMNS}
-        for row in sorted(rows, key=lambda row: str(row.get(sort_key, "")))
+        {key: value for key, value in sorted((row or {}).items()) if key not in _VOLATILE_COLUMNS}
+        for row in sorted(
+            rows or [],
+            key=lambda row: tuple(str((row or {}).get(key, "")) for key in keys),
+        )
     ]
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -533,12 +548,12 @@ class RestoreRepo:
                 ]
             )
         return {
-            "repos": _rows_digest(repos, sort_key="id"),
-            "backup_tasks": _rows_digest(tasks, sort_key="id"),
-            "config": _rows_digest(config, sort_key="key"),
-            "jobs": _rows_digest(jobs, sort_key="id"),
-            "rclone_credential_forms": _rows_digest(forms, sort_key="remote"),
-            "admin_account": _rows_digest(admin, sort_key="password_hash"),
+            "repos": rows_digest(repos, sort_key="id"),
+            "backup_tasks": rows_digest(tasks, sort_key="id"),
+            "config": rows_digest(config, sort_key="key"),
+            "jobs": rows_digest(jobs, sort_key="id"),
+            "rclone_credential_forms": rows_digest(forms, sort_key="remote"),
+            "admin_account": rows_digest(admin, sort_key="password_hash"),
         }
 
     # ---------------------------------------------------------------- site_restore_runs
