@@ -70,6 +70,7 @@ from app.services import site_restore_cleanup
 from app.services.crypto import keys_of, must_be_owned
 from app.settings import Settings, get_settings
 from app.utils.passfile import reap_orphan_passfiles, remove_passfile
+from app.utils.stale_files import purge_stale_files
 from app.utils.time import now_utc, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -261,10 +262,11 @@ class RetentionService:
         else:
             cutoff_logs = moment - timedelta(days=logs_days)
             deleted_paths, freed = await asyncio.to_thread(
-                _purge_old_logs_sync,
+                purge_stale_files,
                 self._settings.jobs_dir,
                 cutoff_logs.timestamp(),
-                protected,
+                pattern="*.log",
+                protected=protected,
                 dry_run=dry_run,
             )
 
@@ -402,7 +404,11 @@ class RetentionService:
         if not archive_dir.is_dir():
             return 0, 0
         deleted, freed = await asyncio.to_thread(
-            _purge_old_archives_sync, archive_dir, cutoff_epoch, dry_run=dry_run
+            purge_stale_files,
+            archive_dir,
+            cutoff_epoch,
+            pattern=AUDIT_ARCHIVE_FILE_GLOB,
+            dry_run=dry_run,
         )
         if deleted:
             logger.info("过期审计归档清理：%s 文件，释放 %s 字节", deleted, freed)
@@ -618,79 +624,6 @@ def _append_jsonl_gz(path: Path, rows: list[AuditRow]) -> int:
             fh.write(row.to_json_line())
             written += 1
     return written
-
-
-def _purge_old_logs_sync(
-    jobs_dir: Path, cutoff_epoch: float, protected: frozenset[str], *, dry_run: bool = False
-) -> tuple[int, int]:
-    """同步删除 ``jobs_dir`` 下一级 ``*.log`` 中 mtime 早于 cutoff 的文件（不递归，S1）。
-
-    Args:
-        jobs_dir: 日志目录（settings.jobs_dir 白名单来源，路径字面量唯一出处 settings.py）。
-        cutoff_epoch: mtime 早于此 epoch 秒的文件删除。
-        protected: 受保护文件路径集合（活跃任务日志，绝不触碰）。
-
-    M3 dry-run：共用同一份候选判定（保护集合 / 符号链接 / mtime），只跳过
-    ``unlink``；返回 ``(候选数, 预计释放字节)``，不产生任何写。
-
-    Returns:
-        ``(deleted_count, freed_bytes)``（dry-run 时为候选数 / 预计字节）。
-    """
-    deleted = 0
-    freed = 0
-    if not jobs_dir.is_dir():
-        return deleted, freed
-    for entry in jobs_dir.glob("*.log"):
-        if str(entry) in protected:
-            continue
-        try:
-            if entry.is_symlink():
-                # 符号链接只删链接本身、绝不跟随（S1：白名单外的目标不可被间接触达；
-                # 链接无保留价值，link 字节计 0）
-                if not dry_run:
-                    entry.unlink()
-                deleted += 1
-                continue
-            stat = entry.stat()
-            if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
-                continue
-            if not dry_run:
-                entry.unlink()
-        except OSError:
-            continue  # 单文件失败不中断整轮清理（逐项隔离）
-        deleted += 1
-        freed += stat.st_size
-    return deleted, freed
-
-
-def _purge_old_archives_sync(archive_dir: Path, cutoff_epoch: float, *, dry_run: bool = False) -> tuple[int, int]:
-    """同步删除归档目录下 mtime 早于 cutoff 的 ``.jsonl.gz`` 文件（只删 glob 命中项，不递归）。
-
-    Args:
-        archive_dir: 归档目录（S1：路径字面量唯一出处 settings.audit_archive_dir / DB 键）。
-        cutoff_epoch: mtime 早于此 epoch 秒的归档文件删除。
-
-    Returns:
-        ``(deleted_count, freed_bytes)``。
-    """
-    deleted = 0
-    freed = 0
-    if not archive_dir.is_dir():
-        return deleted, freed
-    for entry in archive_dir.glob(AUDIT_ARCHIVE_FILE_GLOB):
-        try:
-            stat = entry.stat()
-            if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
-                continue
-            if not dry_run:
-                entry.unlink()
-        except OSError:
-            continue  # 单文件失败不中断（逐项隔离）
-        deleted += 1
-        freed += stat.st_size
-    return deleted, freed
-
-
 def _list_archives_sync(archive_dir: Path) -> list[dict]:
     """同步列出归档目录下的 ``.jsonl.gz`` 文件（按文件名升序）。"""
     items: list[dict] = []

@@ -44,6 +44,7 @@ from app.db.repositories.config_repo import ConfigRepo
 from app.errors import AppError, ValidationError
 from app.services.dump_cmd import PG_DUMP_BINARY, DumpCmd, DumpConfig, assert_component
 from app.settings import Settings, get_settings
+from app.utils.stale_files import purge_stale_files
 from app.utils.time import now_utc
 
 logger = logging.getLogger(__name__)
@@ -297,9 +298,7 @@ class DumpService:
         if keep_days <= 0:
             return 0, 0
         cutoff = (now or now_utc()) - timedelta(days=keep_days)
-        return _purge_dump_files_sync(
-            self._settings.dump_dir, cutoff.timestamp(), dry_run=dry_run
-        )
+        return purge_stale_files(self._settings.dump_dir, cutoff.timestamp(), dry_run=dry_run)
 
     # ---------------------------------------------------------------- 子进程封装
 
@@ -338,39 +337,6 @@ def _sqlite_backup_sync(source: Path, target: Path) -> None:
             dst.close()
     finally:
         src.close()
-
-
-def _purge_dump_files_sync(dump_dir: Path, cutoff_epoch: float, *, dry_run: bool = False) -> tuple[int, int]:
-    """同步删除 ``dump_dir`` 一级目录内 mtime 早于阈值的产物文件（S1：不递归、不越界）。
-
-    符号链接只删链接本身、绝不跟随（防止白名单外目标被间接触达）。
-
-    Returns:
-        ``(deleted_count, freed_bytes)``。
-    """
-    deleted = 0
-    freed = 0
-    if not dump_dir.is_dir():
-        return deleted, freed
-    for entry in dump_dir.iterdir():
-        try:
-            if entry.is_symlink():
-                if not dry_run:
-                    entry.unlink()
-                deleted += 1
-                continue
-            stat = entry.stat()
-            if not entry.is_file() or stat.st_mtime >= cutoff_epoch:
-                continue
-            if not dry_run:
-                entry.unlink()
-        except OSError:
-            continue  # 单文件失败不中断整轮清理（逐项隔离）
-        deleted += 1
-        freed += stat.st_size
-    return deleted, freed
-
-
 def _major_version(text: str) -> int | None:
     """从 ``pg_dump (PostgreSQL) 16.4`` / ``16.4 (Ubuntu ...)`` 形态文本提取主版本。"""
     for token in text.replace("(", " ").replace(")", " ").split():

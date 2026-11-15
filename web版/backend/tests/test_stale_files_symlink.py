@@ -1,6 +1,6 @@
 """P1-9 票 1：归档清理路径的符号链接行为基线（红前）。
 
-背景（事实核查实证）：``_purge_old_archives_sync`` 没有 ``is_symlink()`` 分支，
+背景（事实核查实证）：``_purge_old_archives_sync``（P1-9 票 2 起并入 ``purge_stale_files``）曾缺 ``is_symlink()`` 分支，
 而 ``_purge_old_logs_sync`` / ``_purge_dump_files_sync`` 都有。后果（WSL 实测）：
 
   ① 链接指向**旧**的大目标 → ``entry.stat()`` 跟随链接取到目标体积，
@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 from app.constants import AUDIT_ARCHIVE_FILE_GLOB
-from app.services.retention import _purge_old_archives_sync
+from app.utils.stale_files import purge_stale_files
 
 CUTOFF = 1_800_000_000.0  # 固定 cutoff，避免依赖当前时间
 OLD = CUTOFF - 100 * 86400.0  # 远早于 cutoff
@@ -62,6 +62,13 @@ requires_symlink = pytest.mark.skipif(
 )
 
 
+def _purge_archive(archive_dir: Path, cutoff: float, *, dry_run: bool = False) -> tuple[int, int]:
+    """按归档清理的实际调用口径调共享实现（票 2 起三处收敛到 purge_stale_files）。"""
+    return purge_stale_files(
+        archive_dir, cutoff, pattern=AUDIT_ARCHIVE_FILE_GLOB, dry_run=dry_run
+    )
+
+
 def _archive_dir(tmp_path: Path) -> Path:
     d = tmp_path / "archive"
     d.mkdir(parents=True, exist_ok=True)
@@ -79,7 +86,7 @@ def test_archive_purge_symlink_to_old_target_reports_zero_freed(tmp_path):
     link = archive_dir / LINK_NAME
     os.symlink(target, link)  # 真实符号链接：stat() 会跟随到 target
 
-    deleted, freed = _purge_old_archives_sync(archive_dir, CUTOFF)
+    deleted, freed = _purge_archive(archive_dir, CUTOFF)
 
     assert deleted == 1, "符号链接本体应被摘除"
     assert not link.exists(), "链接本体应被删除"
@@ -105,7 +112,7 @@ def test_archive_purge_stale_symlink_to_fresh_target_is_removed(tmp_path):
     except (NotImplementedError, OSError):
         pytest.skip("本平台不支持对符号链接本体设置 mtime（utime follow_symlinks=False）")
 
-    deleted, freed = _purge_old_archives_sync(archive_dir, CUTOFF)
+    deleted, freed = _purge_archive(archive_dir, CUTOFF)
 
     assert not link.exists(), (
         "链接本体已陈旧，应被摘除；当前实现 stat() 跟随到新目标 mtime 而跳过（陈旧链接残留）"
@@ -125,7 +132,7 @@ def test_archive_purge_regular_file_behavior_unchanged(tmp_path):
     fresh.write_bytes(b"w" * 32)
     os.utime(fresh, (FRESH, FRESH))
 
-    deleted, freed = _purge_old_archives_sync(archive_dir, CUTOFF)
+    deleted, freed = _purge_archive(archive_dir, CUTOFF)
 
     assert deleted == 1
     assert freed == 64
@@ -143,7 +150,7 @@ def test_archive_purge_dry_run_counts_without_writing(tmp_path):
     fresh.write_bytes(b"r" * 8)
     os.utime(fresh, (FRESH, FRESH))
 
-    deleted, freed = _purge_old_archives_sync(archive_dir, CUTOFF, dry_run=True)
+    deleted, freed = _purge_archive(archive_dir, CUTOFF, dry_run=True)
 
     assert deleted == 1, "只有普通过期文件算候选"
     assert freed == 16
@@ -161,7 +168,7 @@ def test_archive_purge_dry_run_counts_symlink_as_zero_bytes(tmp_path):
     link = archive_dir / LINK_NAME
     os.symlink(target, link)
 
-    deleted, freed = _purge_old_archives_sync(archive_dir, CUTOFF, dry_run=True)
+    deleted, freed = _purge_archive(archive_dir, CUTOFF, dry_run=True)
 
     assert deleted == 1
     assert freed == 0, "链接计 0 字节"
