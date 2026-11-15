@@ -1944,8 +1944,6 @@ export default {
     },
     actionPlaceholder: '选择动作或输入前缀（如 restore.）',
     filterResult: '结果',
-    apply: '查询',
-    reset: '重置',
     colTs: '时间',
     colAction: '动作',
     colResult: '结果',

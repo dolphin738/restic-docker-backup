@@ -38,7 +38,8 @@ import { exportAuditNdjson, listAuditArchives, queryAudit } from '@/api/audit'
 import { getConfig } from '@/api/config'
 import { saveDumpBehaviorConfig } from '@/api/settings'
 import type { AuditOut, AuditResult } from '@/api/types'
-import { IconCheckCircle, IconDownload, IconFilter, IconX } from '@/components/icons/icons'
+import { IconCheckCircle, IconDownload } from '@/components/icons/icons'
+import FilterBar from '@/components/FilterBar.vue'
 import SegmentedTabs from '@/components/dashboard/SegmentedTabs.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import {
@@ -349,8 +350,9 @@ async function onSaveRetention(): Promise<void> {
           <!-- S6 UI 面：append-only 声明，无编辑/删除入口 -->
           <n-text depth="3">{{ t('audit.readonlyNote') }}</n-text>
 
-        <!-- 筛选区 -->
-        <n-space align="center" :size="8" class="audit__filters">
+        <!-- 筛选区：共用形态层 FilterBar（P1-10，S-4：禁止页内各写一份）。
+             控件宽度仍由本页 class 定（FilterBar 注释要求：flex 里 max-width 会被按钮挤成 0 宽）。 -->
+        <FilterBar :loading="auditQuery.isFetching.value" @apply="applyFilters" @reset="resetFilters">
           <n-select
             v-model:value="draftAction"
             :options="actionOptions"
@@ -376,18 +378,9 @@ async function onSaveRetention(): Promise<void> {
             size="small"
             class="audit__range"
           />
-          <n-button size="small" type="primary" :loading="auditQuery.isFetching.value" @click="applyFilters">
-            <template #icon>
-              <n-icon :size="16"><IconFilter /></n-icon>
-            </template>
-            {{ t('audit.apply') }}
-          </n-button>
-          <n-button size="small" quaternary @click="resetFilters">
-            <template #icon>
-              <n-icon :size="16"><IconX /></n-icon>
-            </template>
-            {{ t('audit.reset') }}
-          </n-button>
+        </FilterBar>
+        <!-- 导出不属于筛选语义（触发 NDJSON 下载），留在 FilterBar 之外 -->
+        <n-space justify="end">
           <n-button size="small" secondary :loading="exporting" @click="onExport">
             <template #icon>
               <n-icon :size="16"><IconDownload /></n-icon>
@@ -550,10 +543,6 @@ async function onSaveRetention(): Promise<void> {
 .audit__archive-table {
   max-width: 100%;
   overflow-x: auto;
-}
-
-.audit__filters {
-  flex-wrap: wrap;
 }
 
 .audit__action-select {

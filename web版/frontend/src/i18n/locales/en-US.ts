@@ -1960,8 +1960,6 @@ export default {
     },
     actionPlaceholder: 'Pick an action or type a prefix (e.g. restore.)',
     filterResult: 'Result',
-    apply: 'Query',
-    reset: 'Reset',
     colTs: 'Time',
     colAction: 'Action',
     colResult: 'Result',
