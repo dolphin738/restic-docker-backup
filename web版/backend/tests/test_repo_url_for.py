@@ -33,15 +33,15 @@ def _legacy_url(repo: object | None) -> str:
 
 async def test_url_for_missing_repo_returns_empty(repos):
     """基线①：仓库 id 不存在 → 空串。"""
-    assert _legacy_url(await repos.get("no-such-repo")) == ""
+    assert await repos.url_for("no-such-repo") == ""
 
 
 async def test_url_for_row_without_url_returns_empty(repos):
     """基线②：仓库存在但 url 为空 → 空串。"""
     await repos.create("empty-url", "无地址仓", url=None)
-    assert _legacy_url(await repos.get("empty-url")) == ""
+    assert await repos.url_for("empty-url") == ""
     await repos.create("blank-url", "空串地址仓", url="")
-    assert _legacy_url(await repos.get("blank-url")) == ""
+    assert await repos.url_for("blank-url") == ""
 
 
 @pytest.mark.parametrize(
@@ -56,7 +56,7 @@ async def test_url_for_row_without_url_returns_empty(repos):
 async def test_url_for_configured_repo_returns_url_verbatim(repos, url):
     """基线③：已配置 url 原样返回（含远端、本地路径、带空白值）。"""
     await repos.create("configured", "已配置仓", url=url)
-    assert _legacy_url(await repos.get("configured")) == url
+    assert await repos.url_for("configured") == url
 
 
 async def test_url_for_matches_legacy_expression_on_all_inputs(repos):
@@ -76,5 +76,7 @@ async def test_url_for_matches_legacy_expression_on_all_inputs(repos):
     }
     for repo_id, want in expected.items():
         row = await repos.get(repo_id)
-        assert _legacy_url(row) == want
+        assert _legacy_url(row) == want  # 独立真源：旧表达式
+        assert await repos.url_for(repo_id) == want  # 新 helper
+        assert await repos.url_for(repo_id) == _legacy_url(row)  # 两者逐项相等
 
