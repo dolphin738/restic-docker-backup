@@ -174,13 +174,16 @@ class AuditRepo:
         if until:
             clauses.append("ts <= ?")
             params.append(until)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        # 分页游标谓词恒存在：零筛选时 where 也不能是空串，否则模板会拼出
+        # 「FROM audit_logs  AND id > ?」（sqlite3: near "AND"）→ 500。
+        clauses.append("id > ?")
+        where = "WHERE " + " AND ".join(clauses)
 
         last_id = 0
         while True:
             rows = await self._db.fetch_all(
                 f"SELECT id, ts, action, target, detail, result, created_at FROM audit_logs "
-                f"{where} AND id > ? ORDER BY id ASC LIMIT ?",
+                f"{where} ORDER BY id ASC LIMIT ?",
                 tuple(params) + (last_id, batch),
             )
             if not rows:

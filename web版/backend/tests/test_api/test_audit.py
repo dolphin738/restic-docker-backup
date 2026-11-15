@@ -402,3 +402,22 @@ async def test_e26_export_query_time_window_pair_parity(app_client):
     assert tz_query.status_code == 200 and tz_export.status_code == 200
     assert {(i["action"], i["result"]) for i in tz_query.json()["items"]} == query_pairs
     assert {(r["action"], r["result"]) for r in _ndjson_rows(tz_export)} == export_pairs
+
+
+async def test_e26_export_no_filter_returns_all_rows(app_client):
+    """回归：零筛选导出「当前筛选」必须返回全表（曾因 where 空串拼出 AND 而 500）。
+
+    审计页「导出当前筛选」默认无任何筛选参数 → GET /api/audit/export 带零参数。
+    修复前 AuditRepo.iter_rows 在 clauses 为空时 where=""，SQL 变成
+    「FROM audit_logs  AND id > ?」→ sqlite3.OperationalError → 500。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    await ns.app.state.audit.record("e26.export.no_filter", target="no-filter", result="ok")
+
+    resp = await ns.client.get("/api/audit/export")  # 零参数：用户默认路径
+    assert resp.status_code == 200
+    rows = _ndjson_rows(resp)
+    _, total = await ns.app.state.audit.query(limit=1)
+    assert len(rows) == total, f"零筛选应导出全表 {total} 行，实得 {len(rows)} 行"
+    assert any(row["action"] == "e26.export.no_filter" for row in rows)
