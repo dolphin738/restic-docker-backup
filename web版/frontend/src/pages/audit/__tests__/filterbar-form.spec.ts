@@ -54,12 +54,13 @@ describe('审计页筛选条：共用 FilterBar（S-4 形态层）', () => {
   })
 
   it('三个筛选控件保留固定宽度 class（否则 flex 里被挤成 0 宽）', () => {
-    // 只在 <template> 段内断言：样式块里也有同名选择器，全文件 toContain 会把
-    // 「模板删了、CSS 还在」判成通过（审查 2026-11-16 指出）。
-    const tpl = source.slice(source.indexOf('<template>'), source.indexOf('</template>'))
-    expect(tpl, '应能截到 template 段').toBeTruthy()
+    // 断言 `class="cls"` 全串，而不是裸类名：样式块里是 `.cls {` 形态、不含 `class="`，
+    // 所以全串断言已能区分「模板在用」与「只剩 CSS」，无需切 template 段。
+    // 曾用 source.indexOf('</template>') 切片，但那命中第一个具名插槽的闭合（:387），
+    // 只覆盖 27% 模板——naive-imports.spec.ts 记过同一个非贪婪截断的坑（v1.30 快照页
+    // 5 处漏导入却全绿），不再重犯（Standards 审查 2026-11-16）。
     for (const cls of ['audit__action-select', 'audit__result-select', 'audit__range']) {
-      expect(tpl, `${cls} 应仍在模板中使用`).toContain(`class="${cls}"`)
+      expect(source, `${cls} 应仍在模板中使用（class="${cls}"）`).toContain(`class="${cls}"`)
     }
   })
 

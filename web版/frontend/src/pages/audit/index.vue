@@ -72,7 +72,7 @@ function onTabChange(id: string): void {
   activeTab.value = id as AuditTabId
 }
 
-// ---------------------------------------------------------------- 筛选（草稿态 + 应用态分离，点「查询」生效）
+// ---------------------------------------------------------------- 筛选（草稿态 + 应用态分离，点「应用筛选」生效）
 
 const draftAction = ref<string | null>(null)
 const draftResult = ref<AuditResult | null>(null)
