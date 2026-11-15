@@ -10,8 +10,6 @@ import json
 
 from conftest import ORIGIN, finish_bootstrap
 
-from app.schemas.enums import AuditResult
-
 OK, DENIED = "ok", "denied"  # AuditResult 枚举字符串值
 
 
@@ -279,7 +277,8 @@ async def test_e26_export_result_whitelist_422_parity(app_client):
     assert body["code"] == "VALIDATION_ERROR"
     assert "result 仅支持" in body["message"]
     assert body["data"]["result"] == "bogus"
-    assert body["data"]["allowed"] == [item.value for item in AuditResult]
+    # 钉住外部契约字面值（不引用生产枚举，避免自指断言把基线绑到内部符号）
+    assert body["data"]["allowed"] == ["ok", "denied", "failed"]
 
 
 async def test_e26_export_invalid_time_422_parity(app_client):
@@ -354,3 +353,52 @@ async def test_e26_export_matches_query_result_filter(app_client):
     export_actions = {row["action"] for row in _ndjson_rows(export)}
     assert export_actions == query_actions
     assert export_actions == {"login.failed"}
+
+
+async def test_e26_query_invalid_until_422_parity(app_client):
+    """等价基线⑥（Spec 审查补）：查询端点非法 until 的 422 契约与导出端点一致。
+
+    既有 test_e26_time_range_and_invalid_time_422 只断言了非法 since；本条补齐
+    另一端点的另一半 422 覆盖，使「两个端点都有等价基线」的前提成立。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+
+    resp = await ns.client.get("/api/audit", params={"until": "not-a-time"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+    assert resp.json()["data"]["field"] == "until"
+    assert resp.json()["data"]["value"] == "not-a-time"
+
+
+async def test_e26_export_query_time_window_pair_parity(app_client):
+    """等价基线⑦（Spec 审查补）：同一 result/since/until 下，导出行 ⊆ 查询页命中集合。
+
+    按 (action, result) 对比较而非只比动作名；时间上下界同时传给两个端点，
+    钉住「导出当前筛选」与页面所见的口径一致（C8 归一后同集合）。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _seed(ns)
+
+    params = {
+        "result": DENIED,
+        "since": "2000-01-01T00:00:00Z",
+        "until": "2099-01-01T00:00:00Z",
+    }
+    query = await ns.client.get("/api/audit", params={**params, "limit": 500})
+    export = await ns.client.get("/api/audit/export", params=params)
+    assert query.status_code == 200 and export.status_code == 200
+
+    query_pairs = {(item["action"], item["result"]) for item in query.json()["items"]}
+    export_pairs = {(row["action"], row["result"]) for row in _ndjson_rows(export)}
+    assert export_pairs <= query_pairs  # 导出是查询同筛选的子集（action 前缀口径不同）
+    assert export_pairs == {("login.failed", DENIED)}
+
+    # 同一筛选换成 +08:00 下界（C8 归一 UTC 后等价）：两端点结果都不变
+    tz_params = {**params, "since": "2000-01-01T08:00:00+08:00"}
+    tz_query = await ns.client.get("/api/audit", params={**tz_params, "limit": 500})
+    tz_export = await ns.client.get("/api/audit/export", params=tz_params)
+    assert tz_query.status_code == 200 and tz_export.status_code == 200
+    assert {(i["action"], i["result"]) for i in tz_query.json()["items"]} == query_pairs
+    assert {(r["action"], r["result"]) for r in _ndjson_rows(tz_export)} == export_pairs
