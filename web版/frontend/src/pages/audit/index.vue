@@ -46,6 +46,7 @@ import {
   auditActionLabel,
   auditDetailKeyLabel,
   auditDetailValue,
+  auditResultKind,
   parseAuditDetail,
 } from '@/utils/audit'
 import { formatDateTime } from '@/utils/datetime'
@@ -186,17 +187,6 @@ watch(
 
 // ---------------------------------------------------------------- 表格列（含 detail 行展开；无任何操作列）
 
-function resultTagType(result: AuditResult): 'success' | 'warning' | 'error' {
-  switch (result) {
-    case 'ok':
-      return 'success'
-    case 'denied':
-      return 'warning'
-    case 'failed':
-      return 'error'
-  }
-}
-
 /** 三大展示格式化收口到 utils/audit（与归档页「操作日志」共用一份）；
  *  未收录的动作名/键名一律回落原文：宁可显示英文，也不显示空标签。 */
 function actionLabel(action: string): string {
@@ -245,7 +235,7 @@ const columns = computed<DataTableColumns<AuditOut>>(() => [
     // P3b 收口：ok→success / denied→warning / failed→error 映射不变，只换渲染
     render: (row) =>
       h(StatusTag, {
-        kind: resultTagType(row.result),
+        kind: auditResultKind(row.result),
         label: t(`audit.result.${row.result}`),
       }),
   },

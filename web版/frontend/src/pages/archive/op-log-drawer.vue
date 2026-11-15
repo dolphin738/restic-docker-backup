@@ -16,9 +16,14 @@ import { NAlert, NDrawer, NDrawerContent, NEmpty, NTag, NText } from 'naive-ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { queryAudit } from '@/api/audit'
-import type { AuditResult } from '@/api/types'
-import StatusTag from '@/components/StatusTag.vue'
-import { auditActionLabel, auditDetailKeyLabel, auditDetailValue, parseAuditDetail } from '@/utils/audit'
+import StatusTag, { type StatusTagKind } from '@/components/StatusTag.vue'
+import {
+  auditActionLabel,
+  auditDetailKeyLabel,
+  auditDetailValue,
+  auditResultKind,
+  parseAuditDetail,
+} from '@/utils/audit'
 import { formatDateTime } from '@/utils/datetime'
 
 const props = defineProps<{
@@ -51,19 +56,6 @@ const query = useQuery({
   enabled: computed(() => props.show && props.actions.length > 0),
 })
 
-type ResultKind = 'success' | 'warning' | 'error'
-
-function resultKind(result: AuditResult): ResultKind {
-  switch (result) {
-    case 'ok':
-      return 'success'
-    case 'denied':
-      return 'warning'
-    case 'failed':
-      return 'error'
-  }
-}
-
 interface DetailRow {
   key: string
   value: string
@@ -73,7 +65,7 @@ interface OpLogRow {
   id: number
   timeText: string
   actionLabel: string
-  resultKind: ResultKind
+  resultKind: StatusTagKind
   resultLabel: string
   target: string
   /** detail 不是 JSON（契约不保证）→ 原样透传，不当键值行解析。 */
@@ -89,7 +81,7 @@ const rows = computed<OpLogRow[]>(() =>
       id: row.id,
       timeText: formatDateTime(row.ts),
       actionLabel: auditActionLabel(row.action, t, te),
-      resultKind: resultKind(row.result),
+      resultKind: auditResultKind(row.result),
       resultLabel: t(`audit.result.${row.result}`),
       target: row.target ?? '',
       rawDetail: parsed ? '' : (row.detail ?? ''),
