@@ -1091,6 +1091,8 @@ export default {
       // G2：后端 JOB_TYPES 白名单已有，此前筛选下拉缺这两类
       repair: '修复',
       recover: '找回',
+      // P1-12：R-016 独立回收，此前筛选下拉同样漏了它（同 G2 事故第二次复发）
+      prune: '回收空间',
     },
     status: {
       running: '运行中',

@@ -1,9 +1,15 @@
 /** 与后端 app/schemas/api_schemas.py 一一对应的响应类型（§5.0 / §5.1）。 */
 
 import type { ExcludeSpec } from '@/utils/excludeSpec'
+import type { components } from './schema'
 
-export type JobStatus = 'pending' | 'running' | 'success' | 'failed' | 'interrupted' | 'cancelled'
-export type JobType = 'backup' | 'restore' | 'forget' | 'check' | 'unlock' | 'init' | 'dump' | 'repair' | 'recover' | 'prune'
+/** 任务状态（P1-12）：不再手写，直接取自 `openapi.json` 生成的 `schema.d.ts`。
+ *  后端唯一真源是 `app/schemas/enums.py` 的 `JobStatus`（进 wire 契约），
+ *  手写第三份曾两次漂移（任务历史页筛选漏 repair/recover、后漏 prune）。
+ *  漂移面由 `src/__tests__/enum-single-source.spec.ts` 钉住。 */
+export type JobStatus = components['schemas']['JobStatus']
+/** 任务类型（P1-12）：同上，派生自生成物而非手写。 */
+export type JobType = components['schemas']['JobType']
 
 /** 统一错误响应体（所有非 2xx）。 */
 export interface ErrorBody {

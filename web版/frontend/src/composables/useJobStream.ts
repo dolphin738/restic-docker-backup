@@ -20,11 +20,13 @@
 import { onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 import { hasCode } from '@/api/http'
 import { getJob } from '@/api/jobs'
-import type { JobDonePayload, JobLogPayload, JobOut, JobProgressPayload } from '@/api/types'
+import type { JobDonePayload, JobLogPayload, JobOut, JobProgressPayload, JobStatus } from '@/api/types'
 
 export type JobStreamState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed'
 
-const TERMINAL_STATUSES: readonly string[] = ['success', 'failed', 'interrupted', 'cancelled']
+/** 终态子集（P1-12）：标注成 `JobStatus` 而非 `string`，拼错即 vue-tsc 报错；
+ *  成员是否都在后端枚举内由 `src/__tests__/enum-single-source.spec.ts` 校验。 */
+const TERMINAL_STATUSES: readonly JobStatus[] = ['success', 'failed', 'interrupted', 'cancelled']
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000
 const DEFAULT_BUFFER_LINES = 500
 const MAX_RETRY_DELAY_MS = 15_000

@@ -77,9 +77,24 @@ async function onCancel(jobId: string): Promise<void> {
 
 // ================================================================ 全量历史视图（E13 完整版）
 
-/** 与后端 constants.JOB_TYPES 白名单逐项对齐（G2：此前漏 repair/recover 两类，
- *  导致这两类历史任务在筛选下拉里选不到——只能靠「全部」混看）。 */
-const JOB_TYPES: JobType[] = ['backup', 'restore', 'forget', 'check', 'unlock', 'init', 'dump', 'repair', 'recover']
+/** 与后端 `schemas/enums.py` 的 `JobType` 逐项对齐（该枚举进 wire 契约，经 `openapi.json`
+ *  生成 `api/schema.d.ts`，`JobType` 类型就是从它派生的）。G2 曾漏 repair/recover、
+ *  R-016 后曾漏 prune，两次都是「用户可提交的任务在筛选下拉里选不到」——现在由
+ *  `src/__tests__/enum-single-source.spec.ts` 对照 `openapi.json` 全量互校，再漏即红。
+ *  注：后端 E13 的 `type` 参数实际按 `constants.JOB_TYPES` 元组校验（`routers/jobs.py`），
+ *  与本枚举是后端内部两份、当前同值；两者的一致性属后端另案，前端这边只能对齐到枚举。 */
+const JOB_TYPES: JobType[] = [
+  'backup',
+  'restore',
+  'forget',
+  'check',
+  'unlock',
+  'init',
+  'dump',
+  'repair',
+  'recover',
+  'prune',
+]
 const JOB_STATUSES: JobStatus[] = ['running', 'pending', 'success', 'failed', 'interrupted', 'cancelled']
 
 const HISTORY_PAGE_SIZE = 50
