@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import json
+
 from conftest import ORIGIN, finish_bootstrap
+
+from app.schemas.enums import AuditResult
 
 OK, DENIED = "ok", "denied"  # AuditResult 枚举字符串值
 
@@ -246,3 +250,107 @@ async def test_e26_readonly_no_write_methods(app_client):
     assert resp.status_code in (405, 404)
     resp = await ns.client.delete("/api/audit")
     assert resp.status_code in (403, 404, 405)  # 403 = CSRF Origin 拦截先于路由（S4 生效即合规）
+
+
+# ---------------------------------------------------------------- P0-6 等价基线（E26 导出端点）
+# 事实复核：/api/audit/export 此前零测试覆盖，而 P0-6 正要改它的 result / since / until
+# 解析路径。以下用例在「重构前 HEAD」与「重构后」都必须全绿，作为纯重构的等价锚点。
+# 纪律：所有导出请求一律带至少一个筛选参数——零筛选会触发 AuditRepo.iter_rows 的既有
+# SQL 缺陷（where 空串 → "FROM audit_logs  AND id > ?"，near "AND"），属另案，不在本项
+# 修复、也不把它伪装成本项回归。断言只通过公开 HTTP 响应观测，不锁内部结构。
+
+_EXPORT_KEYS = {"id", "ts", "action", "target", "detail", "result", "created_at"}
+
+
+def _ndjson_rows(resp) -> list[dict]:
+    """把流式 NDJSON 响应拆成 dict 列表（空响应 → 空列表）。"""
+    return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+
+
+async def test_e26_export_result_whitelist_422_parity(app_client):
+    """等价基线①：导出端点非法 result 与查询端点同契约（422 + 同一消息/data 结构）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _seed(ns)
+
+    resp = await ns.client.get("/api/audit/export", params={"result": "bogus"})
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert "result 仅支持" in body["message"]
+    assert body["data"]["result"] == "bogus"
+    assert body["data"]["allowed"] == [item.value for item in AuditResult]
+
+
+async def test_e26_export_invalid_time_422_parity(app_client):
+    """等价基线②：导出端点非法 since/until 与查询端点同契约（data.field 精确定位）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+
+    resp = await ns.client.get("/api/audit/export", params={"since": "not-a-time"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+    assert resp.json()["data"]["field"] == "since"
+    assert resp.json()["data"]["value"] == "not-a-time"
+
+    resp = await ns.client.get("/api/audit/export", params={"until": "not-a-time"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+    assert resp.json()["data"]["field"] == "until"
+    assert resp.json()["data"]["value"] == "not-a-time"
+
+
+async def test_e26_export_valid_result_ndjson_shape(app_client):
+    """等价基线③：合法 result 白名单 → 200 NDJSON，每行 7 键全、result 值精确、中文不转义。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    await ns.app.state.audit.record("p06.中文", target="中文目标", result="denied")
+    await _seed(ns)
+
+    resp = await ns.client.get("/api/audit/export", params={"result": DENIED})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/x-ndjson")
+    rows = _ndjson_rows(resp)
+    assert len(rows) >= 2  # 播种的 login.failed + p06.中文
+    assert all(set(row.keys()) == _EXPORT_KEYS for row in rows)
+    assert all(row["result"] == DENIED for row in rows)
+    assert "p06.中文" in resp.text  # ensure_ascii=False：中文按原字符而非 \uXXXX 转义
+    assert "\\u4e2d" not in resp.text
+
+
+async def test_e26_export_time_window_and_tz_normalization_parity(app_client):
+    """等价基线④：时间上下界裁剪与 C8 时区归一（+08:00 等价于同刻 Z）产出同一行集合。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _seed(ns)
+
+    # 远 past 上界：与查询端点同筛选一致，零命中
+    resp = await ns.client.get("/api/audit/export", params={"until": "2000-01-01T00:00:00Z"})
+    assert resp.status_code == 200
+    assert _ndjson_rows(resp) == []
+
+    # 带时区下界 + 同刻 Z 下界：归一 UTC 后行集合必须相同
+    tz_resp = await ns.client.get("/api/audit/export", params={"since": "2000-01-01T08:00:00+08:00"})
+    z_resp = await ns.client.get("/api/audit/export", params={"since": "2000-01-01T00:00:00Z"})
+    assert tz_resp.status_code == 200 and z_resp.status_code == 200
+    assert _ndjson_rows(tz_resp) == _ndjson_rows(z_resp)
+    assert len(_ndjson_rows(z_resp)) >= 3  # bootstrap 行 + 播种 3 条
+
+
+async def test_e26_export_matches_query_result_filter(app_client):
+    """等价基线⑤：同一 result 筛选下，导出行集合与查询页命中集合口径一致。
+
+    因两端点 action 前缀口径刻意不同（查询支持多前缀并集、导出只支持单前缀），
+    此处只断言 result 维度一致，不做跨端点全集合相等。
+    """
+    ns = app_client
+    await finish_bootstrap(ns)
+    await _seed(ns)
+
+    query = await ns.client.get("/api/audit", params={"result": DENIED, "limit": 500})
+    export = await ns.client.get("/api/audit/export", params={"result": DENIED})
+    assert query.status_code == 200 and export.status_code == 200
+    query_actions = {item["action"] for item in query.json()["items"]}
+    export_actions = {row["action"] for row in _ndjson_rows(export)}
+    assert export_actions == query_actions
+    assert export_actions == {"login.failed"}
