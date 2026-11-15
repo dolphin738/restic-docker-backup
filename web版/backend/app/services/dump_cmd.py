@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from app.constants import DUMP_PORT_DEFAULT, DUMP_RETENTION_DAYS_DEFAULT
 from app.errors import ValidationError
+from app.utils.argv import ARGV_FLAG_PREFIX, argv_reason_suffix, argv_violation
 
 # 外部命令二进制名（镜像内 postgresql-client / mysql-client 自带；单一真源）
 PG_DUMP_BINARY = "pg_dump"
@@ -37,6 +38,10 @@ class DumpConfig:
     retention_days: int = DUMP_RETENTION_DAYS_DEFAULT
 
 
+# dump 侧仅 flag 措辞与 restic 不同（「命令行参数」而非「flag」）；其余走共享默认表
+_ARGV_WORDING = {ARGV_FLAG_PREFIX: "不能以 '-' 开头（禁止注入命令行参数）"}
+
+
 def assert_component(value: str, field_name: str) -> str:
     """校验可作为命令行组件的字符串（防 flag 注入与换行注入，语义同 restic._assert_safe_value）。
 
@@ -50,12 +55,12 @@ def assert_component(value: str, field_name: str) -> str:
     Raises:
         ValidationError: 以 ``-`` 开头（会被解析为 flag）、含 NUL 或换行。
     """
-    if value.startswith("-"):
+    reason = argv_violation(value)
+    if reason is not None:
         raise ValidationError(
-            f"dump 配置 {field_name} 不能以 '-' 开头（禁止注入命令行参数）", data={"field": field_name}
+            f"dump 配置 {field_name} {argv_reason_suffix(reason, _ARGV_WORDING)}",
+            data={"field": field_name},
         )
-    if "\x00" in value or "\n" in value or "\r" in value:
-        raise ValidationError(f"dump 配置 {field_name} 含非法字符", data={"field": field_name})
     return value
 
 

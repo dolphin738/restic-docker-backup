@@ -54,18 +54,14 @@ from app.schemas.api_schemas import (
 )
 from app.services.parser import FileRecord, OutputParser, SnapshotRecord
 from app.services.path_mapper import PathMapper
-from app.services.restic import ResticCmd, WhitelistArgs
+from app.services.restic import ResticCmd, WhitelistArgs, is_valid_snapshot_id
 from app.utils.cursor import decode_cursor, encode_cursor
 
 logger = logging.getLogger(__name__)
 
-# 快照 id 格式约束（与 restic 小写十六进制形态一致；A3 端点用于打/去标签的目标校验）
-_SNAPSHOT_ID_CHARS = frozenset("0123456789abcdef")
-
-
 def _is_snapshot_id(value: str) -> bool:
-    """快照 id 合法性（8~64 位小写十六进制）。"""
-    return bool(value) and 8 <= len(value) <= 64 and set(value) <= _SNAPSHOT_ID_CHARS
+    """快照 id 合法性（形态单一真源见 restic.is_valid_snapshot_id）。"""
+    return is_valid_snapshot_id(value)
 
 
 router = APIRouter(prefix="/api", tags=["snapshots"])

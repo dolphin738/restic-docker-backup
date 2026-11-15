@@ -36,6 +36,7 @@ from app.errors import ResticFailedError, ValidationError
 from app.services.exclude_spec import validate_size
 from app.services.path_mapper import PathMapper, source_allowed_prefixes
 from app.settings import Settings, get_settings
+from app.utils.argv import argv_reason_suffix, argv_violation
 from app.utils.time import tz_env
 
 # verb 白名单（§7.1 九类 + 批次 3 为 E30 容量探测新增只读 verb ``stats``）
@@ -74,7 +75,15 @@ OVERWRITE_MODES: tuple[str, ...] = ("if-changed", "always", "never")
 KEY_TARGETS: tuple[str, ...] = ("add", "list", "remove", "passwd")
 # stats --mode 白名单（只读探测，用于 E30 仓库容量）
 STATS_MODES: tuple[str, ...] = ("raw-data", "restore-size", "blobs-per-file", "files-per-contents")
-SNAPSHOT_ID_PATTERN = frozenset("0123456789abcdef")
+SNAPSHOT_ID_CHARS = frozenset("0123456789abcdef")
+
+
+def is_valid_snapshot_id(value: str) -> bool:
+    """快照 id 是否为 8~64 位小写十六进制（形态单一真源，路由与出口共用）。"""
+    # restic short id 最短 8 位、完整 id 64 位
+    return bool(value) and 8 <= len(value) <= 64 and set(value) <= SNAPSHOT_ID_CHARS
+
+
 # A2 forget 时长档（--keep-within*）：restic duration 形态——若干个 <整数><单位> 顺接，
 # 单位 y（年）/m（月）/d（日）/h（时），任意顺序（restic internal/data/duration.go
 # ParseDuration：2y5m7d3h；无单位数字、负号、其余字母在 restic 端直接 Fatal）。
@@ -1083,17 +1092,16 @@ def _assert_safe_value(value: str, field_name: str) -> str:
     Raises:
         ValidationError: 以 ``-`` 开头（会被解析为 flag）、含 NUL 或换行。
     """
-    if value.startswith("-"):
-        raise ValidationError(f"{field_name} 不能以 '-' 开头（禁止注入 flag）", data={"field": field_name})
-    if "\x00" in value or "\n" in value or "\r" in value:
-        raise ValidationError(f"{field_name} 含非法字符", data={"field": field_name})
+    reason = argv_violation(value)
+    if reason is not None:
+        raise ValidationError(f"{field_name} {argv_reason_suffix(reason)}", data={"field": field_name})
     return value
 
 
 def _assert_snapshot_id(snapshot_id: str) -> str:
     """校验快照 id 为小写十六进制（restic 快照 id 形态，长度 8~64）。"""
     candidate = snapshot_id.strip()
-    if not (8 <= len(candidate) <= 64) or not set(candidate) <= SNAPSHOT_ID_PATTERN:
+    if not is_valid_snapshot_id(candidate):
         raise ValidationError("快照 id 非法（须为 8~64 位小写十六进制）", data={"snapshot_id": snapshot_id})
     return candidate
 
