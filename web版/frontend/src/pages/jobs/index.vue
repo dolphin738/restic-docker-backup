@@ -611,15 +611,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.jobs__skipped {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px 8px;
-  border-left: 2px solid rgba(250, 208, 44, 0.6);
-  font-size: 12px;
-}
-
 .jobs__check-errors {
   max-height: 320px;
   overflow: auto;
@@ -645,10 +636,6 @@ onMounted(() => {
 
 .jobs__check-pack {
   white-space: pre;
-}
-
-.jobs__filters {
-  flex-wrap: wrap;
 }
 
 .jobs__filter-select {
