@@ -1015,22 +1015,8 @@ async def query_audit(
     注：导出端点 :func:`export_audit` 仍只接受单个前缀（流式遍历口径未改）。
     """
     del session
-    resolved_result: str | None = None
-    if result:
-        try:
-            resolved_result = AuditResult(result).value
-        except ValueError as exc:
-            allowed = [item.value for item in AuditResult]
-            raise ValidationError(
-                "result 仅支持 " + "/".join(allowed),
-                data={"result": result, "allowed": allowed},
-            ) from exc
-    since_bound = parse_utc_bound(since)
-    if since and since_bound is None:
-        raise ValidationError("since 须为 ISO 8601 时间", data={"field": "since", "value": since})
-    until_bound = parse_utc_bound(until)
-    if until and until_bound is None:
-        raise ValidationError("until 须为 ISO 8601 时间", data={"field": "until", "value": until})
+    resolved_result = _resolve_audit_result(result)
+    since_bound, until_bound = _resolve_audit_bounds(since, until)
 
     repo: AuditRepo = request.app.state.audit
     rows, total = await repo.query(
@@ -1089,6 +1075,17 @@ def _resolve_audit_result(result: str | None) -> str | None:
         ) from exc
 
 
+def _resolve_audit_bounds(since: str | None, until: str | None) -> tuple[str | None, str | None]:
+    """把 since/until 归一为 UTC 文本；非法值 422（查询与导出共用，C8）。"""
+    since_bound = parse_utc_bound(since)
+    if since and since_bound is None:
+        raise ValidationError("since 须为 ISO 8601 时间", data={"field": "since", "value": since})
+    until_bound = parse_utc_bound(until)
+    if until and until_bound is None:
+        raise ValidationError("until 须为 ISO 8601 时间", data={"field": "until", "value": until})
+    return since_bound, until_bound
+
+
 @router.get(
     "/audit/export",
     summary="E26 审计日志导出（流式 NDJSON，复用当前筛选；S6 只读、不留痕）",
@@ -1109,12 +1106,7 @@ async def export_audit(
     """
     del session
     resolved_result = _resolve_audit_result(result)
-    since_bound = parse_utc_bound(since)
-    if since and since_bound is None:
-        raise ValidationError("since 须为 ISO 8601 时间", data={"field": "since", "value": since})
-    until_bound = parse_utc_bound(until)
-    if until and until_bound is None:
-        raise ValidationError("until 须为 ISO 8601 时间", data={"field": "until", "value": until})
+    since_bound, until_bound = _resolve_audit_bounds(since, until)
 
     repo: AuditRepo = request.app.state.audit
 
