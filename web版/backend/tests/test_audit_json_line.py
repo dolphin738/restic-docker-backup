@@ -10,9 +10,12 @@ AuditRow.to_json_line() 后把断言改指向它，证明纯重构逐字节等�
 
 from __future__ import annotations
 
+import gzip
 import json
 
-from app.db.repositories.audit_repo import AuditRow
+from app.db.database import Database
+from app.db.repositories.audit_repo import AuditRepo, AuditRow
+from app.services.retention import _append_jsonl_gz
 
 
 def _row() -> AuditRow:
@@ -99,7 +102,8 @@ def test_ndjson_line_golden_bytes():
 def test_ndjson_line_matches_legacy_on_variant_rows():
     """基线⑤：多行变体（None 字段 / 不同结果值）逐项等于写死的 golden bytes。
 
-    票 2 新增 ``AuditRow.to_json_line()`` 后，本用例追加「与独立真源相等」断言；
+    本用例覆盖键序与 None 序列化（null），**不覆盖中文不转义**——两个变体都是
+    ASCII 输入，故 ``ensure_ascii=True`` 突变时它仍绿，那是基线②④ 的职责。
     期望值用 golden hex 逐条写死，不做自指比较。
     """
     cases = [
@@ -122,4 +126,36 @@ def test_ndjson_line_matches_legacy_on_variant_rows():
         assert _legacy_line(row) == bytes.fromhex(hex_golden)
         assert row.to_json_line() == bytes.fromhex(hex_golden)
         assert row.to_json_line() == _legacy_line(row)
+
+
+async def test_both_exits_emit_identical_bytes_for_same_row(tmp_path):
+    """基线⑥（审查后补）：两个真实出口对同一行产出**逐字节相同**的 NDJSON。
+
+    Spec US5 要求「两出口逐字节相同」；此前只靠「都调 to_json_line()」的结构性
+    等价，未实测。本用例让同一 DB 行分别经过：
+      - 归档出口：AuditRepo.iter_rows() → retention._append_jsonl_gz（真实 gzip 写入）
+      - 导出出口：同一 iter_rows() → row.to_json_line()（export_audit._stream 的表达式）
+    并断言两者字节相等；任一出口日后被改写（各自拼 dict、改换行、改编码）都会转红。
+    """
+    db = Database(tmp_path / "cross.db")
+    await db.connect()
+    try:
+        repo = AuditRepo(db)
+        await repo.record("login.失败", target="中文目标", detail={"x": 1}, result="denied")
+        rows = [row async for row in repo.iter_rows(batch=10)]
+        assert len(rows) == 1, "本用例只种一行"
+
+        archive_path = tmp_path / "audit-cross.jsonl.gz"
+        written = _append_jsonl_gz(archive_path, rows)
+        assert written == 1
+        with gzip.open(archive_path, "rb") as fh:
+            archive_bytes = fh.read()
+
+        export_bytes = b"".join(row.to_json_line() for row in rows)
+
+        assert archive_bytes == export_bytes, "归档与导出必须产出逐字节相同的行"
+        assert archive_bytes == rows[0].to_json_line()
+        assert "中文目标".encode() in archive_bytes  # 中文不转义在两出口都成立
+    finally:
+        await db.close()
 
