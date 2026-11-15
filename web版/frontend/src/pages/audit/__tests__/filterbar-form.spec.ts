@@ -9,9 +9,12 @@
  * 直接读 .vue 源码断言，不 mount——形态层违规是「写了什么」而非「渲染成什么」，
  * 读源码比 mount 更直接且不受 naive 内部结构变化影响）：
  *  ① 审计页必须 import 并渲染 FilterBar；
- *  ② 不得再出现自写的筛选按钮（`t('audit.apply')` / `t('audit.reset')`）；
- *  ③ 导出按钮仍在、且**在 FilterBar 之外**（导出不是筛选语义，不该塞进形态层）；
- *  ④ 三个筛选控件仍带固定宽度 class（FilterBar 注释要求控件自带宽度，否则 flex 里被挤成 0 宽）。
+ *  ② apply / reset / loading 三个接线必须正确（loading 绑 isFetching）；
+ *  ③ 不得再出现自写的筛选按钮（自写按钮的 audit.apply / audit.reset 两个键已退役）；
+ *  ④ 导出按钮仍在、且**在 FilterBar 之外**（导出不是筛选语义，不该塞进形态层）；
+ *  ⑤ 三个筛选控件仍带固定宽度 class（FilterBar 要求控件自带宽度，否则 flex 里被挤成 0 宽）；
+ *  ⑥ draft 语义仍由页面持有（控件仍 v-model 到 draft*）；
+ *  ⑦ 两个退役 i18n 键不得复活（中英双包都查）。
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -32,7 +35,9 @@ describe('审计页筛选条：共用 FilterBar（S-4 形态层）', () => {
     expect(tag, '应存在 FilterBar 开标签').not.toBeNull()
     expect(tag![0]).toContain('@apply="applyFilters"')
     expect(tag![0]).toContain('@reset="resetFilters"')
-    expect(tag![0], 'loading 应绑查询的 isFetching').toContain(':loading=')
+    expect(tag![0], 'loading 必须绑 auditQuery.isFetching（Implementation Decision 5）').toContain(
+      ':loading="auditQuery.isFetching.value"',
+    )
   })
 
   it('不再自写筛选按钮（audit.apply / audit.reset 两个键退役）', () => {
@@ -49,8 +54,12 @@ describe('审计页筛选条：共用 FilterBar（S-4 形态层）', () => {
   })
 
   it('三个筛选控件保留固定宽度 class（否则 flex 里被挤成 0 宽）', () => {
+    // 只在 <template> 段内断言：样式块里也有同名选择器，全文件 toContain 会把
+    // 「模板删了、CSS 还在」判成通过（审查 2026-11-16 指出）。
+    const tpl = source.slice(source.indexOf('<template>'), source.indexOf('</template>'))
+    expect(tpl, '应能截到 template 段').toBeTruthy()
     for (const cls of ['audit__action-select', 'audit__result-select', 'audit__range']) {
-      expect(source, `${cls} 应仍在模板中使用`).toContain(cls)
+      expect(tpl, `${cls} 应仍在模板中使用`).toContain(`class="${cls}"`)
     }
   })
 
@@ -60,7 +69,7 @@ describe('审计页筛选条：共用 FilterBar（S-4 形态层）', () => {
     expect(source).toContain('v-model:value="draftResult"')
     expect(source).toContain('v-model:value="draftRange"')
   })
-it('退役的 audit.apply / audit.reset 两个 i18n 键不得复活（FilterBar 用 common.*）', () => {
+  it('退役的 audit.apply / audit.reset 两个 i18n 键不得复活（FilterBar 用 common.*）', () => {
     const zh = readFileSync(join(process.cwd(), 'src/i18n/locales/zh-CN.ts'), 'utf8')
     const en = readFileSync(join(process.cwd(), 'src/i18n/locales/en-US.ts'), 'utf8')
     const auditBlock = (src: string) => {
