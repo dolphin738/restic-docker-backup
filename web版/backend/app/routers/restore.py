@@ -517,8 +517,7 @@ async def _resolve_stem(request: Request, snapshot_id: str, repo_id: str) -> str
 
     try:
         repos_repo: ReposRepo = request.app.state.repos_repo
-        repo = await repos_repo.get(repo_id)
-        repo_url = (repo.url if repo is not None else None) or ""
+        repo_url = await repos_repo.url_for(repo_id)
         if not repo_url:
             return fallback
         started = time.monotonic()

@@ -255,8 +255,7 @@ async def preview_forget(
     repos_repo: ReposRepo = request.app.state.repos_repo
     audit = request.app.state.audit
 
-    repo = await repos_repo.get(repo_id)
-    repo_url = (repo.url if repo is not None else None) or ""
+    repo_url = await repos_repo.url_for(repo_id)
     if not repo_url:
         raise ResticFailedError("仓库地址未配置（请先在仓库管理页填写仓库地址）")
 
@@ -413,8 +412,7 @@ async def preview_prune(
     repos_repo: ReposRepo = request.app.state.repos_repo
     audit = request.app.state.audit
 
-    repo = await repos_repo.get(repo_id)
-    repo_url = (repo.url if repo is not None else None) or ""
+    repo_url = await repos_repo.url_for(repo_id)
     if not repo_url:
         raise ResticFailedError("仓库地址未配置（请先在仓库管理页填写仓库地址）")
 

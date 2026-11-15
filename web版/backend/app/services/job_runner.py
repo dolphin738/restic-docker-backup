@@ -1354,8 +1354,7 @@ class JobRunner:
 
     async def _repo_url(self, repo_id: str = DEFAULT_REPO_ID) -> str:
         """读取仓库地址（repos 表，R-023 后的事实源），未配置返回空串。"""
-        repo = await self._repos.get(repo_id)
-        return (repo.url if repo is not None else None) or ""
+        return await self._repos.url_for(repo_id)
 
     async def _load_policy(self, policy_id: int | None) -> dict[str, Any]:
         """加载策略字典；无 loader 或策略缺失时返回空字典。"""

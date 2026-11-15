@@ -361,8 +361,7 @@ async def dry_run_task(
         iexcludes, larger_than = (), None
         if_present, caches = (), False
     repos_repo: ReposRepo = request.app.state.repos_repo
-    repo = await repos_repo.get(repo_id)
-    repo_url = (repo.url if repo is not None else None) or ""
+    repo_url = await repos_repo.url_for(repo_id)
 
     response = await run_dry_run(
         DryRunInput(
@@ -467,8 +466,7 @@ async def _snapshot_counts_by_tag(request: Request, repo_id: str) -> dict[str, i
     restic: ResticCmd = request.app.state.restic
     parser: OutputParser = request.app.state.parser
 
-    repo = await repos_repo.get(repo_id)
-    repo_url = (repo.url if repo is not None else None) or ""
+    repo_url = await repos_repo.url_for(repo_id)
     if not repo_url.strip():
         return None
     env = await restic.env_for(repo_url=repo_url, repo_id=repo_id)
