@@ -84,7 +84,7 @@ const JOB_STATUSES: JobStatus[] = ['running', 'pending', 'success', 'failed', 'i
 
 const HISTORY_PAGE_SIZE = 50
 
-// 草稿态（编辑中，点「查询」生效）与应用态（实际请求参数）分离，避免每敲一步就打一次接口
+// 草稿态（编辑中，点「应用筛选」生效）与应用态（实际请求参数）分离，避免每敲一步就打一次接口
 const draftType = ref<JobType | null>(null)
 const draftStatuses = ref<JobStatus[]>([])
 const draftTaskId = ref<number | null>(null)
