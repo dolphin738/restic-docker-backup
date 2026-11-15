@@ -158,16 +158,19 @@ const unreachableRepos = computed(() => props.repos.filter((r) => isUnreachable(
           :key="r.id"
           role="button"
           tabindex="0"
-          class="repo__dest"
-          :class="{ 'repo__dest--current': r.id === props.currentRepoId }"
+          class="rw-row-card repo__dest"
+          :class="{
+            'repo__dest--current': r.id === props.currentRepoId,
+            'rw-row-card--active': r.id === props.currentRepoId,
+          }"
           :aria-current="r.id === props.currentRepoId ? 'true' : undefined"
           @click="emit('select', r.id)"
           @keydown.enter="emit('select', r.id)"
           @keydown.space.prevent="emit('select', r.id)"
         >
-          <n-icon :size="20" class="repo__dest-icon"><component :is="backendIcon(r.type)" /></n-icon>
-          <span class="repo__dest-body">
-            <span class="repo__dest-name">
+          <n-icon :size="20" class="rw-row-card__icon repo__dest-icon"><component :is="backendIcon(r.type)" /></n-icon>
+          <span class="rw-row-card__body repo__dest-body">
+            <span class="rw-row-card__name repo__dest-name">
               <n-text strong>{{ r.name }}</n-text>
               <!-- 仓库 ID（改版前的表格有 ID 列，行卡化后曾在列表态丢失；ID 是凭据键
                    cred.{id}.* 与 RESTIC_REPOSITORY 寻址的锚点，必须可见可核对） -->

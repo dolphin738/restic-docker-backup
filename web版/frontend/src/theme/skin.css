@@ -37,6 +37,11 @@
      均为 border-radius: inherit，覆根元素即全树一致。 */
   --rw-radius-control: 10px;
 
+  /* 卡片圆角：与 tokens.ts CARD_RADIUS（Card 组件级覆盖）同源（spec 护栏）。
+     P6 形态层的行卡片/行动卡是普通 div 与 n-card 的混排，若各写一套圆角，
+     同一列里就会出现 12/16 两档；故形态层统一取本变量。亮暗同值，只定义一处。 */
+  --rw-radius-card: 16px;
+
   /* P6 形态层自持表面变量：naive 的 --n-* 变量只存在于各组件根元素上（实证：
      body/#app 直下解析为空；--n-color-hover / --n-text-color-2 等名称根本不存在），
      普通 div 形态（行卡片 / 状态条 / chip）取不到主题面，故按 spacing/阴影同模式自持。
@@ -255,12 +260,22 @@
  *   点击空转（组件层已挡重复 emit）。边框/圆角/阴影语言与卡片一致。
  *   表面变量取自持 --rw-*（普通 div 取不到 naive 组件根的 --n-*，见 :root 注释）。 */
 .rw-row-card {
+  /* 本项目**没有**全局 box-sizing 复位（此前全仓仅 4 处零散声明：dashboard 页 2、
+     TaskRowCard 1、快照恢复面板 1），而形态类自带边框与内距，故在此钉死 border-box——
+     否则消费方一旦写 width:100%，就会在 content-box 下额外叠加 padding+border，
+     越出容器（2026-11-16 仓库行卡右侧溢出 26px = padding 12×2 + border 1×2 即此因）。
+     注：本规则块由 tokens.spec.ts 以「类名 + 花括号 + 非花括号字符」的惰性模式提取，
+     故块内注释不得出现花括号字符（否则提取被提前截断，护栏读到半截规则）。 */
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: var(--rw-space-3);
-  padding: var(--rw-space-3) var(--rw-space-4);
+  /* 横向内距取 24px 而非 16px：行动卡（ActionCard）是 n-card，自带 24px 内容内距，
+     行卡是普通 div 只能自己写；两者在同一列上下排列，若内距不同，图标与文字左缘会
+     错开 8px（实测行卡 290 / 行动卡 298），「样式统一」就只统一了边框圆角。 */
+  padding: var(--rw-space-3) var(--rw-space-5);
   border: 1px solid var(--rw-border);
-  border-radius: 12px;
+  border-radius: var(--rw-radius-card);
   background-color: var(--rw-surface);
   box-shadow: var(--rw-shadow-rest);
   color: inherit;

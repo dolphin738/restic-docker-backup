@@ -1485,58 +1485,25 @@ const capacityText = computed(() => {
   border-top: 1px solid var(--n-divider-color, rgba(128, 128, 140, 0.16));
 }
 
-/* 仓库行卡：[类型图标][名称+状态标签 / 地址·主机标识][类型][删除]（Duplicati destination-list-item） */
+/* 仓库行卡：[类型图标][名称+状态标签 / 地址·主机标识][类型][删除]（Duplicati destination-list-item）
+ *
+ * 形态（display/间距/边框/圆角/阴影/焦点环/选中态）**全部来自 skin.css 的 .rw-row-card**
+ * ——与「新建仓库」行动卡（.rw-action-card）同一套边框/圆角/阴影语言，S-4 禁止页内复制第二份。
+ * 本处只保留页面私有布局：撑满宽度与左对齐文本。
+ * 注：skin.css 的 .rw-row-card 自带 box-sizing:border-box；项目无全局复位，勿删。 */
 .repo__dest {
-  display: flex;
-  align-items: center;
-  gap: 12px;
   width: 100%;
-  padding: 12px 12px;
-  border: 1px solid var(--n-border-color, #e0e0e6);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
   text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
 }
 
-.repo__dest:hover {
-  border-color: var(--n-color-target, #2080f0);
-}
-
-/* role=button 行卡的键盘焦点环（div 无默认焦点样式） */
-.repo__dest:focus-visible {
-  outline: 2px solid var(--n-color-target, #2080f0);
-  outline-offset: 1px;
-}
-
-/* 当前仓库：主色边框 + 同色淡底（选中态；点击空转，不再触发切换） */
-.repo__dest--current,
-.repo__dest--current:hover {
-  border-color: var(--n-color-target, #2080f0);
-  background: var(--n-color-target-transparent, rgba(32, 128, 240, 0.12));
+/* 当前仓库：点击空转（已是选中态）；视觉由 .rw-row-card--active 承担 */
+.repo__dest--current {
   cursor: default;
 }
 
-.repo__dest-icon {
-  flex: none;
-}
-
-.repo__dest-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
+/* 名称行在窄屏需换行（本页状态标签最多 4 枚，与任务行的单行不换行不同） */
 .repo__dest-name {
-  display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
 }
 
 .repo__dest-id {

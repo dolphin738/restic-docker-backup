@@ -39,7 +39,7 @@ const CONTROL_HEIGHTS = {
 const CONTROL_RADIUS = '10px'
 
 /** 卡片 / 弹层圆角（Card / Dialog；n-modal preset=card 的内层卡片随 Card）。 */
-const CARD_RADIUS = '16px'
+export const CARD_RADIUS = '16px'
 
 /** 标签药丸圆角：§4.6.4 彻底档 999px（round prop 的 calc(height/2) 修饰仍优先）。 */
 const TAG_RADIUS = '999px'

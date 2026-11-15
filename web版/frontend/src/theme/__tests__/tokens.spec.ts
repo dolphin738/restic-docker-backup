@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { darkThemeOverrides, lightThemeOverrides, spacing } from '../tokens'
+import { CARD_RADIUS, darkThemeOverrides, lightThemeOverrides, spacing } from '../tokens'
 
 // 归一化换行符：skin.css 在 Windows 经 .gitattributes eol 过滤签出为 CRLF，
 // 而多行 toContain 断言用 \n；归一化后跨 Windows(CRLF)/WSL(LF) 均稳定，不依赖环境换行策略。
@@ -243,6 +243,28 @@ describe('P6 表面变量：skin.css 自持 + 与 tokens.ts borderColor 同源�
     ]) {
       expect(SKIN_CSS, `形态类 ${cls} 缺失（S-4：禁逐页各写一份）`).toContain(cls)
     }
+  })
+
+  it('形态层圆角与卡片圆角同源：--rw-radius-card === CARD_RADIUS（跨文件护栏）', () => {
+    // 背景（2026-11-16 owner「仓库行卡样式统一跟新建仓库卡片一样」）：行动卡是 n-card
+    // （圆角由 Card 组件级覆盖 = CARD_RADIUS 16），行卡片是普通 div（圆角取自 skin.css）。
+    // 二者在同一列混排，若各写一套就会出现 12/16 两档；故形态层圆角必须与 CARD_RADIUS 同源。
+    expect(CARD_RADIUS).toBe('16px')
+    expect(SKIN_CSS).toContain(`--rw-radius-card: ${CARD_RADIUS};`)
+    expect(lightThemeOverrides.Card?.borderRadius).toBe(CARD_RADIUS)
+    expect(darkThemeOverrides.Card?.borderRadius).toBe(CARD_RADIUS)
+    // 行卡片消费该变量而非裸写数值（禁硬编码，改值只改一处）
+    expect(SKIN_CSS).toContain('border-radius: var(--rw-radius-card);')
+  })
+
+  it('形态层自带 border-box（项目无全局 * 复位，width:100% 叠加 padding 会溢出）', () => {
+    // 背景（2026-11-16 缺陷：仓库行卡右侧越出列表卡 26px = padding 12×2 + border 1×2）：
+    // 本项目**没有**全局 box-sizing 复位（此前全仓仅 4 处零散声明：dashboard 页 2、
+    // TaskRowCard 1、快照恢复面板 1），形态类自带边框与内距，消费方一旦写 width:100%
+    // 就会在 content-box 下额外叠加内距与边框。故形态类必须自钉 border-box。
+    const rowCard = SKIN_CSS.match(/\.rw-row-card \{[^}]*\}/)
+    expect(rowCard, '未提取到 .rw-row-card 规则块').not.toBeNull()
+    expect(rowCard![0]).toContain('box-sizing: border-box;')
   })
 
   it('形态类禁裸 --n-* 引用（普通 div 取不到 naive 变量，须消费 --rw-*）', () => {
