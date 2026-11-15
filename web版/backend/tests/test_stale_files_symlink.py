@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -32,6 +33,7 @@ import pytest
 from app.constants import AUDIT_ARCHIVE_FILE_GLOB
 from app.utils.stale_files import purge_stale_files
 
+NOW = datetime(2026, 10, 14, 12, 0, 0, tzinfo=UTC)  # 与 test_retention.py 同一固定时刻
 CUTOFF = 1_800_000_000.0  # 固定 cutoff，避免依赖当前时间
 OLD = CUTOFF - 100 * 86400.0  # 远早于 cutoff
 FRESH = CUTOFF + 86400.0  # 远晚于 cutoff（注意：必须大于 cutoff）
@@ -179,3 +181,163 @@ def test_archive_purge_dry_run_counts_symlink_as_zero_bytes(tmp_path):
 def test_archive_glob_constant_matches_link_name():
     """守卫：LINK_NAME 必须真的命中归档 glob，否则上面几条测的是空气。"""
     assert fnmatch(LINK_NAME, AUDIT_ARCHIVE_FILE_GLOB)
+
+
+# ---------------------------------------------------------------- 接线与参数契约
+# 上面几条直调共享实现，钉住「归档清理的正确语义」；下面几条钉住「调用点真的按
+# 归档口径把参数传下去了」——否则一旦 _cleanup_old_archives 把 pattern 退回 None
+# 或丢掉 dry_run，上面的用例全绿而线上行为已经变了（Standards 审查 2026-11-16 提出）。
+
+
+async def _make_retention_service(tmp_path):
+    """构造真实仓储支撑的 RetentionService（归档目录落在 tmp_path/data 下）。"""
+    from app.db.database import Database
+    from app.db.repositories.audit_repo import AuditRepo
+    from app.db.repositories.config_repo import ConfigRepo
+    from app.db.repositories.job_repo import JobRepo
+    from app.services.retention import RetentionService
+    from app.settings import Settings
+
+    db = Database(tmp_path / "retention.db")
+    await db.connect()
+    settings = Settings(data_dir=str(tmp_path / "data"))
+    settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    service = RetentionService(
+        JobRepo(db), ConfigRepo(db), AuditRepo(db), settings
+    )
+    return db, service, settings
+
+
+@pytest.mark.asyncio
+async def test_archive_cleanup_wiring_passes_archive_glob(tmp_path, monkeypatch):
+    """接线：_cleanup_old_archives 必须传 pattern=AUDIT_ARCHIVE_FILE_GLOB。"""
+    import app.services.retention as retention_mod
+
+    captured: dict[str, object] = {}
+    real = retention_mod.purge_stale_files
+
+    def spy(root, cutoff_epoch, **kwargs):
+        captured.update(kwargs)
+        captured["root"] = root
+        return real(root, cutoff_epoch, **kwargs)
+
+    monkeypatch.setattr(retention_mod, "purge_stale_files", spy)
+    db, service, settings = await _make_retention_service(tmp_path)
+    try:
+        archive_dir = Path(settings.data_dir) / "audit" / "archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        await service._cleanup_old_archives(NOW, dry_run=True)
+    finally:
+        await db.close()
+
+    assert captured.get("pattern") == AUDIT_ARCHIVE_FILE_GLOB, (
+        "归档清理必须按归档 glob 扫描；退回 pattern=None 会把整个归档目录当清理面"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logs_cleanup_wiring_passes_log_glob_and_protected(tmp_path, monkeypatch):
+    """接线：日志清理必须传 pattern="*.log" 且带受保护集合。"""
+    import app.services.retention as retention_mod
+
+    captured: dict[str, object] = {}
+    real = retention_mod.purge_stale_files
+
+    def spy(root, cutoff_epoch, **kwargs):
+        captured.update(kwargs)
+        return real(root, cutoff_epoch, **kwargs)
+
+    monkeypatch.setattr(retention_mod, "purge_stale_files", spy)
+    db, service, settings = await _make_retention_service(tmp_path)
+    try:
+        await service._cleanup_jobs(NOW, dry_run=True)
+    finally:
+        await db.close()
+
+    assert captured.get("pattern") == "*.log"
+    assert "protected" in captured, "日志清理必须传 protected（活跃任务日志绝不触碰）"
+    assert isinstance(captured["protected"], frozenset)
+
+
+def test_protected_entries_are_never_deleted(tmp_path):
+    """protected 命中即跳过（含已过期的条目）。"""
+    root = tmp_path / "jobs"
+    root.mkdir()
+    guarded = root / "active.log"
+    guarded.write_bytes(b"a" * 100)
+    os.utime(guarded, (OLD, OLD))
+    stale = root / "stale.log"
+    stale.write_bytes(b"s" * 40)
+    os.utime(stale, (OLD, OLD))
+
+    deleted, freed = purge_stale_files(
+        root, CUTOFF, pattern="*.log", protected=frozenset({str(guarded)})
+    )
+
+    assert deleted == 1, "只有非保护条目被删"
+    assert freed == 40
+    assert guarded.exists(), "受保护条目即使已过期也绝不删除"
+    assert not stale.exists()
+
+
+def test_dump_style_purge_scans_all_entries_including_hidden(tmp_path):
+    """dump 口径：pattern=None 走 iterdir，连隐藏条目也扫（"*" glob 会漏掉）。"""
+    root = tmp_path / "dump"
+    root.mkdir()
+    visible = root / "dump-2020.sql.gz"
+    visible.write_bytes(b"v" * 32)
+    os.utime(visible, (OLD, OLD))
+    hidden = root / ".dump-partial"
+    hidden.write_bytes(b"h" * 8)
+    os.utime(hidden, (OLD, OLD))
+    fresh = root / "dump-2030.sql.gz"
+    fresh.write_bytes(b"f" * 16)
+    os.utime(fresh, (FRESH, FRESH))
+
+    deleted, freed = purge_stale_files(root, CUTOFF)
+
+    assert deleted == 2, "pattern=None 必须扫到隐藏条目（等价 iterdir）"
+    assert freed == 40
+    assert not visible.exists()
+    assert not hidden.exists(), "隐藏条目也必须被扫到——这是 dump 旧实现的语义"
+    assert fresh.exists()
+
+
+def test_dry_run_writes_nothing_for_all_three_flavours(tmp_path):
+    """dry-run 三处口径一致：只计数、零写。"""
+    # dump 口径（pattern=None）
+    dump_dir = tmp_path / "dump"
+    dump_dir.mkdir()
+    d = dump_dir / "dump-old.sql.gz"
+    d.write_bytes(b"d" * 24)
+    os.utime(d, (OLD, OLD))
+    assert purge_stale_files(dump_dir, CUTOFF, dry_run=True) == (1, 24)
+    assert d.exists()
+
+    # logs 口径（pattern="*.log" + protected）
+    jobs_dir = tmp_path / "jobs"
+    jobs_dir.mkdir()
+    j = jobs_dir / "job.log"
+    j.write_bytes(b"j" * 12)
+    os.utime(j, (OLD, OLD))
+    assert purge_stale_files(jobs_dir, CUTOFF, pattern="*.log", dry_run=True) == (1, 12)
+    assert j.exists()
+
+    # 归档口径（pattern=AUDIT_ARCHIVE_FILE_GLOB）
+    arch = tmp_path / "archive"
+    arch.mkdir()
+    a = arch / "audit-1999.jsonl.gz"
+    a.write_bytes(b"a" * 6)
+    os.utime(a, (OLD, OLD))
+    assert (
+        purge_stale_files(arch, CUTOFF, pattern=AUDIT_ARCHIVE_FILE_GLOB, dry_run=True)
+        == (1, 6)
+    )
+    assert a.exists()
+
+
+def test_missing_root_returns_zero(tmp_path):
+    """目录不存在时安全返回 (0, 0)，不抛异常（三处旧实现同款）。"""
+    missing = tmp_path / "nope"
+    assert purge_stale_files(missing, CUTOFF) == (0, 0)
+    assert purge_stale_files(missing, CUTOFF, pattern="*.log") == (0, 0)
