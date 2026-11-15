@@ -44,7 +44,9 @@ def _legacy_line(row: AuditRow) -> bytes:
 
 def test_ndjson_line_has_exact_seven_keys_in_order():
     """基线①：7 键集合与顺序 = id/ts/action/target/detail/result/created_at。"""
-    data = json.loads(_legacy_line(_row()).decode("utf-8"))
+    raw = _row().to_json_line()
+    assert raw == _legacy_line(_row())  # 独立真源
+    data = json.loads(raw.decode("utf-8"))
     assert list(data.keys()) == [
         "id", "ts", "action", "target", "detail", "result", "created_at",
     ]
@@ -61,7 +63,8 @@ def test_ndjson_line_has_exact_seven_keys_in_order():
 
 def test_ndjson_line_keeps_utf8_chinese_unescaped():
     """基线②：中文不转义（原 UTF-8 字符，而非反斜杠 uXXXX ASCII 序列）。"""
-    raw = _legacy_line(_row())
+    raw = _row().to_json_line()
+    assert raw == _legacy_line(_row())  # 独立真源
     assert "中文目标".encode() in raw
     assert b"\\u4e2d" not in raw
     assert "失败".encode() in raw
@@ -69,7 +72,8 @@ def test_ndjson_line_keeps_utf8_chinese_unescaped():
 
 def test_ndjson_line_single_trailing_newline_and_decodable():
     """基线③：末尾恰一个 \n；UTF-8 解码后 json.loads 可解且等于原 dict。"""
-    raw = _legacy_line(_row())
+    raw = _row().to_json_line()
+    assert raw == _legacy_line(_row())  # 独立真源
     assert raw.endswith(b"\n")
     assert not raw.endswith(b"\n\n")
     assert json.loads(raw.decode("utf-8"))["action"] == "login.失败"
@@ -89,6 +93,7 @@ def test_ndjson_line_golden_bytes():
         "22323032362d31312d31365430303a30303a30305a227d0a"
     )
     assert _legacy_line(_row()) == expected
+    assert _row().to_json_line() == expected
 
 
 def test_ndjson_line_matches_legacy_on_variant_rows():
@@ -115,4 +120,6 @@ def test_ndjson_line_matches_legacy_on_variant_rows():
     ]
     for row, hex_golden in cases:
         assert _legacy_line(row) == bytes.fromhex(hex_golden)
+        assert row.to_json_line() == bytes.fromhex(hex_golden)
+        assert row.to_json_line() == _legacy_line(row)
 

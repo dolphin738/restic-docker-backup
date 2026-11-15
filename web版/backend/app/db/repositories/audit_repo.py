@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -32,6 +33,25 @@ class AuditRow:
     detail: str | None
     result: str
     created_at: str
+
+    def to_json_line(self) -> bytes:
+        """把本行序列化为 NDJSON 的一行（含末尾换行，UTF-8 bytes）。
+
+        导出端点与审计归档共用同一份 7 键口径；键顺序、ensure_ascii=False、
+        默认分隔符、末尾换行逐字固定，避免新增字段只进其中一边。
+
+        纯函数、不碰 IO（归档经 ``asyncio.to_thread`` 在线程里调用）。
+        """
+        obj = {
+            "id": self.id,
+            "ts": self.ts,
+            "action": self.action,
+            "target": self.target,
+            "detail": self.detail,
+            "result": self.result,
+            "created_at": self.created_at,
+        }
+        return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 class AuditRepo:
