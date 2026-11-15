@@ -1106,6 +1106,8 @@ export default {
       // G2: already in the backend JOB_TYPES whitelist; missing from the filter dropdown
       repair: 'Repair',
       recover: 'Recover',
+      // P1-12: R-016 standalone prune — also missing from the filter dropdown (second G2 relapse)
+      prune: 'Reclaim space',
     },
     status: {
       running: 'Running',
