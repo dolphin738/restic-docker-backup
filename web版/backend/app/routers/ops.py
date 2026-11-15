@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import re
@@ -1116,16 +1115,7 @@ async def export_audit(
             until=until_bound,
             batch=2000,
         ):
-            obj = {
-                "id": row.id,
-                "ts": row.ts,
-                "action": row.action,
-                "target": row.target,
-                "detail": row.detail,
-                "result": row.result,
-                "created_at": row.created_at,
-            }
-            yield (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            yield row.to_json_line()
 
     return StreamingResponse(
         _stream(),

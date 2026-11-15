@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -616,16 +615,7 @@ def _append_jsonl_gz(path: Path, rows: list[AuditRow]) -> int:
     written = 0
     with gzip.open(path, "ab") as fh:
         for row in rows:
-            obj = {
-                "id": row.id,
-                "ts": row.ts,
-                "action": row.action,
-                "target": row.target,
-                "detail": row.detail,
-                "result": row.result,
-                "created_at": row.created_at,
-            }
-            fh.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            fh.write(row.to_json_line())
             written += 1
     return written
 
