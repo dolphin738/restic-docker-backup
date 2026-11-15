@@ -116,8 +116,8 @@ class ReposRepo:
         """读取仓库地址（R-023 后 repos 表是唯一事实源），未配置返回空串。
 
         与 11 处调用点曾逐字重复的 (repo.url if repo is not None else None) or ""
-        **逐字等价**：仓库不存在、url 为空或仅空白都归空串；不做 strip / normalize
-        （带空白的 url 原样返回，否则会改变既有端点的判定）。
+        **逐字等价**：仓库不存在或 url 为空串归空串；**不做 strip / normalize**——
+        仅空白的 url 是 truthy，原样返回（旧表达式如此，改了会改变端点判定）。
 
         失败映射与响应契约由调用方按各自端点决定（ResticCmd.probe 的 Q3 裁决 A）：
         本方法只读、不抛业务异常。

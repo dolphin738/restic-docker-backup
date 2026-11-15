@@ -1,8 +1,8 @@
 """P1-7 等价基线：repo.url 取值与空值归一口径（11 处调用点的共同真源）。
 
-事实核查：后端 11 处重复 ``(repo.url if repo is not None else None) or ""``。
-本文件先在「重构前」用 ``get()`` 手写旧表达式钉住行为（全绿），票 3 迁移后
-把同一组断言改指向 ``ReposRepo.url_for()``，证明纯重构逐字节等价。
+事实核查：重构前后端 11 处重复 ``(repo.url if repo is not None else None) or ""``。
+本文件先在「重构前」（票 1）用 ``get()`` 手写旧表达式钉住行为（全绿），
+票 2 新增 ``ReposRepo.url_for()`` 后把断言改指向它，证明纯重构逐字节等价。
 
 纪律：只经公开仓储方法观测；不锁内部结构、不写恒真断言。
 """
@@ -27,7 +27,7 @@ async def repos(tmp_path):
 
 
 def _legacy_url(repo: object | None) -> str:
-    """11 处调用点里逐字重复的旧表达式（本文件独立持有，作为比对真源）。"""
+    """旧表达式的等价实现（独立真源）；用 getattr 容纳 None 行，对 Repo 同值。"""
     return (getattr(repo, "url", None) if repo is not None else None) or ""
 
 

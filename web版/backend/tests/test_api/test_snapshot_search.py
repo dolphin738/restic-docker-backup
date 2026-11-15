@@ -156,14 +156,20 @@ async def test_search_blank_query_422(app_client):
 
 
 async def test_search_repo_unconfigured_500(app_client):
-    """仓库地址未配置 → 500 RESTIC_FAILED（探测失败不静默）。"""
+    """仓库地址未配置 → 500 RESTIC_FAILED（探测失败不静默）。
+
+    P1-7 收口：这里是「抛 500」失败契约族的端点级护栏——11 处取 url 收敛为
+    ReposRepo.url_for() 后，空值守卫与错误文案必须逐字不变（仓储层单测测不到端点面）。
+    """
     ns = app_client
     await finish_bootstrap(ns)
     _patch_run_json(ns)
 
     resp = await _search(ns, "nginx")
     assert resp.status_code == 500
-    assert resp.json()["code"] == "RESTIC_FAILED"
+    body = resp.json()
+    assert body["code"] == "RESTIC_FAILED"
+    assert body["message"] == "restic 执行失败：仓库地址未配置（请先在仓库管理页填写仓库地址）"
 
 
 async def test_search_restic_failure_500(app_client):
