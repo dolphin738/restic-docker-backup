@@ -410,86 +410,86 @@ onMounted(() => {
       </n-space>
     </n-card>
 
-      <!-- ================= 全量历史（E13 完整版：缺省不过滤，条件显式传入） ================= -->
+    <!-- ================= 全量历史（E13 完整版：缺省不过滤，条件显式传入） ================= -->
     <n-card :title="t('jobs.tabHistory')" size="small">
-        <n-space vertical :size="12">
-          <n-space align="center" justify="space-between" :size="8" wrap>
-            <n-text depth="3">{{ t('jobs.historyLimitNote', { n: HISTORY_PAGE_SIZE }) }}</n-text>
-            <n-button size="small" secondary type="warning" :loading="cleanupLoading" @click="cleanupShow = true">
-              {{ t('jobs.cleanup.now') }}
-            </n-button>
-          </n-space>
-
-          <!-- 清理报告（裁决5：仅清 jobs 行与过期任务日志；不影响进行中任务，不删审计） -->
-          <n-alert v-if="cleanupReport" type="success" :show-icon="false">
-            {{ t('jobs.cleanup.report', { jobs: cleanupReport.jobs_deleted, logs: cleanupReport.log_files_deleted, bytes: cleanupReport.log_bytes_freed }) }}
-          </n-alert>
-
-          <!-- 筛选区：type / status（含终态）/ task_id / 开始时间范围（共用形态层 FilterBar） -->
-          <FilterBar :loading="historyQuery.isFetching.value" @apply="applyHistoryFilters" @reset="resetHistoryFilters">
-            <n-select
-              v-model:value="draftType"
-              :options="typeOptions"
-              clearable
-              :placeholder="t('jobs.allTypes')"
-              size="small"
-              class="jobs__filter-select"
-            />
-            <n-select
-              v-model:value="draftStatuses"
-              :options="statusOptions"
-              multiple
-              clearable
-              :placeholder="t('jobs.allStatuses')"
-              size="small"
-              class="jobs__filter-select jobs__filter-select--wide"
-            />
-            <n-select
-              v-model:value="draftTaskId"
-              :options="taskOptions"
-              clearable
-              filterable
-              :placeholder="t('jobs.allTasks')"
-              size="small"
-              class="jobs__filter-select jobs__filter-select--wide"
-            />
-            <n-date-picker
-              v-model:value="draftRange"
-              type="datetimerange"
-              clearable
-              size="small"
-              class="jobs__filter-range"
-            />
-          </FilterBar>
-
-          <n-alert v-if="historyQuery.error.value" type="error" :show-icon="false">
-            {{ String(historyQuery.error.value) }}
-          </n-alert>
-
-          <!-- 服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
-          <n-data-table
-            size="small"
-            :scroll-x="900"
-            :columns="historyColumns"
-            :data="historyRows"
-            :loading="historyQuery.isFetching.value"
-            :row-key="(row: JobOut) => row.id"
-          />
-          <n-space justify="end">
-            <n-pagination
-              :page="historyPage"
-              :page-size="HISTORY_PAGE_SIZE"
-              :item-count="historyTotal"
-              :disabled="historyQuery.isFetching.value"
-              @update:page="(value: number) => (historyPage = value)"
-            >
-              <template #prefix>{{ t('jobs.historyTotal', { n: historyTotal }) }}</template>
-            </n-pagination>
-          </n-space>
-          <n-text v-if="!historyQuery.isFetching.value && historyRows.length === 0" depth="3">
-            {{ t('jobs.historyEmpty') }}
-          </n-text>
+      <n-space vertical :size="12">
+        <n-space align="center" justify="space-between" :size="8" wrap>
+          <n-text depth="3">{{ t('jobs.historyLimitNote', { n: HISTORY_PAGE_SIZE }) }}</n-text>
+          <n-button size="small" secondary type="warning" :loading="cleanupLoading" @click="cleanupShow = true">
+            {{ t('jobs.cleanup.now') }}
+          </n-button>
         </n-space>
+
+        <!-- 清理报告（裁决5：仅清 jobs 行与过期任务日志；不影响进行中任务，不删审计） -->
+        <n-alert v-if="cleanupReport" type="success" :show-icon="false">
+          {{ t('jobs.cleanup.report', { jobs: cleanupReport.jobs_deleted, logs: cleanupReport.log_files_deleted, bytes: cleanupReport.log_bytes_freed }) }}
+        </n-alert>
+
+        <!-- 筛选区：type / status（含终态）/ task_id / 开始时间范围（共用形态层 FilterBar） -->
+        <FilterBar :loading="historyQuery.isFetching.value" @apply="applyHistoryFilters" @reset="resetHistoryFilters">
+          <n-select
+            v-model:value="draftType"
+            :options="typeOptions"
+            clearable
+            :placeholder="t('jobs.allTypes')"
+            size="small"
+            class="jobs__filter-select"
+          />
+          <n-select
+            v-model:value="draftStatuses"
+            :options="statusOptions"
+            multiple
+            clearable
+            :placeholder="t('jobs.allStatuses')"
+            size="small"
+            class="jobs__filter-select jobs__filter-select--wide"
+          />
+          <n-select
+            v-model:value="draftTaskId"
+            :options="taskOptions"
+            clearable
+            filterable
+            :placeholder="t('jobs.allTasks')"
+            size="small"
+            class="jobs__filter-select jobs__filter-select--wide"
+          />
+          <n-date-picker
+            v-model:value="draftRange"
+            type="datetimerange"
+            clearable
+            size="small"
+            class="jobs__filter-range"
+          />
+        </FilterBar>
+
+        <n-alert v-if="historyQuery.error.value" type="error" :show-icon="false">
+          {{ String(historyQuery.error.value) }}
+        </n-alert>
+
+        <!-- 服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
+        <n-data-table
+          size="small"
+          :scroll-x="900"
+          :columns="historyColumns"
+          :data="historyRows"
+          :loading="historyQuery.isFetching.value"
+          :row-key="(row: JobOut) => row.id"
+        />
+        <n-space justify="end">
+          <n-pagination
+            :page="historyPage"
+            :page-size="HISTORY_PAGE_SIZE"
+            :item-count="historyTotal"
+            :disabled="historyQuery.isFetching.value"
+            @update:page="(value: number) => (historyPage = value)"
+          >
+            <template #prefix>{{ t('jobs.historyTotal', { n: historyTotal }) }}</template>
+          </n-pagination>
+        </n-space>
+        <n-text v-if="!historyQuery.isFetching.value && historyRows.length === 0" depth="3">
+          {{ t('jobs.historyEmpty') }}
+        </n-text>
+      </n-space>
     </n-card>
 
     <!-- check 校验结果抽屉（E22）：错误列表 + summary 指标；不做进度条（V4 定稿） -->

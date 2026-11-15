@@ -930,103 +930,103 @@ const capacityText = computed(() => {
     <template v-if="!editing">
     <!-- 仓库状态（独立卡，置于列表上方；用户 2026-10-19 布局指令）：
          状态行 = 连接态/锁定态标签 + 容量（挨着锁标签）+ 右侧「设置仓库密码」入口（仅密码缺失时出现）。 -->
-    <n-card :title="t('dashboard.repoCard')" size="small">
-      <template #header-extra>
-        <n-button size="tiny" secondary :loading="statusQuery.isFetching.value" @click="statusQuery.refetch()">
-          {{ t('common.refresh') }}
-        </n-button>
-      </template>
-      <!-- 状态卡左右分栏（用户 2026-10-23 布局指令）：左 = 连接态/容量，右 = 密钥身份，
-           两者用【纵向】分隔线并列，不再上下堆叠；≤640px 回落为上下。
-           分隔线必须紧贴左内容（左栏按内容收缩，不撑满整行）：撑满会把分隔线推到卡片
-           2/3 处，中间留一大片空白、分隔线悬空（用户 2026-10-23 截图反馈）。 -->
-      <div class="repo__status-split">
-        <div class="repo__status-main">
-          <n-space align="center" :size="8">
-            <!-- P3c 收口：连接态 / 锁定态（映射不变） -->
-            <StatusTag
-              :kind="repoStatus?.connected ? 'success' : 'error'"
-              :label="repoStatus?.connected ? t('dashboard.repoConnected') : t('dashboard.repoDisconnected')"
-            />
-            <StatusTag
-              :kind="repoStatus?.locked ? 'warning' : 'default'"
-              :label="repoStatus?.locked ? t('dashboard.repoLocked') : t('dashboard.repoUnlocked')"
-            />
-            <!-- 容量紧跟锁标签（原 NStatistic 独立行 → 行内文案，省一行） -->
-            <n-text depth="3" class="repo__capacity-inline tabular-nums">
-              {{ t('dashboard.repoCapacity') }} {{ capacityText }}
-            </n-text>
-            <!-- 「设置仓库密码」入口已与「初始化」一样下放到仓库列表行内（每仓一行，按行判定），
-                 此处不再放按钮——状态卡只负责展示，动作统一在列表行内，避免两处入口各判一套。 -->
-          </n-space>
+      <n-card :title="t('dashboard.repoCard')" size="small">
+        <template #header-extra>
+          <n-button size="tiny" secondary :loading="statusQuery.isFetching.value" @click="statusQuery.refetch()">
+            {{ t('common.refresh') }}
+          </n-button>
+        </template>
+        <!-- 状态卡左右分栏（用户 2026-10-23 布局指令）：左 = 连接态/容量，右 = 密钥身份，
+             两者用【纵向】分隔线并列，不再上下堆叠；≤640px 回落为上下。
+             分隔线必须紧贴左内容（左栏按内容收缩，不撑满整行）：撑满会把分隔线推到卡片
+             2/3 处，中间留一大片空白、分隔线悬空（用户 2026-10-23 截图反馈）。 -->
+        <div class="repo__status-split">
+          <div class="repo__status-main">
+            <n-space align="center" :size="8">
+              <!-- P3c 收口：连接态 / 锁定态（映射不变） -->
+              <StatusTag
+                :kind="repoStatus?.connected ? 'success' : 'error'"
+                :label="repoStatus?.connected ? t('dashboard.repoConnected') : t('dashboard.repoDisconnected')"
+              />
+              <StatusTag
+                :kind="repoStatus?.locked ? 'warning' : 'default'"
+                :label="repoStatus?.locked ? t('dashboard.repoLocked') : t('dashboard.repoUnlocked')"
+              />
+              <!-- 容量紧跟锁标签（原 NStatistic 独立行 → 行内文案，省一行） -->
+              <n-text depth="3" class="repo__capacity-inline tabular-nums">
+                {{ t('dashboard.repoCapacity') }} {{ capacityText }}
+              </n-text>
+              <!-- 「设置仓库密码」入口已与「初始化」一样下放到仓库列表行内（每仓一行，按行判定），
+                   此处不再放按钮——状态卡只负责展示，动作统一在列表行内，避免两处入口各判一套。 -->
+            </n-space>
+          </div>
+          <!-- 密钥身份（只读）：keys/ 是仓库唯一明文文件，这里确认 init 后的中性化
+               是否真的生效、有没有历史遗留的真实身份 key（《云端仓库安全基线》§5）。
+               不设 v-if：currentRepoId 恒有值（statusQuery 同样直接依赖它），右栏恒定存在，
+               分栏宽度也就不会随条件跳动。 -->
+          <div class="repo__status-keys">
+            <KeyIdentity :repo-id="currentRepoId" />
+          </div>
         </div>
-        <!-- 密钥身份（只读）：keys/ 是仓库唯一明文文件，这里确认 init 后的中性化
-             是否真的生效、有没有历史遗留的真实身份 key（《云端仓库安全基线》§5）。
-             不设 v-if：currentRepoId 恒有值（statusQuery 同样直接依赖它），右栏恒定存在，
-             分栏宽度也就不会随条件跳动。 -->
-        <div class="repo__status-keys">
-          <KeyIdentity :repo-id="currentRepoId" />
-        </div>
-      </div>
-      <!-- 告警通栏置于分栏下方：告警是全卡级信号（错误/锁残留/口令文件缺失），
-           不属于左栏事实行；留在左栏会被压到内容宽度、字挤成多行。 -->
-      <n-alert v-if="repoStatus?.last_error" class="repo__status-alert" type="error" :show-icon="false">
-        {{ t('dashboard.repoLastError') }}：{{ repoStatus.last_error }}
-      </n-alert>
-      <n-alert v-if="passfileMissing" class="repo__status-alert" type="warning" :show-icon="false">
-        {{ t('repo.passfileMissingAlert') }}
-      </n-alert>
-      <!-- 锁残留属状态信号（留在状态卡）；对应动作按钮已收进下方「仓库维护」分区 -->
-      <n-alert v-if="repoStatus?.locked" class="repo__status-alert" type="warning" :show-icon="false">
-        {{ t('repo.lockedNote') }}
-      </n-alert>
-    </n-card>
-    <!-- 仓库列表（R-023）：对齐 Duplicati「目标位置」模块（ngclient backup/destination）——
-         新增入口 = add-new 行动卡（用户 2026-10-22 指令：由卡右上角按钮改回 Duplicati 原样式；
-         早前的大操作卡形态 2026-10-19 曾回退为按钮，现按指令恢复，P6 以共用 ActionCard 落地），
-         add-new 卡下直接接仓库行卡（用户 2026-10-22 指令去掉「或管理已保存的仓库」分隔文案，不留空 divider）。
-         行卡 = [类型图标][名称 + 状态标签][地址·主机标识][右侧操作]，整行点击 = 设为当前
-         （Duplicati 选中目标位置语义；当前行高亮且空转）；删除走 ConfirmGate 三门，default 禁删。 -->
-    <!-- 仓库列表卡（候选 4 批 3：RepoListCard 自包含行卡与行内判定） -->
-    <RepoListCard
-      :repos="repos"
-      :current-repo-id="ui.currentRepoId"
-      :init-job-map="initJobMap"
-      :init-target-id="initTargetId"
-      @select="onSelectRepo"
-      @manage="openManage"
-      @create="openCreate"
-      @rclone-drawer="openRcloneDrawer"
-      @password="openPassword"
-      @init="openInit"
-      @rebuild="openRebuild"
-      @delete="onDeleteClick"
-      @init-done="onInitDone"
-    />
+        <!-- 告警通栏置于分栏下方：告警是全卡级信号（错误/锁残留/口令文件缺失），
+             不属于左栏事实行；留在左栏会被压到内容宽度、字挤成多行。 -->
+        <n-alert v-if="repoStatus?.last_error" class="repo__status-alert" type="error" :show-icon="false">
+          {{ t('dashboard.repoLastError') }}：{{ repoStatus.last_error }}
+        </n-alert>
+        <n-alert v-if="passfileMissing" class="repo__status-alert" type="warning" :show-icon="false">
+          {{ t('repo.passfileMissingAlert') }}
+        </n-alert>
+        <!-- 锁残留属状态信号（留在状态卡）；对应动作按钮已收进下方「仓库维护」分区 -->
+        <n-alert v-if="repoStatus?.locked" class="repo__status-alert" type="warning" :show-icon="false">
+          {{ t('repo.lockedNote') }}
+        </n-alert>
+      </n-card>
+      <!-- 仓库列表（R-023）：对齐 Duplicati「目标位置」模块（ngclient backup/destination）——
+           新增入口 = add-new 行动卡（用户 2026-10-22 指令：由卡右上角按钮改回 Duplicati 原样式；
+           早前的大操作卡形态 2026-10-19 曾回退为按钮，现按指令恢复，P6 以共用 ActionCard 落地），
+           add-new 卡下直接接仓库行卡（用户 2026-10-22 指令去掉「或管理已保存的仓库」分隔文案，不留空 divider）。
+           行卡 = [类型图标][名称 + 状态标签][地址·主机标识][右侧操作]，整行点击 = 设为当前
+           （Duplicati 选中目标位置语义；当前行高亮且空转）；删除走 ConfirmGate 三门，default 禁删。 -->
+      <!-- 仓库列表卡（候选 4 批 3：RepoListCard 自包含行卡与行内判定） -->
+      <RepoListCard
+        :repos="repos"
+        :current-repo-id="ui.currentRepoId"
+        :init-job-map="initJobMap"
+        :init-target-id="initTargetId"
+        @select="onSelectRepo"
+        @manage="openManage"
+        @create="openCreate"
+        @rclone-drawer="openRcloneDrawer"
+        @password="openPassword"
+        @init="openInit"
+        @rebuild="openRebuild"
+        @delete="onDeleteClick"
+        @init-done="onInitDone"
+      />
 
-    <!-- 维护卡（候选 4 批 2：RepoMaintenanceCard 自包含展示，确认门仍在下方由本页持有） -->
-    <RepoMaintenanceCard
-      :repo-status="repoStatus"
-      :passfile-missing="passfileMissing"
-      :unlock-job-id="unlockJobId"
-      :repair-job-id="repairJobId"
-      :recover-job-id="recoverJobId"
-      :unlocking="unlocking"
-      :repairing="repairing"
-      :recovering="recovering"
-      :cache-clearing="cacheClearing"
-      @open="onMaintenanceOpen"
-      @job-done="onMaintenanceJobDone"
-    />
+      <!-- 维护卡（候选 4 批 2：RepoMaintenanceCard 自包含展示，确认门仍在下方由本页持有） -->
+      <RepoMaintenanceCard
+        :repo-status="repoStatus"
+        :passfile-missing="passfileMissing"
+        :unlock-job-id="unlockJobId"
+        :repair-job-id="repairJobId"
+        :recover-job-id="recoverJobId"
+        :unlocking="unlocking"
+        :repairing="repairing"
+        :recovering="recovering"
+        :cache-clearing="cacheClearing"
+        @open="onMaintenanceOpen"
+        @job-done="onMaintenanceJobDone"
+      />
 
-    <!--
-      仓库维护（G6：对齐 Duplicati `backup/database` 的 Maintenance 分区范式——
-      「先解释风险，再给动作」：分区标题 → 风险说明段 → 动作行）。
-      原散落在状态卡内的 unlock / repair 与 C4 轮换、copy 统一收进本分区（init 已上移到仓库行内），
-      状态卡回归纯展示；并补上 B3 recover（G1：后端早已支持、前端此前零入口）与
-      E25 清空缓存（原设置页专区已并入本分区，本页是唯一 UI 入口，复用 api/settings 的同一对函数）。
-      危险动作一律走 ConfirmGate 关键词确认。
-    -->
+      <!--
+        仓库维护（G6：对齐 Duplicati `backup/database` 的 Maintenance 分区范式——
+        「先解释风险，再给动作」：分区标题 → 风险说明段 → 动作行）。
+        原散落在状态卡内的 unlock / repair 与 C4 轮换、copy 统一收进本分区（init 已上移到仓库行内），
+        状态卡回归纯展示；并补上 B3 recover（G1：后端早已支持、前端此前零入口）与
+        E25 清空缓存（原设置页专区已并入本分区，本页是唯一 UI 入口，复用 api/settings 的同一对函数）。
+        危险动作一律走 ConfirmGate 关键词确认。
+      -->
     </template>
 
     <!-- 编辑态（对齐 Duplicati destinations 编辑态）：← 返回 + 单配置卡；

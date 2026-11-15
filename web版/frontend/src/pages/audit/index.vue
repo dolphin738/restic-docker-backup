@@ -350,68 +350,68 @@ async function onSaveRetention(): Promise<void> {
           <!-- S6 UI 面：append-only 声明，无编辑/删除入口 -->
           <n-text depth="3">{{ t('audit.readonlyNote') }}</n-text>
 
-        <!-- 筛选区：共用形态层 FilterBar（P1-10，S-4：禁止页内各写一份）。
-             控件宽度仍由本页 class 定（FilterBar 注释要求：flex 里 max-width 会被按钮挤成 0 宽）。 -->
-        <FilterBar :loading="auditQuery.isFetching.value" @apply="applyFilters" @reset="resetFilters">
-          <n-select
-            v-model:value="draftAction"
-            :options="actionOptions"
-            filterable
-            tag
-            clearable
-            :placeholder="t('audit.actionPlaceholder')"
-            size="small"
-            class="audit__action-select"
-          />
-          <n-select
-            v-model:value="draftResult"
-            :options="resultOptions"
-            clearable
-            :placeholder="t('audit.filterResult')"
-            size="small"
-            class="audit__result-select"
-          />
-          <n-date-picker
-            v-model:value="draftRange"
-            type="datetimerange"
-            clearable
-            size="small"
-            class="audit__range"
-          />
-        </FilterBar>
-        <!-- 导出不属于筛选语义（触发 NDJSON 下载），留在 FilterBar 之外 -->
-        <n-space justify="end">
-          <n-button size="small" secondary :loading="exporting" @click="onExport">
-            <template #icon>
-              <n-icon :size="16"><IconDownload /></n-icon>
-            </template>
-            {{ t('audit.export.btn') }}
-          </n-button>
-        </n-space>
+          <!-- 筛选区：共用形态层 FilterBar（P1-10，S-4：禁止页内各写一份）。
+               控件宽度仍由本页 class 定（FilterBar 注释要求：flex 里 max-width 会被按钮挤成 0 宽）。 -->
+          <FilterBar :loading="auditQuery.isFetching.value" @apply="applyFilters" @reset="resetFilters">
+            <n-select
+              v-model:value="draftAction"
+              :options="actionOptions"
+              filterable
+              tag
+              clearable
+              :placeholder="t('audit.actionPlaceholder')"
+              size="small"
+              class="audit__action-select"
+            />
+            <n-select
+              v-model:value="draftResult"
+              :options="resultOptions"
+              clearable
+              :placeholder="t('audit.filterResult')"
+              size="small"
+              class="audit__result-select"
+            />
+            <n-date-picker
+              v-model:value="draftRange"
+              type="datetimerange"
+              clearable
+              size="small"
+              class="audit__range"
+            />
+          </FilterBar>
+          <!-- 导出不属于筛选语义（触发 NDJSON 下载），留在 FilterBar 之外 -->
+          <n-space justify="end">
+            <n-button size="small" secondary :loading="exporting" @click="onExport">
+              <template #icon>
+                <n-icon :size="16"><IconDownload /></n-icon>
+              </template>
+              {{ t('audit.export.btn') }}
+            </n-button>
+          </n-space>
 
-        <n-alert v-if="errorText" type="error" :show-icon="false">{{ errorText }}</n-alert>
+          <n-alert v-if="errorText" type="error" :show-icon="false">{{ errorText }}</n-alert>
 
-        <!-- 数据表：行展开展示 detail（JSON 美化），主表无删除/编辑操作列。
-             服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
-        <n-data-table
-          size="small"
-          :scroll-x="720"
-          :columns="columns"
-          :data="rows"
-          :loading="auditQuery.isFetching.value"
-          :row-key="(row: AuditOut) => row.id"
-        />
-        <n-space justify="end">
-          <n-pagination
-            :page="page"
-            :page-size="PAGE_SIZE"
-            :item-count="total"
-            :disabled="auditQuery.isFetching.value"
-            @update:page="(value: number) => (page = value)"
-          >
-            <template #prefix>{{ t('audit.total', { n: total }) }}</template>
-          </n-pagination>
-        </n-space>
+          <!-- 数据表：行展开展示 detail（JSON 美化），主表无删除/编辑操作列。
+               服务端分页由下方独立 n-pagination 承担（不交给 DataTable 托管，避免 itemCount 被覆写）。 -->
+          <n-data-table
+            size="small"
+            :scroll-x="720"
+            :columns="columns"
+            :data="rows"
+            :loading="auditQuery.isFetching.value"
+            :row-key="(row: AuditOut) => row.id"
+          />
+          <n-space justify="end">
+            <n-pagination
+              :page="page"
+              :page-size="PAGE_SIZE"
+              :item-count="total"
+              :disabled="auditQuery.isFetching.value"
+              @update:page="(value: number) => (page = value)"
+            >
+              <template #prefix>{{ t('audit.total', { n: total }) }}</template>
+            </n-pagination>
+          </n-space>
           <n-text v-if="!auditQuery.isFetching.value && rows.length === 0 && !errorText" depth="3">
             {{ t('audit.empty') }}
           </n-text>
