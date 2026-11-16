@@ -20,14 +20,13 @@
 'use strict';
 
 const path = require('node:path');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs, installFetchStub } = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:5173';
 const OUT = outDir('p22-site-restore');
 
 const NOW = '2026-11-11T02:00:00Z';
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos/default/status': {
     configured: true, connected: true, locked: false,
     capacity: { size: 343_597_383_680, snaps: 142 }, last_error: null,
@@ -41,7 +40,7 @@ const STUBS = {
     pack_id: 'p1', sha256: 'a'.repeat(64), size_bytes: 1024,
     ttl_seconds: 1800, expires_at: '2026-11-11T02:30:00Z', created_at: NOW,
   },
-};
+});
 
 const results = [];
 function check(name, ok, detail) {
@@ -51,34 +50,7 @@ function check(name, ok, detail) {
 (async () => {
   const browser = await launch();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1 });
-  await ctx.addInitScript(
-    ({ stubs }) => {
-      try {
-        localStorage.setItem('rw.theme', 'light');
-        localStorage.setItem('rw.locale', 'zh-CN');
-      } catch {}
-      const orig = window.fetch;
-      const entries = Object.entries(stubs).sort((a, b) => b[0].length - a[0].length);
-      window.fetch = async (input, init) => {
-        const url = typeof input === 'string' ? input : input.url;
-        const method = (init && init.method) || 'GET';
-        if (!url.includes('/api/')) return orig(input, init);
-        for (const [prefix, data] of entries) {
-          if (url.startsWith(prefix) || url.includes(prefix)) {
-            const body = typeof data === 'function' ? data(url, method) : data;
-            return new Response(JSON.stringify(body), {
-              status: 200, headers: { 'Content-Type': 'application/json' },
-            });
-          }
-        }
-        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-      };
-      const style = document.createElement('style');
-      style.textContent = '*,*::before,*::after{animation:none !important;transition:none !important}';
-      document.addEventListener('DOMContentLoaded', () => document.head.appendChild(style));
-    },
-    { stubs: STUBS },
-  );
+  await installFetchStub(ctx, STUBS);
 
   const page = await ctx.newPage();
   const errors = [];

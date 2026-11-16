@@ -111,4 +111,81 @@ async function launch(options = {}) {
   throw new Error(['浏览器启动失败。', ...failures.map((line) => `  - ${line}`)].join('\n'));
 }
 
-module.exports = { chromium, launch, outDir, ARTIFACT_ROOT, WEB_DIR, E2E_DIR };
+
+// ---------------------------------------------------------------- API stub 助手（P2-15）
+
+/**
+ * 所有探针共用的最小 stub 底座——7 份 STUBS 里唯一逐字相同的一项。
+ * 其余端点由各探针自己的差异化 stub 覆盖；合并顺序：`{ ...baseStubs(), ...mine }`
+ * （后者覆盖前者）。
+ */
+function baseStubs(extra = {}) {
+  return {
+    '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+    ...extra,
+  };
+}
+
+/** 探针级公共初始化：亮色主题 + zh-CN locale + 禁用动画（截图稳定）。 */
+const COMMON_INIT = ({ stubs }) => {
+  try {
+    localStorage.setItem('rw.theme', 'light');
+    localStorage.setItem('rw.locale', 'zh-CN');
+  } catch {}
+  const orig = window.fetch;
+  const entries = Object.entries(stubs).sort((a, b) => b[0].length - a[0].length);
+  window.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init && init.method) || 'GET';
+    if (!url.includes('/api/')) {
+      return orig(input, init);
+    }
+    for (const [prefix, data] of entries) {
+      if (url.startsWith(prefix) || url.includes(prefix)) {
+        // p22 的站点恢复桩按 method 返回不同 body；普通对象桩走 else 分支（p13/p14）。
+        const body = typeof data === 'function' ? data(url, method) : data;
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const style = document.createElement('style');
+  style.textContent = '*,*::before,*::after{animation:none !important;transition:none !important}';
+  document.addEventListener('DOMContentLoaded', () => document.head.appendChild(style));
+};
+
+/**
+ * fetch 形态 stub（p13/p14/p22）：在 context 上注入，之后新建的 page 全部生效。
+ * 前缀匹配按长度降序，避免 `/api/repos` 抢在 `/api/repos/default/status` 前面。
+ */
+async function installFetchStub(ctx, stubs) {
+  await ctx.addInitScript(COMMON_INIT, { stubs });
+}
+
+/**
+ * route 形态 stub（p16/p17/p20/p21）：在单个 page 上拦截。
+ * 只拦 /api/ 前缀的真实端点——双星号通配（asterisk wildcard）会误伤 Vite 的 /src/api/*.ts
+ * 模块脚本（MIME 严格校验下页面直接白屏）。未命中端点默认回 `{}`，可覆盖。
+ */
+async function installRouteStub(page, stubs, fallback = {}) {
+  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+    const stub = stubs[new URL(route.request().url()).pathname];
+    await route.fulfill({ json: stub || fallback });
+  });
+}
+
+
+module.exports = {
+  chromium,
+  launch,
+  outDir,
+  baseStubs,
+  installFetchStub,
+  installRouteStub,
+  ARTIFACT_ROOT,
+  WEB_DIR,
+  E2E_DIR,
+};

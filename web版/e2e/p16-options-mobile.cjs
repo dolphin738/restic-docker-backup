@@ -13,7 +13,7 @@
  */
 const path = require('node:path');
 const fs = require('node:fs');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs, installRouteStub } = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:5173';
 const OUT = outDir('p16-options');
@@ -32,8 +32,7 @@ const SNAPSHOTS = [
   },
 ];
 
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos': [
     {
       id: 'default', name: '默认仓库', type: 'local', url: '/repo', host_tag: null,
@@ -65,7 +64,7 @@ const STUBS = {
     truncated: false,
     next_cursor: null,
   },
-};
+});
 
 const VIEWPORTS = [1440, 960, 768, 390];
 
@@ -83,15 +82,7 @@ const VIEWPORTS = [1440, 960, 768, 390];
 
   // API stub：只拦 /api/ 前缀的真实端点（勿用 **/api/** 通配——会误伤
   // Vite 的 /src/api/*.ts 模块脚本，MIME 严格校验下页面直接白屏）。
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const stub = STUBS[new URL(route.request().url()).pathname];
-    if (stub) {
-      await route.fulfill({ json: stub });
-      return
-    }
-    // 未 stub 的 API：回空对象，避免 502 噪声（本探针只走选项页）
-    await route.fulfill({ json: {} })
-  })
+  await installRouteStub(page, STUBS);
 
   for (const width of VIEWPORTS) {
     await page.setViewportSize({ width, height: 900 });

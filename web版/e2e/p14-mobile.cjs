@@ -12,7 +12,7 @@
  * 用法：node p14-mobile.cjs [base]
  */
 const path = require('node:path');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs, installFetchStub } = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:5173';
 const OUT = outDir('p14-mobile');
@@ -71,8 +71,7 @@ const REPORT_BUCKETS = Array.from({ length: 7 }, (_, i) => {
   return { date: `2026-10-${String(16 + i).padStart(2, '0')}`, total, success: total - failed, failed, ratio: total === 0 ? null : (total - failed) / total };
 });
 
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos/default/status': { configured: true, connected: true, locked: false, capacity: { size: 343_597_383_680, snaps: 142 }, last_error: null },
   '/api/repos/default/rclone/remotes': { conf_present: false, remotes: [] },
   '/api/repos/default/backup-tasks': { items: TASKS, total: TASKS.length, limit: 50, offset: 0 },
@@ -120,7 +119,7 @@ const STUBS = {
     mail_from: '', mail_to: '', mail_security: 'starttls', mail_redact: true,
   },
   '/api/system/time': { now: NOW, timezone: 'Asia/Shanghai', drift_seconds: 0 },
-};
+});
 
 (async () => {
   const browser = await launch();
@@ -130,32 +129,7 @@ const STUBS = {
 
   for (const width of VIEWPORTS) {
     const ctx = await browser.newContext({ viewport: { width, height: 960 }, deviceScaleFactor: 1 });
-    await ctx.addInitScript(
-      ({ stubs }) => {
-        try {
-          localStorage.setItem('rw.theme', 'light');
-          localStorage.setItem('rw.locale', 'zh-CN');
-        } catch {}
-        const orig = window.fetch;
-        const entries = Object.entries(stubs).sort((a, b) => b[0].length - a[0].length);
-        window.fetch = async (input, init) => {
-          const url = typeof input === 'string' ? input : input.url;
-          if (!url.includes('/api/')) {
-            return orig(input, init);
-          }
-          for (const [prefix, data] of entries) {
-            if (url.startsWith(prefix) || url.includes(prefix)) {
-              return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-            }
-          }
-          return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-        };
-        const style = document.createElement('style');
-        style.textContent = '*,*::before,*::after{animation:none !important;transition:none !important}';
-        document.addEventListener('DOMContentLoaded', () => document.head.appendChild(style));
-      },
-      { stubs: STUBS },
-    );
+    await installFetchStub(ctx, STUBS);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`${width}px ${page.url()} ${e.message}`));
 
