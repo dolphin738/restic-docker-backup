@@ -277,13 +277,8 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
             counts["jobs"] = await repo.restore_jobs(tx, write_set, list(tables.get("jobs") or ()))
         report.write_counts = counts
 
-        after_digest = await repo.untouched_digest(write_set)
-        report.untouched_ok = before_digest == after_digest
-        if not report.untouched_ok:
-            raise InternalError(
-                "域外零触碰校验失败：未选单元的数据发生了变化",
-                data={"reason": "untouched_changed"},
-            )
+        await site_restore_cleanup.assert_untouched(repo, write_set, before_digest)
+        report.untouched_ok = True
 
         # ③ 旧文件字节还原（value=None 表示原先不存在，删除目标文件）。
         await asyncio.to_thread(site_restore_apply._restore_point_files, settings, point)
@@ -300,12 +295,7 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
             phase=restore_fs.PHASE_COMMITTED, status=STATUS_AVAILABLE,
         )
         # M1：走编排层埋 restore_point.purge 审计（非周期路径跳过 manual / marked）。
-        report.evicted = await site_restore_cleanup.evict_points(
-            settings=settings,
-            audit=getattr(app.state, "audit", None),
-            config=getattr(app.state, "config_repo", None),
-            periodic=False,
-        )
+        report.evicted = await site_restore_cleanup.evict_after_write(app)
 
         # ⑤ 热生效（逐个钩子独立 try；未触碰 admin 不清会话、不登出）。
         await site_restore_apply._hot_reload(app, write_set)

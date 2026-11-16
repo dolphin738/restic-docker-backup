@@ -24,7 +24,7 @@ from app.constants import (
 )
 from app.services import restore_fs
 
-__all__ = ["evict_points", "resolve_keep_count"]
+__all__ = ["evict_points", "resolve_keep_count", "assert_untouched", "evict_after_write"]
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,33 @@ async def resolve_keep_count(config: Any | None, settings: Any) -> int:
         logger.warning("%s 越界：%s，回退缺省 %s 代", RETENTION_SITE_RESTORE_KEEP_COUNT_KEY, value, fallback)
         return fallback
     return value
+
+
+async def assert_untouched(repo: Any, write_set: Any, before_digest: dict[str, str]) -> None:
+    """机器闸门③：对比未触碰面 sha256 前后值，漂移即抛 500（apply / 回滚共用）。
+
+    调用方只需在写入前取一次 ``before = await repo.untouched_digest(write_set)``，
+    写入后调本函数；失败异常口径统一为 ``reason=untouched_changed``，避免两处
+    各写一份断言与错误消息（审查清单 P2-16）。
+    """
+    from app.errors import InternalError
+
+    after = await repo.untouched_digest(write_set)
+    if before_digest != after:
+        raise InternalError(
+            "域外零触碰校验失败：未选单元的数据发生了变化",
+            data={"reason": "untouched_changed"},
+        )
+
+
+async def evict_after_write(app: Any) -> list[str]:
+    """apply / 回滚成功后的非周期恢复点淘汰（同一拼参出口，埋点由 evict_points 负责）。"""
+    return await evict_points(
+        settings=app.state.settings,
+        audit=getattr(app.state, "audit", None),
+        config=getattr(app.state, "config_repo", None),
+        periodic=False,
+    )
 
 
 async def evict_points(

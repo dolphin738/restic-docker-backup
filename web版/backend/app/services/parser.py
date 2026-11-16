@@ -290,6 +290,23 @@ class OutputParser:
         except json.JSONDecodeError:
             return None
 
+    @staticmethod
+    def parse_json_line(line: str) -> dict[str, Any] | None:
+        """把单行 restic 输出解析为 JSON 对象；非 JSON 文本 / 非对象返回 None。
+
+        ``snapshots tag`` 的逐行 ``message_type`` 事件用；比
+        :meth:``parse_json_blob`` 更窄——只认单行且必须是 dict，避免把进度文本
+        或 JSON 数组误当事件。
+        """
+        stripped = (line or "").strip()
+        if not stripped or not stripped.startswith("{"):
+            return None
+        try:
+            payload = json.loads(stripped)
+        except (ValueError, TypeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def parse_check(self, text: str) -> CheckAggregate:
         """把 ``restic check --json`` 的整段输出解析为聚合结果（R-017，§7.1 V4）。
 

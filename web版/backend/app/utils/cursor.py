@@ -9,32 +9,31 @@ from __future__ import annotations
 import base64
 
 
-def encode_cursor(offset: int) -> str:
-    """把下页起始下标编码为不透明游标。
+def b64_encode_text(text: str) -> str:
+    """把任意文本编码为 URL 安全的 base64 字符串（游标编码的唯一原语）。
 
-    Args:
-        offset: 下页起始下标。
-
-    Returns:
-        URL 安全的 base64 字符串。
+    偏移游标（本模块）与名称游标（``app.services.dir_scan``）语义不同，
+    但共用这一对编解码原语，避免 base64 字面散落两处（审查清单 P2-16）。
     """
-    return base64.urlsafe_b64encode(str(offset).encode("utf-8")).decode("utf-8")
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("utf-8")
+
+
+def b64_decode_text(cursor: str) -> str:
+    """把 URL 安全 base64 游标还原为文本；损坏时抛异常由调用方兜底。"""
+    return base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8")
+
+
+def encode_cursor(offset: int) -> str:
+    """把下页起始下标编码为不透明游标。"""
+    return b64_encode_text(str(offset))
 
 
 def decode_cursor(cursor: str | None, max_offset: int) -> int:
-    """把不透明游标换算为起始下标。
-
-    Args:
-        cursor: 客户端回传的游标；空值表示首页。
-        max_offset: 下标上限（防止游标被篡改为超大值导致空转读取）。
-
-    Returns:
-        起始下标（不可解析时回落 0，越界时钳到 ``max_offset``）。
-    """
+    """把不透明游标换算为起始下标（不可解析回落 0，越界钳到 max_offset）。"""
     if not cursor:
         return 0
     try:
-        decoded = int(base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8"))
+        decoded = int(b64_decode_text(cursor))
     except Exception:  # noqa: BLE001 - 游标损坏直接从头返回，不报错
         return 0
     return max(0, min(decoded, max_offset))

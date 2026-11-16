@@ -366,7 +366,7 @@ async def tag_snapshots(
     changed_count = 0
     changed: list[TagChanged] = []
     for line in probe.lines:
-        parsed = _try_json(line)
+        parsed = OutputParser.parse_json_line(line)
         if not parsed:
             continue
         if parsed.get("message_type") == "changed":
@@ -393,19 +393,6 @@ async def tag_snapshots(
         result="ok",
     )
     return TagSnapshotsResponse(changed_count=changed_count, changed=changed, truncated=probe.truncated)
-
-
-def _try_json(line: str) -> dict | None:
-    """尝试把输出行解析为 JSON 对象；失败（如 restic 进度/警告文本）返回 None。"""
-    line = line.strip()
-    if not line or not line.startswith("{"):
-        return None
-    try:
-        import json
-
-        return json.loads(line)
-    except (ValueError, TypeError):
-        return None
 
 
 # ---------------------------------------------------------------- 内部实现
