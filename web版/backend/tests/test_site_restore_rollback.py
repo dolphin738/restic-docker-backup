@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.constants import AUDIT_SITE_ROLLBACK, ERROR_STATUS
 from app.db.database import Database
@@ -83,15 +84,7 @@ def _restore_roots():
 
 
 def _settings(tmp_path: Path) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        rclone_config=str(tmp_path / "rclone.conf"),
-        site_pack_stage_ttl_seconds=1800,
-        site_plan_ttl_seconds=900,
-        site_pack_max_bytes=64 * 1024 * 1024,
-        site_restore_keep_count=3,
-    )
+    return make_site_settings(tmp_path, rclone_config=tmp_path / "rclone.conf")
 
 
 async def _seed(db: Database, settings: Settings, *, name: str, tz: str,

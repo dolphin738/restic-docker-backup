@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+from _test_helpers import passfile_path
 from conftest import ORIGIN, finish_bootstrap
 
 from app.schemas.api_schemas import RepoStatusResponse
@@ -24,8 +25,7 @@ _OTHER = "cred.otherp.aws_secret_access_key"
 
 
 def _passfile(ns, repo_id: str) -> Path:
-    """容器（测试）内密码文件路径——经 Settings 派生，避免硬编码布局知识。"""
-    return ns.app.state.settings.passfile_path(repo_id)
+    return passfile_path(ns, repo_id)
 
 
 async def _raw(ns) -> dict[str, str | None]:

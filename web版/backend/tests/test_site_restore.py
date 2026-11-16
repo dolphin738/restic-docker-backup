@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.constants import ERROR_STATUS, EVICT_REASON_KEEP_COUNT, SITE_PACK_STAGE_TTL_SECONDS
 from app.db.database import Database
@@ -35,14 +36,7 @@ REPO_SECRET = b"SuperSecretRepoPass-42"
 
 
 def _settings(tmp_path: Path, *, rclone_config: Path | None = None) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        rclone_config=str(rclone_config) if rclone_config else None,
-        site_pack_stage_ttl_seconds=SITE_PACK_STAGE_TTL_SECONDS,
-        site_pack_max_bytes=64 * 1024 * 1024,
-        site_restore_keep_count=3,
-    )
+    return make_site_settings(tmp_path, rclone_config=rclone_config)
 
 
 async def _new_app(tmp_path: Path, *, passfile: bool = True, admin: bool = True) -> SimpleNamespace:

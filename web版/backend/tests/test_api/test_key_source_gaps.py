@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from _test_helpers import install_fake_spawn, passfile_path
 from conftest import ORIGIN, finish_bootstrap
 
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID
@@ -22,31 +23,8 @@ from app.schemas.api_schemas import RepoStatusResponse
 from app.services.crypto import SENSITIVE_EXACT_KEYS, keys_of
 
 
-class _FakeProc:
-    """复刻 ResticCmd.spawn 契约的最小桩（日志文件由 consume 生命周期持有）。"""
-
-    def __init__(self, log_path: Path, exit_code: int = 0) -> None:
-        self._exit_code = exit_code
-        self.log_path = log_path
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.touch(exist_ok=True)
-
-    async def lines(self):  # noqa: ANN202
-        return
-        yield  # pragma: no cover
-
-    async def wait(self) -> int:
-        return self._exit_code
-
-    def terminate(self) -> None:  # pragma: no cover
-        pass
-
-    def kill(self) -> None:  # pragma: no cover
-        pass
-
-
 def _passfile(ns, repo_id: str = "default") -> Path:
-    return ns.app.state.settings.passfile_path(repo_id)
+    return passfile_path(ns, repo_id)
 
 
 # ---------------------------------------------------------------- ① 轮换漏全局键
@@ -79,10 +57,7 @@ async def test_rotate_default_keeps_global_sensitive_keys_readable(app_client):
     raw = {r.key: r.value for r in await ns.app.state.config_repo.list_all_raw()}
     assert raw["dump.password"].startswith("enc:v2:")
 
-    async def _fake_spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
-        return _FakeProc(Path(log_path), 0)
-
-    ns.app.state.restic.spawn = _fake_spawn  # type: ignore[assignment]
+    install_fake_spawn(ns)
     resp = await ns.client.post(
         "/api/repos/rotate-key",
         json={"repo_id": "default", "new_password": "brand-new-pw"},

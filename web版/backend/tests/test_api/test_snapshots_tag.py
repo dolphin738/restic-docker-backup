@@ -14,6 +14,7 @@ restic 探测以 ``run_json`` 替身覆盖（预录 ``tag`` 的 changed/summary 
 
 from __future__ import annotations
 
+from _test_helpers import patch_run_json
 from conftest import ORIGIN, finish_bootstrap
 
 SNAPSHOT_A = "a" * 64
@@ -36,15 +37,8 @@ def _tag_lines() -> list[str]:
 
 
 def _patch_run_json(ns, *, lines: list[str], exit_code: int = 0) -> list[list[str]]:
-    from app.services.restic import ProbeResult
-
     argv_log: list[list[str]] = []
-
-    async def _run_json_real(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        argv_log.append(list(argv))
-        return ProbeResult(exit_code=exit_code, lines=list(lines), truncated=False)
-
-    ns.app.state.restic.run_json = _run_json_real
+    patch_run_json(ns, lines=lines, exit_code=exit_code, argv_log=argv_log)
     return argv_log
 
 

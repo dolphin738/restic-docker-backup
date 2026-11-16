@@ -14,6 +14,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from _test_helpers import passfile_path
 from conftest import ORIGIN, finish_bootstrap
 
 from app.constants import REPO_PASSWORD_LENGTH
@@ -31,8 +32,7 @@ def _reset_repo_status_cache():
 
 
 def _passfile(ns, repo_id: str) -> Path:
-    """容器（测试）内密码文件路径——经 Settings 派生，避免硬编码重复布局知识。"""
-    return ns.app.state.settings.passfile_path(repo_id)
+    return passfile_path(ns, repo_id)
 
 
 async def test_generate_writes_passfile_and_echoes_once(app_client):

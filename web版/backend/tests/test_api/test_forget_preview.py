@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import json
 
+from _test_helpers import patch_run_json
 from conftest import ORIGIN, finish_bootstrap
-
-from app.services.restic import ProbeResult
 
 SNAPSHOT_A = "a" * 64
 SNAPSHOT_B = "b" * 64
@@ -53,12 +52,7 @@ FORGET_LINES = [
 def _patch_run_json(ns, *, lines: list[str], exit_code: int = 0) -> list[list[str]]:
     """替身 run_json：记录 argv 供只读断言。返回 argv 收集器。"""
     argv_log: list[list[str]] = []
-
-    async def _run_json(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        argv_log.append(list(argv))
-        return ProbeResult(exit_code=exit_code, lines=list(lines), truncated=False)
-
-    ns.app.state.restic.run_json = _run_json
+    patch_run_json(ns, lines=lines, exit_code=exit_code, argv_log=argv_log)
     return argv_log
 
 

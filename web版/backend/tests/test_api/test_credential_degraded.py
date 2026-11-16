@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from _test_helpers import passfile_path
 from conftest import finish_bootstrap
 
 from app.errors import CredentialDecryptError
@@ -26,8 +27,7 @@ _NEVER = "cred.rb1.b2_account_id"
 
 
 def _passfile(ns, repo_id: str = "default") -> Path:
-    """密码文件路径经 Settings 派生（不硬编码 E5 布局）。"""
-    return ns.app.state.settings.passfile_path(repo_id)
+    return passfile_path(ns, repo_id)
 
 
 async def _seed(ns) -> None:

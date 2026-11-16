@@ -22,11 +22,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import patch_restore_run_json
 from conftest import ORIGIN, finish_bootstrap
 
 from app.constants import TERMINAL_JOB_STATUSES
 from app.services import compare as compare_module
-from app.services.restic import ProbeResult
 
 SNAPSHOT_ID = "b" * 64
 SHORT_ID = SNAPSHOT_ID[:8]
@@ -61,42 +61,15 @@ def fake_disk(monkeypatch):
 
 def _patch_run_json(ns, *, snapshot_paths: list[str], names: list[str]) -> None:
     """替身 run_json：``snapshots`` 回录 paths，``ls`` 回录容器形态文件条目。"""
-
-    async def _run_json(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        verb = "snapshots" if "snapshots" in argv else "ls"
-        if verb == "snapshots":
-            lines = [
-                json.dumps(
-                    [
-                        {
-                            "id": SNAPSHOT_ID,
-                            "short_id": SHORT_ID,
-                            "time": "2026-01-03T12:00:00.000000000Z",
-                            "tree": "0" * 64,
-                            "paths": snapshot_paths,
-                            "hostname": "host-01",
-                            "tags": ["task-1"],
-                        }
-                    ]
-                )
-            ]
-        else:
-            lines = [
-                json.dumps(
-                    {
-                        "name": name,
-                        "type": "file",
-                        "path": f"{HOST_ROOT}/{name}",
-                        "size": 512 + index,
-                        "mtime": SNAPSHOT_MTIME,
-                        "struct_type": "node",
-                    }
-                )
-                for index, name in enumerate(names)
-            ]
-        return ProbeResult(exit_code=0, lines=lines, truncated=False)
-
-    ns.app.state.restic.run_json = _run_json
+    patch_restore_run_json(
+        ns,
+        snapshot_paths=snapshot_paths,
+        names=names,
+        snapshot_id=SNAPSHOT_ID,
+        root=HOST_ROOT,
+        hostname="host-01",
+        mtime=SNAPSHOT_MTIME,
+    )
 
 
 def _patch_spawn(ns) -> None:

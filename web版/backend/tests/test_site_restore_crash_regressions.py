@@ -40,6 +40,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from _test_helpers import make_site_settings, seed_default_passfile
 from conftest import ORIGIN, finish_bootstrap
 
 from app.db.database import Database
@@ -66,9 +67,8 @@ def _no_global_passfile_override(monkeypatch):
 def _settings(tmp_path) -> Settings:
     """隔离的 Settings：data_dir（恢复点落点）+ passfile_root（E5 布局口令文件）。"""
     root = tmp_path / "repos"
-    (root / "default").mkdir(parents=True, exist_ok=True)
-    (root / "default" / "password").write_text(REPO_SECRET, encoding="utf-8")
-    return Settings(data_dir=str(tmp_path / "data"), passfile_root=str(root))
+    seed_default_passfile(root, REPO_SECRET)
+    return make_site_settings(tmp_path, passfile_root=root)
 
 
 async def _new_db(tmp_path) -> Database:

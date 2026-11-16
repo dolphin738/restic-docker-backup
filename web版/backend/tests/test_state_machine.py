@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from _test_helpers import make_job_runner_env
 
 from app.constants import (
     ACTIVE_JOB_STATUSES,
@@ -112,10 +113,7 @@ class FakeRestic:
 
 
 async def make_runner(tmp_path, **fake_kwargs) -> tuple[Database, JobRunner, JobRepo]:
-    db = Database(tmp_path / "jobs.db")
-    await db.connect()
-    settings = Settings(data_dir=str(tmp_path))
-    settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    db, settings = await make_job_runner_env(tmp_path)
     runner = JobRunner(
         db,
         FakeRestic(**fake_kwargs),  # type: ignore[arg-type]
@@ -133,10 +131,7 @@ async def make_runner_with_tasks(
 
     ``on_task_backup_success``：X6 回调注入（缺省 None，与生产装配的可选语义一致）。
     """
-    db = Database(tmp_path / "jobs.db")
-    await db.connect()
-    settings = Settings(data_dir=str(tmp_path))
-    settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    db, settings = await make_job_runner_env(tmp_path)
     task_repo = TaskRepo(db)
     runner = JobRunner(
         db,
