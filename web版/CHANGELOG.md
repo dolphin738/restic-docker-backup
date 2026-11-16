@@ -1,5 +1,13 @@
 # 更新日志（Changelog）
 
+**未发布 · 审查报告归档 + P2-16 闭环（2026-11-16，owner 指令「先实施 P2-16 → 16/16 闭环 → 按执行清单归档」）**
+
+> 16 条审查清单全部闭环：P0-1..P0-6 / P1-7..P1-12 / P2-13..P2-15 已实施，P2-16 五行 **4 实施 + 1 裁定不做**。报告 ``git mv`` 入 ``docs/archive/``，处置结论内联、不依赖未入库的明细 spec；明细 spec/tickets（62 文件过程稿）清理、P1-11 误入库的 4 份撤销（历史可追溯）。
+
+- **P2-16 实施**：① ``parser.parse_json_line()`` 收口 ``snapshots._try_json``；② ``utils/cursor`` 抽 ``b64_encode_text/decode_text``，``dir_scan`` name 游标复用（offset/name 语义仍分离）；③ ``site_restore_cleanup`` 新增 ``assert_untouched()`` + ``evict_after_write()``，apply/rollback 共用，异常口径 ``reason=untouched_changed`` 不变；④ i18n 新增 ``common.totalCount``，jobs/snapshots/audit 三页共用（en 文案统一为 ``{n} record(s)``）；⑤ scheduler ``now_utc`` **裁定不做**——11 处测试 monkeypatch 绑定 ``datetime``，C8 红线只禁 ``zoneinfo``，改动面远大于收益（§3.2 ④ 刹车）。
+- **文档**：审查报告 16/16 闭环、``git mv docs/archive/`` + 📦 横幅（owner 确认）；``文档管理规范`` v1.139 → **v1.140**（§6 登记归档行）；15 处 spec 引用改自足表述；明细 spec/tickets 未入库清理、P1-11 误入库 4 份 ``git rm``（历史可追）。
+- **验证**：``ruff check app`` 全绿 · 后端定向 246 passed（2 失败为 Windows 权限基线噪声）· 前端 vitest 78 files 全绿 · ``vue-tsc`` 0 错 · ``verify_redlines.sh`` 19/19；``i18n-parity.spec.ts`` 3/3 绿。
+
 **未发布 · E36b 单任务配置包整体下架（2026-11-14，owner 裁决「按 B 整体下架」）**
 
 > 结论：该功能的真实场景已被 v3 全站恢复（恢复单元 `repo:<id>` 自带口令与凭据、`global` 带 rclone conf/口令、E69 支持单元勾选）完整覆盖，且代码层由 `SITE_PACK_LEGACY` 明确隔离旧包；补齐 v2 包结构属已被否的「拆凭据段 / 条目级」方向，收益倒挂。故不修复「半成品」，整体下架。
