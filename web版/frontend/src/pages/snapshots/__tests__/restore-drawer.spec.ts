@@ -13,17 +13,14 @@
  * `document.body`（组件实例查询对 teleport 内容无效）。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NButton, NConfigProvider, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
+import { NButton } from 'naive-ui'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SnapshotsPage from '@/pages/snapshots/index.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   snapshots: { items: [] as Array<Record<string, unknown>>, total: 0 },
@@ -73,7 +70,6 @@ function seedSnapshots(): void {
 let lastRouter: ReturnType<typeof createRouter> | null = null
 
 async function mountPage(initialPath = '/snapshots') {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -86,11 +82,7 @@ async function mountPage(initialPath = '/snapshots') {
   lastRouter = router
   await router.push(initialPath)
   await router.isReady()
-  const wrapper = mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(SnapshotsPage) }) },
-    global: { plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router] },
-  })
+  const { wrapper } = mountPageWithProviders({ component: SnapshotsPage, router })
   await flushPromises()
   return wrapper
 }

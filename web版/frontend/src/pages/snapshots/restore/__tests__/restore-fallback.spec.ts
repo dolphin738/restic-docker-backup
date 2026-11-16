@@ -14,17 +14,13 @@
  * 才回落；有 paths 时不打扰 A7 的 inplace 默认。本规格锁死修复后行为。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NConfigProvider, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RestorePanel from '@/pages/snapshots/restore/panel.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   snapshots: [] as Array<Record<string, unknown>>,
@@ -54,24 +50,18 @@ vi.mock('@/api/restore', () => ({
 /** 直接挂面板（2026-10-28 并入快照页后不再经路由渲染）：预选改 props 传入。 */
 async function mountWizard(initialPath: string) {
   const snapshotId = initialPath.split('/')[2] ?? null
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
-  // vue-router 4 的 isReady() 依赖「首次导航已完成」：不 push 会永久 pending，
-  // 表现为每个用例 5s 超时（本次实证），故先导航再等就绪。
+  // 要在 mount 之前取就绪态，必须先 push 再 isReady：isReady() 只在有导航在跑时
+  // resolve，无 push 直接 await 会永久 pending（本次实证，每用例 5s 超时）。
   await router.push('/')
   await router.isReady()
-  const wrapper = mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: {
-      default: () =>
-        h(NMessageProvider, null, { default: () => h(RestorePanel, { initialSnapshotId: snapshotId }) }),
-    },
-    global: {
-      plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router],
-    },
+  const { wrapper } = mountPageWithProviders({
+    component: RestorePanel,
+    props: { initialSnapshotId: snapshotId },
+    router,
   })
   return { wrapper, router }
 }

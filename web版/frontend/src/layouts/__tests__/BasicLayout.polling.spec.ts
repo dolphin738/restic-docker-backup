@@ -18,18 +18,16 @@
  * 同步推进只会把 setInterval 触发掉却不等 fetch 的 promise 链落定，断言会看到旧次数。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NConfigProvider, NDialogProvider, NMessageProvider } from 'naive-ui'
+import { flushPromises } from '@vue/test-utils'
+import { QueryClient } from '@tanstack/vue-query'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import BasicLayout from '@/layouts/BasicLayout.vue'
 import { i18n } from '@/i18n'
 import { useUiStore } from '@/stores/ui'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 import * as jobsApi from '@/api/jobs'
 import * as repoApi from '@/api/repo'
 
@@ -89,15 +87,12 @@ function mountLayout() {
       { path: '/login', name: 'login', component: { template: '<div />' } },
     ],
   })
-  const wrapper = mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: {
-      default: () =>
-        h(NMessageProvider, null, {
-          default: () => h(NDialogProvider, null, { default: () => h(BasicLayout) }),
-        }),
-    },
-    global: { plugins: [i18n, pinia, [VueQueryPlugin, { queryClient }], router] },
+  const { wrapper } = mountPageWithProviders({
+    component: BasicLayout,
+    router,
+    pinia,
+    queryClient,
+    wrapDialog: true,
   })
   return { wrapper, ui, router, queryClient }
 }

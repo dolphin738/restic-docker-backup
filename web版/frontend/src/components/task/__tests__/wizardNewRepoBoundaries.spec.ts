@@ -15,16 +15,13 @@
  */
 
 import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NConfigProvider, NDialogProvider, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h, nextTick } from 'vue'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import TaskWizard from '@/components/TaskWizard.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+// naive provider / Pinia / VueQuery / router 的装配统一走 @/test-utils/mount（P2-13）
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 vi.mock('@/api/backupTasks', () => ({
   getBackupTask: vi.fn(async () => null),
@@ -60,27 +57,11 @@ vi.mock('@/api/repo', () => ({
 }))
 
 async function mountWizard() {
-  const router = createRouter({
-    history: createMemoryHistory(),
+  const wrapper = mountPageWithProviders({
+    component: TaskWizard,
     routes: [{ path: '/', component: { template: '<div />' } }],
-  })
-  const wrapper = mount(
-    h(
-      NConfigProvider,
-      { themeOverrides: lightThemeOverrides },
-      {
-        default: () =>
-          h(NDialogProvider, null, {
-            default: () => h(NMessageProvider, null, { default: () => h(TaskWizard, null) }),
-          }),
-      },
-    ),
-    {
-      global: {
-        plugins: [createPinia(), i18n, [VueQueryPlugin, { queryClient: new QueryClient() }], router],
-      },
-    },
-  )
+    wrapDialog: true,
+  }).wrapper
   await flushPromises()
   await nextTick()
   return wrapper
