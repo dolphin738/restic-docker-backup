@@ -1606,7 +1606,6 @@
           "check",
           "unlock",
           "init",
-          "dump",
           "repair",
           "recover",
           "prune"

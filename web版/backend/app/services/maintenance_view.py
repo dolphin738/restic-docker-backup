@@ -106,7 +106,6 @@ class MaintenanceViewService:
             "audit_archives": await self._archive_dir(),
             "staged": restore_fs.staging_root(self._settings),
             "restore_points": restore_fs.points_root(self._settings),
-            "dump": self._settings.dump_dir,
         }
 
     async def _restore_points_summary(self) -> dict[str, int]:

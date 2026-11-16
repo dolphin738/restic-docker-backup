@@ -1290,8 +1290,8 @@ export interface SitePackExportReport {
 // 端点：GET /api/maintenance/items、POST /api/maintenance/cleanup。
 // 字段名 / 可选性逐字对齐后端定稿（owner 锁死，勿由 gen:api 覆盖、勿改字段名）。
 
-/** 单个可清理项（9 项：jobs / audit / audit_archives / archives / staged /
- *  restore_points / site_restore_runs / sessions / dump）。retention_days<=0 = 不启用。 */
+/** 单个可清理项（8 项：jobs / audit / audit_archives / archives / staged /
+ *  restore_points / site_restore_runs / sessions）。retention_days<=0 = 不启用。 */
 export interface MaintenanceItem {
   name: string
   scope: 'db' | 'disk' | 'both'

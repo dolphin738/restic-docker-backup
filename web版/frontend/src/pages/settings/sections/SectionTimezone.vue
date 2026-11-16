@@ -26,7 +26,7 @@ import {
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getConfig } from '@/api/config'
-import { saveDumpBehaviorConfig } from '@/api/settings'
+import { saveConfigPatch } from '@/api/settings'
 import { getSystemTime, syncSystemTime } from '@/api/system'
 import type { TimeSyncResponse } from '@/api/types'
 import ConfirmGate from '@/components/ConfirmGate.vue'
@@ -108,7 +108,7 @@ const timeQuery = useQuery({
 
 
 const timezonePatch = useConfigPatch({
-  submit: saveDumpBehaviorConfig,
+  submit: saveConfigPatch,
   successMessage: () => t('settings.timezone.saved'),
   notify: (text) => message.success(text),
   refetch: () => configQuery.refetch(),
@@ -151,7 +151,7 @@ const ntpDirty = computed(
 
 
 const ntpPatch = useConfigPatch({
-  submit: saveDumpBehaviorConfig,
+  submit: saveConfigPatch,
   successMessage: () => t('settings.timezone.ntpSaved'),
   notify: (text) => message.success(text),
   refetch: () => configQuery.refetch(),

@@ -24,7 +24,7 @@ import {
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getConfig } from '@/api/config'
-import { saveDumpBehaviorConfig } from '@/api/settings'
+import { saveConfigPatch } from '@/api/settings'
 import { useConfigPatch } from '@/composables/useConfigPatch'
 
 const { t } = useI18n()
@@ -73,7 +73,7 @@ const systemDirty = computed(
 )
 
 const systemPatch = useConfigPatch({
-  submit: saveDumpBehaviorConfig,
+  submit: saveConfigPatch,
   successMessage: () => t('settings.system.saved'),
   notify: (text) => message.success(text),
   refetch: () => configQuery.refetch(),

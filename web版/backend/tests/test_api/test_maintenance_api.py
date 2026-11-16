@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import timedelta
 
 import pytest
@@ -19,7 +18,6 @@ from conftest import ORIGIN, finish_bootstrap
 
 from app.constants import (
     AUDIT_MAINTENANCE_CLEANUP,
-    DUMP_RETENTION_DAYS_KEY,
     RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
 )
 from app.services import restore_fs
@@ -27,7 +25,7 @@ from app.utils.time import now_utc, utc_iso
 
 _EXPECTED_ITEMS = {
     "jobs", "audit", "audit_archives", "archives", "staged",
-    "restore_points", "site_restore_runs", "sessions", "dump",
+    "restore_points", "site_restore_runs", "sessions",
 }
 
 
@@ -60,7 +58,7 @@ async def test_endpoints_require_session(app_client):
 
 
 @pytest.mark.asyncio
-async def test_items_snapshot_has_nine_items_and_counts(make_app):
+async def test_items_snapshot_has_eight_items_and_counts(make_app):
     ns = await _login(make_app)
     resp = await ns.client.get("/api/maintenance/items")
     assert resp.status_code == 200, resp.text
@@ -116,46 +114,10 @@ async def test_dry_run_sessions_zero_write_and_matches_real_delete(make_app):
 
 
 @pytest.mark.asyncio
-async def test_dry_run_dump_keeps_file_then_real_delete_removes_it(make_app):
-    ns = await _login(make_app)
-    dump_dir = ns.app.state.settings.dump_dir
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    old_file = dump_dir / "m3-old.dump"
-    old_file.write_bytes(b"x" * 128)
-    old_epoch = (now_utc() - timedelta(days=30)).timestamp()
-    os.utime(old_file, (old_epoch, old_epoch))
+async def test_dry_run_all_eight_items_zero_write(make_app):
+    """§6.6 验收 1：dry_run=true 对 8 项零删除、零写、零审计（C5 补测）。
 
-    preview = await _post_cleanup(ns, "dump", True)
-    assert preview.status_code == 200, preview.text
-    assert preview.json()["estimated_deleted"] >= 1
-    assert preview.json()["deleted"] == 0
-    assert old_file.exists()  # 预览绝不删文件
-
-    real = await _post_cleanup(ns, "dump", False)
-    assert real.status_code == 200, real.text
-    assert real.json()["deleted"] >= 1
-    assert not old_file.exists()
-
-
-@pytest.mark.asyncio
-async def test_disabled_retention_means_zero_preview_and_zero_delete(make_app):
-    ns = await _login(make_app)
-    await ns.app.state.config_repo.set(DUMP_RETENTION_DAYS_KEY, "0")
-    items = (await ns.client.get("/api/maintenance/items")).json()["items"]
-    assert next(i for i in items if i["name"] == "dump")["retention_days"] == 0
-
-    preview = await _post_cleanup(ns, "dump", True)
-    assert preview.json()["estimated_deleted"] == 0
-    real = await _post_cleanup(ns, "dump", False)
-    assert real.json()["deleted"] == 0
-    assert real.json()["skipped_reason"] == "disabled"
-
-
-@pytest.mark.asyncio
-async def test_dry_run_all_nine_items_zero_write(make_app):
-    """§6.6 验收 1：dry_run=true 对 9 项零删除、零写、零审计（C5 补测）。
-
-    逐项预览前后比对全库审计行数、墓碑行数、审计归档文件集合与 dump 文件集合，
+    逐项预览前后比对全库审计行数、墓碑行数与审计归档文件集合，
     并对每项断言 deleted == 0；不依赖单项内部实现，机械守住「预览不产生写面」。
     """
     ns = await _login(make_app)
@@ -176,16 +138,9 @@ async def test_dry_run_all_nine_items_zero_write(make_app):
         "VALUES (?, ?, ?, ?)",
         ("m3-old-session", old, old, old),
     )
-    dump_dir = ns.app.state.settings.dump_dir
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    stale_dump = dump_dir / "m3-stale.dump"
-    stale_dump.write_bytes(b"x" * 64)
-    old_epoch = (now_utc() - timedelta(days=30)).timestamp()
-    os.utime(stale_dump, (old_epoch, old_epoch))
 
     archive_dir = ns.app.state.settings.audit_archive_dir
     archives_before = set(archive_dir.glob("*.jsonl.gz")) if archive_dir.is_dir() else set()
-    dumps_before = {p.name for p in dump_dir.glob("*") if p.is_file()}
     audit_before = await _scalar(ns, "SELECT COUNT(*) AS total FROM audit_logs")
     summary_before = await _scalar(
         ns, "SELECT COUNT(*) AS total FROM audit_logs WHERE action = ?", (AUDIT_MAINTENANCE_CLEANUP,)
@@ -204,8 +159,6 @@ async def test_dry_run_all_nine_items_zero_write(make_app):
         ) == 0, name  # 墓碑功能已移除：表恒为空
         archives_now = set(archive_dir.glob("*.jsonl.gz")) if archive_dir.is_dir() else set()
         assert archives_now == archives_before, name
-        dumps_now = {p.name for p in dump_dir.glob("*") if p.is_file()}
-        assert dumps_now == dumps_before, name
 
 
 @pytest.mark.asyncio

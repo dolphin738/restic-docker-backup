@@ -10,7 +10,7 @@ import { NAlert, NCard, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getConfig } from '@/api/config'
-import { saveDumpBehaviorConfig } from '@/api/settings'
+import { saveConfigPatch } from '@/api/settings'
 import { useConfigPatch } from '@/composables/useConfigPatch'
 
 const { t } = useI18n()
@@ -33,7 +33,7 @@ watch(configQuery.data, (data) => {
 }, { immediate: true })
 
 const credPatch = useConfigPatch({
-  submit: saveDumpBehaviorConfig,
+  submit: saveConfigPatch,
   successMessage: () => t('settings.credential.saved'),
   notify: (text) => message.success(text),
   refetch: () => configQuery.refetch(),

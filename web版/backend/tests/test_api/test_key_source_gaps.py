@@ -5,7 +5,7 @@
 全部来自静态阅读，没有一条被真实执行证实过。
 
 ① 轮换 default 口令 → 全局敏感键未重加密（ops.py 只匹配 `cred.<repo>.` 前缀，
-   而 dump.password / notify.* / metrics.token 恒由 default 实例加密）；
+   而 notify.webhook.url / notify.* / metrics.token 恒由 default 实例加密）；
 ② force 覆盖口令文件 → 旧密文残留（rebuild 分支先清后写，force 分支没有）；
 ③ 口令文件缺失 + 库里有明文敏感键 → 启动期 migrate_encryption 抛异常
    （main.py 裸调用，无 try；只有 decrypt 分支有 try）。
@@ -34,7 +34,7 @@ async def test_rotate_default_keeps_global_sensitive_keys_readable(app_client):
     """轮换 default 口令后，**全局敏感键**（不属于任何 cred.<repo>.* 前缀）必须仍可读。
 
     缺口：ops.py 的收集条件是 `row.key.startswith(f"cred.{payload.repo_id}.")`，
-    故 dump.password / notify.healthchecks_url / notify.webhook.url /
+    故 notify.webhook.url / notify.healthchecks_url / notify.webhook.url /
     notify.mail.password / metrics.token 五个键被跳过。它们恒由 default 实例加密
     （crypto.py 的 _repo_id_for_cred_key 对非 cred.* 键 return DEFAULT_REPO_ID），
     口令一换即永久解不开，且没有任何启动期告警（v2 密文既非明文也非 v1，
@@ -50,12 +50,12 @@ async def test_rotate_default_keeps_global_sensitive_keys_readable(app_client):
     # 旧密钥下经 E07 录入全局敏感键（落库应为 enc:v2 旧密钥密文）
     resp = await ns.client.put(
         "/api/config",
-        json={"patch": {"dump.password": "pg-secret-1"}},
+        json={"patch": {"notify.webhook.url": "pg-secret-1"}},
         headers=ORIGIN,
     )
     assert resp.status_code == 200, resp.text
     raw = {r.key: r.value for r in await ns.app.state.config_repo.list_all_raw()}
-    assert raw["dump.password"].startswith("enc:v2:")
+    assert raw["notify.webhook.url"].startswith("enc:v2:")
 
     install_fake_spawn(ns)
     resp = await ns.client.post(
@@ -68,7 +68,7 @@ async def test_rotate_default_keeps_global_sensitive_keys_readable(app_client):
     assert _passfile(ns).read_text(encoding="utf-8") == "brand-new-pw"
 
     # 断言：全局敏感键必须仍可读。修复前此处抛 CredentialDecryptError。
-    assert await ns.app.state.config_repo.get_value("dump.password") == "pg-secret-1"
+    assert await ns.app.state.config_repo.get_value("notify.webhook.url") == "pg-secret-1"
 
 
 # ---------------------------------------------------------------- ② force 覆盖残留
@@ -174,8 +174,8 @@ def test_keys_of_covers_all_global_sensitive_keys():
         "cred.other.aws_secret_access_key",
     ]
     owned = keys_of(DEFAULT_REPO_ID, all_keys)
-    # 5 个全局敏感键一个不能少（dump.password / notify.* ×3 / metrics.token）
-    assert len(SENSITIVE_EXACT_KEYS) == 5
+    # 4 个全局敏感键一个不能少（notify.webhook.url / notify.* ×3 / metrics.token）
+    assert len(SENSITIVE_EXACT_KEYS) == 4
     assert set(SENSITIVE_EXACT_KEYS) <= owned
     # 非敏感明文键不得进入结果（调用方的 is_encrypted 过滤不是唯一保险）
     assert "log.level" not in owned

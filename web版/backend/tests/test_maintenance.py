@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -22,7 +21,6 @@ import pytest
 from app.auth.session import SessionService
 from app.constants import (
     AUDIT_MAINTENANCE_CLEANUP,
-    DUMP_RETENTION_DAYS_KEY,
     RETENTION_JOBS_DAYS_KEY,
     RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
     RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
@@ -49,7 +47,7 @@ _NEVER = "2099-01-01T00:00:00Z"
 
 _EXPECTED_ITEMS = (
     "jobs", "audit", "audit_archives", "archives", "staged",
-    "restore_points", "site_restore_runs", "sessions", "dump",
+    "restore_points", "site_restore_runs", "sessions",
 )
 
 
@@ -71,7 +69,6 @@ async def _env(tmp_path, monkeypatch):
         site_restore_keep_count=3,
     )
     settings.jobs_dir.mkdir(parents=True, exist_ok=True)
-    settings.dump_dir.mkdir(parents=True, exist_ok=True)
     db = Database(tmp_path / "m0.db")
     await db.connect()
     config = ConfigRepo(db)
@@ -113,15 +110,13 @@ async def _boom(now: datetime, dry_run: bool = False) -> ItemReport:
 # ---------------------------------------------------------------- ① 清单
 
 
-async def test_registry_has_nine_unique_items(tmp_path, monkeypatch):
+async def test_registry_has_eight_unique_items(tmp_path, monkeypatch):
     env = await _env(tmp_path, monkeypatch)
     items = env.service.items()
     names = tuple(item.name for item in items)
     assert names == _EXPECTED_ITEMS
-    assert len(set(names)) == 9
-    dump = next(item for item in items if item.name == "dump")
-    assert dump.in_daily_run is False       # 由 maintenance-dump-cleanup 独立触发
-    assert all(item.in_daily_run for item in items if item.name != "dump")
+    assert len(set(names)) == 8
+    assert all(item.in_daily_run for item in items)
     await env.db.close()
 
 
@@ -172,13 +167,13 @@ async def test_run_skips_separately_scheduled_items_and_honours_names():
     audit = _Audit()
     service = MaintenanceService(
         audit=audit,
-        items=[_item("a", _ok), _item("dump", _ok, in_daily_run=False)],
+        items=[_item("a", _ok), _item("separate", _ok, in_daily_run=False)],
     )
 
     daily = await service.run(now=NOW)
     assert [result.name for result in daily.items] == ["a"]
-    single = await service.run(now=NOW, names=["dump"])
-    assert [result.name for result in single.items] == ["dump"]
+    single = await service.run(now=NOW, names=["separate"])
+    assert [result.name for result in single.items] == ["separate"]
     assert len(audit.records) == 2
 
 
@@ -254,29 +249,6 @@ async def test_sessions_item_purges_only_expired_rows(tmp_path, monkeypatch):
     assert result.deleted == 1
     rows = await env.db.fetch_all("SELECT token_hash FROM sessions")
     assert {str(row["token_hash"]) for row in rows} == {"fresh"}
-    await env.db.close()
-
-
-async def test_dump_item_disabled_and_real_purge(tmp_path, monkeypatch):
-    env = await _env(tmp_path, monkeypatch)
-    old = env.settings.dump_dir / "old.dump"
-    fresh = env.settings.dump_dir / "fresh.dump"
-    old.write_bytes(b"x" * 32)
-    fresh.write_bytes(b"y" * 16)
-    stale_epoch = (NOW - timedelta(days=30)).timestamp()
-    recent_epoch = (NOW - timedelta(hours=1)).timestamp()
-    os.utime(old, (stale_epoch, stale_epoch))
-    os.utime(fresh, (recent_epoch, recent_epoch))
-
-    await env.config.set(DUMP_RETENTION_DAYS_KEY, "0")
-    disabled = await env.service.run_item("dump", now=NOW)
-    assert disabled.skipped_reason == "disabled" and disabled.deleted == 0
-    assert old.exists() and fresh.exists()
-
-    await env.config.set(DUMP_RETENTION_DAYS_KEY, "7")
-    purged = await env.service.run_item("dump", now=NOW)
-    assert purged.deleted == 1 and purged.freed_bytes == 32
-    assert not old.exists() and fresh.exists()
     await env.db.close()
 
 

@@ -673,7 +673,7 @@ async def test_plan_active_jobs_conflict_is_409(tmp_path):
 
 
 def test_error_catalog_is_35_in_w8():
-    assert len(ERROR_STATUS) == 35
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PLAN_STALE" in ERROR_STATUS
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
 

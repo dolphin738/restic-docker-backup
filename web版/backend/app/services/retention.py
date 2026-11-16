@@ -502,7 +502,7 @@ class RetentionService:
                 known.update(repo.id for repo in await self._repos.list_archived())
                 known.update(str(row["repo_id"]) for row in await self._repos.list_tombstones())
                 # 必须永久视为「有主」的密钥源无条件并入（不写死 default，问单一判定）：
-                # default 的口令文件是全局敏感键（dump.password / notify.* / metrics.token）
+                # default 的口令文件是全局敏感键（notify.* / metrics.token）
                 # 的密钥源，行缺失时判其孤儿并回收 = 全局键永久解不开（缺口 4）。
                 if must_be_owned(DEFAULT_REPO_ID):
                     known.add(DEFAULT_REPO_ID)

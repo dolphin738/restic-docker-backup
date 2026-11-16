@@ -54,7 +54,7 @@ describe('loadExportUnits（#1）', () => {
       items: [
         { key: 'cred.r1.b2_key', value: null, has_value: true, source: 'ui', sensitive: true, degraded: false, degraded_reason: null },
         { key: 'cred.r1.secret', value: null, has_value: true, source: 'ui', sensitive: true, degraded: false, degraded_reason: null },
-        { key: 'dump.password', value: null, has_value: true, source: 'ui', sensitive: true, degraded: false, degraded_reason: null },
+        { key: 'notify.webhook.url', value: null, has_value: true, source: 'ui', sensitive: true, degraded: false, degraded_reason: null },
       ],
       passfile_status: 'configured',
     })

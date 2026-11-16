@@ -90,7 +90,7 @@ def is_valid_timezone(name: str | None) -> bool:
 
     用途：E07 写入侧前置校验。坏时区名落库不会报错——:func:`resolve_timezone` 的
     fail-safe 方向是**回退 UTC**，表现为「时区保存成功但调度触发时刻没变」，
-    故必须在写入侧拒绝（与 behavior.* / dump.* 键级校验同一机制位）。
+    故必须在写入侧拒绝（与 behavior.* 键级校验同一机制位）。
     """
     if not name:
         return False

@@ -14,7 +14,6 @@ JOB_TYPES: tuple[str, ...] = (
     "check",
     "unlock",
     "init",
-    "dump",
     "repair",  # B1 自愈：restic repair index / repair packs
     "recover",  # B3 自愈：restic recover（找回未快照数据）
     "prune",  # 独立回收未引用数据块（restic prune；补漏 forget 未勾选 --prune 的遗留空间）
@@ -105,7 +104,6 @@ ACCOUNT_LOCKED = "ACCOUNT_LOCKED"
 RATE_LIMITED = "RATE_LIMITED"
 INTERNAL = "INTERNAL"
 RESTIC_FAILED = "RESTIC_FAILED"     # restic 子进程失败（E17/E18/E19/E29 探测类端点）
-DUMP_FAILED = "DUMP_FAILED"         # dump 阶段失败（R-019：探活/执行/产物校验，原因明示）
 
 # 端点级扩展码（§5.0 注）
 PATH_OUT_OF_PREFIX = "PATH_OUT_OF_PREFIX"          # 400 E05/E19
@@ -157,7 +155,6 @@ ERROR_STATUS: dict[str, int] = {
     RATE_LIMITED: 429,
     INTERNAL: 500,
     RESTIC_FAILED: 500,
-    DUMP_FAILED: 500,
     PATH_OUT_OF_PREFIX: 400,
     ENV_OVERRIDDEN: 409,
     READONLY_KEY: 409,
@@ -257,10 +254,9 @@ AUDIT_TASK_UPDATE = "task.update"
 AUDIT_TASK_DELETE = "task.delete"
 AUDIT_RETENTION_CLEANUP = "retention.cleanup"  # R-020 每日维护：任务历史/日志清理（调度器触发）
 # M0 统一清理框架的**汇总留痕**（设计 §4.2）：不是新的删除能力——删除动作本身仍由
-# retention.cleanup / audit.cleanup / dump.cleanup / restore_point.purge 各自埋点，
-# 故不入 S6 危险清单（仍 32 项）。detail 只含项名 / 计数 / 失败项数，零路径零凭据（S3）。
+# retention.cleanup / audit.cleanup / restore_point.purge 各自埋点，
+# 故不入 S6 危险清单（仍 29 项）。detail 只含项名 / 计数 / 失败项数，零路径零凭据（S3）。
 AUDIT_MAINTENANCE_CLEANUP = "maintenance.cleanup"
-AUDIT_DUMP_CLEANUP = "dump.cleanup"  # R-019 每日维护兜底：dump 产物清理（调度器触发）
 AUDIT_TAG_UPDATE = "tag.update"  # A3 快照版本标签修改（打/去标签）
 AUDIT_REPAIR_RUN = "repair.run"  # B1 自愈：仓库索引/卷修复（restic repair index/packs，危险操作留痕）
 AUDIT_RECOVER_RUN = "recover.run"  # B3 自愈：找回未快照数据（restic recover，危险操作留痕）
@@ -536,27 +532,10 @@ MONTHLY_FULL_DAY_DEFAULT = 1
 MONTHLY_FULL_DAY_MIN = 1
 MONTHLY_FULL_DAY_MAX = 28
 
-# ---------------------------------------------------------------- P2 收尾批次 B：R-019 dump（dump.* 键与缺省）
-
-DUMP_ENABLED_KEY = "dump.enabled"        # 0/1，缺省 0（off，保持既有语义）
-DUMP_TYPE_KEY = "dump.type"              # pg | mysql | sqlite
-DUMP_HOST_KEY = "dump.host"
-DUMP_PORT_KEY = "dump.port"
-DUMP_USER_KEY = "dump.user"
-DUMP_DATABASES_KEY = "dump.databases"    # JSON 数组（pg/mysql 为库名、sqlite 为库文件路径）
-DUMP_PASSWORD_KEY = "dump.password"      # 敏感键（config_repo.SENSITIVE_EXACT_KEYS 已含）
-DUMP_RETENTION_DAYS_KEY = "dump.retention_days"
-
-DUMP_ENGINES: tuple[str, ...] = ("pg", "mysql", "sqlite")
-DUMP_PORT_DEFAULT = 5432
-DUMP_RETENTION_DAYS_DEFAULT = 7          # 产物保留天数缺省；<=0 = 不启用清理（fail-safe）
-DUMP_PROBE_TIMEOUT_SECONDS = 15          # pg 客户端/服务端版本探测超时
-DUMP_RUN_TIMEOUT_SECONDS = 1800          # 单库 dump 执行超时（30 分钟）
-
 # ---------------------------------------------------------------- P3-A：R-025 凭据加密存储（E07 可调）
 
 # 凭据加密开关键（config KV；0/1）。**缺省 1（默认开）**——owner 2026-10-16 裁决：
-# 开=敏感键（cred.* / dump.password / notify.*）写入即加密（AES-256-GCM，密钥源自
+# 开=敏感键（cred.* / notify.*）写入即加密（AES-256-GCM，密钥源自
 # 仓库密码文件派生）；关=明文存储。读侧恒按 `enc:v1:` 前缀判定，与开关无关（崩溃安全）。
 # 清除该键（值为 NULL）等同缺省=开。
 CRED_ENCRYPTION_KEY = "security.cred_encryption"

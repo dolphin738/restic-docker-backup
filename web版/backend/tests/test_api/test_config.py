@@ -46,7 +46,7 @@ async def test_e06_read_config_masking(app_client):
         json={
             "patch": {
                 "cred.aws_secret_access_key": "TOPSECRET",
-                "dump.password": "dbpass",
+                "notify.webhook.url": "dbpass",
             }
         },
         headers=ORIGIN,
@@ -66,7 +66,7 @@ async def test_e06_read_config_masking(app_client):
 
     items = {item["key"]: item for item in body["items"]}
     # repo.url 已不在 config 响应（迁 repos 表）；敏感项只回 has_value + source，不回明文
-    for key in ("cred.aws_secret_access_key", "dump.password"):
+    for key in ("cred.aws_secret_access_key", "notify.webhook.url"):
         assert items[key]["sensitive"] is True
         assert items[key]["has_value"] is True
         assert items[key]["value"] is None

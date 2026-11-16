@@ -52,7 +52,7 @@ async def site_app(make_app):
 
 
 def test_error_catalog_is_35_in_w8():
-    assert len(ERROR_STATUS) == 35
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
     assert "SITE_PLAN_STALE" in ERROR_STATUS
     assert "SITE_TARGET_NOT_EMPTY" not in ERROR_STATUS

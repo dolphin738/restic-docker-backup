@@ -36,7 +36,7 @@ import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { exportAuditNdjson, listAuditArchives, queryAudit } from '@/api/audit'
 import { getConfig } from '@/api/config'
-import { saveDumpBehaviorConfig } from '@/api/settings'
+import { saveConfigPatch } from '@/api/settings'
 import type { AuditOut, AuditResult } from '@/api/types'
 import { IconCheckCircle, IconDownload } from '@/components/icons/icons'
 import FilterBar from '@/components/FilterBar.vue'
@@ -304,7 +304,7 @@ async function onSaveRetention(): Promise<void> {
   }
   savingRetention.value = true
   try {
-    await saveDumpBehaviorConfig({
+    await saveConfigPatch({
       'retention.audit_days': auditDays.value !== null ? String(auditDays.value) : null,
       'retention.audit_archive_days': archiveDays.value !== null ? String(archiveDays.value) : null,
       'retention.audit_archive_dir': archiveDir.value.trim() || null,

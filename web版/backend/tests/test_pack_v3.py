@@ -168,8 +168,8 @@ def test_structural_failure_is_422_with_reason():
 
 
 def test_error_catalog_unchanged_in_w1():
-    """W8 已立码：ERROR_STATUS 35（+SITE_PACK_LEGACY / +SITE_PLAN_STALE / −SITE_TARGET_NOT_EMPTY）。"""
-    assert len(ERROR_STATUS) == 35
+    """ERROR_STATUS 34（W8 三码 + 后续下架一码）。"""
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
     assert "SITE_PLAN_STALE" in ERROR_STATUS
     assert "SITE_TARGET_NOT_EMPTY" not in ERROR_STATUS

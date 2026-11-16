@@ -11,7 +11,7 @@
  * 每个分区自包含配置读取 / 回填 / 校验 / 保存（配置类走 useConfigPatch）。
  * 本文件从 1578 行收敛到约 200 行，只保留导航职责。
  *
- * 分区：DB dump → 行为开关 → 凭据加密 → Prometheus 指标 → 系统域
+ * 分区：行为开关 → 凭据加密 → Prometheus 指标 → 系统域
  * → 时区/NTP/时钟/对时 → 管理员改密 → 全站备份/恢复。
  * （2026-11-08 阶段 ②：原「配置迁移」分区删除，配置恢复由「全站备份/恢复」承担）
  */
@@ -26,7 +26,6 @@ import SegmentedTabs from '@/components/dashboard/SegmentedTabs.vue'
 // 本文件只负责「显示哪个分区」与深链。
 import SectionBehavior from '@/pages/settings/sections/SectionBehavior.vue'
 import SectionCredential from '@/pages/settings/sections/SectionCredential.vue'
-import SectionDump from '@/pages/settings/sections/SectionDump.vue'
 import SectionMetrics from '@/pages/settings/sections/SectionMetrics.vue'
 import SectionPassword from '@/pages/settings/sections/SectionPassword.vue'
 // W11：v2 卡片容器（恢复单元 + 包格式 v3）；旧 A 级卡已随破立同批物理删除。
@@ -45,7 +44,6 @@ const { t } = useI18n()
 /** 区块 id 与卡片标题键一一对应（复用既有 title 键 → 语言切换自动跟随，零新增目录文案）。
  *  缓存维护（E25）已并入仓库页维护区，不再作为本页区块。 */
 const SECTIONS = [
-  { id: 'dump', title: 'settings.dump.title' },
   { id: 'behavior', title: 'settings.behavior.title' },
   { id: 'credential', title: 'settings.credential.title' },
   { id: 'metrics', title: 'settings.metrics.title' },
@@ -66,7 +64,7 @@ const sectionLinks = computed(() =>
   SECTIONS.map((item) => ({ id: item.id, label: t(item.title) })),
 )
 
-const activeSection = ref<SectionId>('dump')
+const activeSection = ref<SectionId>('behavior')
 
 /** 分段切换（P6：SegmentedTabs 受控 emit；未知 id 防御与 #sec-<id> 深链
  *  均已内置于组件——这里只做联合类型收窄后赋值）。 */
@@ -91,9 +89,6 @@ function onSectionChange(id: string): void {
       />
     </div>
 
-    <!-- DB dump（批次 B 实装：dump.* 八键 + 密码三态） -->
-    <!-- DB dump（候选 6 拆分：SectionDump 自包含） -->
-    <SectionDump v-if="activeSection === 'dump'" />
 
     <!-- 行为开关（候选 6 拆分：SectionBehavior 自包含） -->
     <SectionBehavior v-if="activeSection === 'behavior'" />

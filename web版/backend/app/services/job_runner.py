@@ -50,7 +50,6 @@ from app.db.repositories.job_repo import Job, JobRepo
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID, Repo, ReposRepo
 from app.errors import JobConflictError, NotCancellableError, NotFoundError, ValidationError
 from app.exclusions import ExclusionRules
-from app.services.dump import DumpService, load_dump_config
 from app.services.env_sync import load_credentials, passfile_path, passfile_status
 from app.services.exclude_spec import (
     assemble_excludes,
@@ -82,12 +81,6 @@ TaskLoader = PolicyLoader
 # E22 read_data 展示用的 check 提交参数内存保留条数上限（jobs 表无参数列、本批零 DDL；
 # 进程重启后回落 False——错误列表与 summary 指标仍从日志完整还原）
 CHECK_PARAMS_MEMORY_MAX = 200
-
-# dump 阶段的适用任务类型（D2 收窄，QA 复验 2026-10-15）：仅 backup 任务链前缀
-# 与独立 type=dump 任务——check/restore/forget/unlock/init **零 dump 介入**，
-# 否则 dump.enabled=1 且 DB 配置故障时会阻断 AUTO_UNLOCK 等启动恢复链，
-# 仓库锁残留无法自愈（设计 §3.2/§5 的「backup 任务链」意图）。
-DUMP_PHASE_JOB_TYPES: tuple[str, ...] = ("backup", "dump")
 
 # C4 多目的地：镜像阶段只服务「任务关联 + backup 类型」的 job——
 # 独立提交的 backup（无 task_id）没有任务级镜像配置，也没有 task-<id> 标签可过滤。
@@ -495,20 +488,6 @@ class JobRunner:
                 # 任务 profile（C3 重试 / C4 镜像共用；仅任务关联 job 才有）
                 profile = await self._load_profile(job)
 
-                # dump 阶段（R-019，US-P2-09）：**仅** backup 任务链前缀（含独立
-                # type=dump）执行——失败 → failed 终态 + 告警，**阻断** backup 阶段
-                # （同锁内，E1 不回归）；其余类型零 dump 介入（D2 收窄，见
-                # DUMP_PHASE_JOB_TYPES 注释），dump 故障绝不阻断 unlock 等恢复链。
-                if job.type in DUMP_PHASE_JOB_TYPES:
-                    dump_ok, dump_reason = await self._run_dump_phase(job)
-                    if not dump_ok:
-                        await self._fail_in_phase(job, f"dump 阶段失败：{dump_reason}", phase="dump")
-                        return
-                    if job.type == "dump":
-                        # 独立 type=dump 任务（E12 触发，测试用途）：无 restic 阶段，dump 即终态
-                        await self._finish_dump_only(job)
-                        return
-
                 argv, env = await self._prepare(job, repo_url, repo_id, profile)
                 # C3 重试：restic 阶段按任务级 retry_count 自动重试（仅 scheduled 触发）
                 attempts = 1 + self._retry_budget(job, profile)
@@ -710,36 +689,6 @@ class JobRunner:
             logger.warning(
                 "JobRunner on_task_backup_success 回调执行失败（task=%s）", task_id, exc_info=True
             )
-
-    # ---------------------------------------------------------------- dump 阶段（R-019）
-
-    async def _run_dump_phase(self, job: Job) -> tuple[bool, str]:
-        """执行 dump 阶段（仅 :data:`DUMP_PHASE_JOB_TYPES` 生效；US-P2-09）。
-
-        成功后随即按 ``dump.retention_days`` 清理一轮产物（Q10 基线：每次成功 dump
-        后执行一次；``<=0`` 由 :meth:`DumpService.cleanup` 内部跳过）。
-
-        Returns:
-            ``(成功与否, 失败原因)``；未启用时返回 ``(True, "")``——与 dump 关闭时
-            行为逐字节一致（回归保护）。
-        """
-        try:
-            cfg = await load_dump_config(self._config)
-        except Exception as exc:  # noqa: BLE001 - 配置非法也要收敛为阶段失败（不 5xx）
-            logger.warning("dump 配置装配失败：job=%s %s", job.id, exc)
-            return False, str(exc)
-        if cfg is None:
-            return True, ""
-        service = DumpService(self._config, self._settings)
-        try:
-            if cfg.engine == "pg":
-                await service.probe_pg(cfg)
-            await service.run(cfg, tag=f"job-{job.id}")
-            await asyncio.to_thread(service.cleanup, cfg.retention_days)
-        except Exception as exc:  # noqa: BLE001 - dump 失败阻断 backup，原因进 summary
-            logger.exception("dump 阶段失败：job=%s", job.id)
-            return False, str(exc)
-        return True, ""
 
     # ---------------------------------------------------------------- C3 任务级重试（number-of-retries）
 
@@ -1007,21 +956,8 @@ class JobRunner:
             detail={"type": job.type, "status": "failed", "phase": phase},
             result="failed",
         )
-        # R-018：dump 失败必须告警（外壳吞异常，不影响已落库终态）
+        # 失败告警（外壳吞异常，不影响已落库终态）
         await self._safe_notify_finish(job, status="failed")
-
-    async def _finish_dump_only(self, job: Job) -> None:
-        """独立 type=dump 任务的终态收尾（dump 即终态，无 restic 阶段）。"""
-        await self._finalize(
-            job.id, "success", exit_code=0, summary="dump 阶段完成", last_event_id=0
-        )
-        await self._audit.record(
-            AUDIT_JOB_FINISHED,
-            target=job.id,
-            detail={"type": job.type, "status": "success", "phase": "dump"},
-            result="ok",
-        )
-        await self._safe_notify_finish(job, status="success")
 
     # ---------------------------------------------------------------- 启动恢复 / 关闭收尾
 
@@ -1181,14 +1117,7 @@ class JobRunner:
         policy: dict[str, Any],
     ) -> WhitelistArgs:
         """按任务类型构造白名单参数（方案 §6：无自由字符串）。
-
-        注：``type=dump`` 任务在 :meth:`_run` 中于 restic 阶段之前终结
-        （dump 即终态，见 :meth:`_finish_dump_only`），理论不会走到本方法；
-        分支保留缺省白名单仅作完整性兜底（替换 R-019 之前的占位报错）。
         """
-        if job_type == "dump":
-            return WhitelistArgs()
-
         if job_type == "repair":
             # B1 自愈：restic repair index / repair packs。repair 不产生 JSON 输出，
             # 故 json_output=False；子命令（index/packs）缺省 index，经 ResticCmd 白名单校验。

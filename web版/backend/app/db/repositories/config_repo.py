@@ -5,7 +5,7 @@
   裁决整体迁入 ``repos`` 表（``repo_repo``）；config 键空间不再含仓库单例键。
 
 R-025 凭据加密（P3-A，owner 2026-10-16 裁决默认开）：注入 :class:`EncryptionState` 后，
-敏感键（``cred.*`` / ``dump.password`` / ``notify.*``）写入即加密、读取透明解密——
+敏感键（``cred.*`` / ``notify.*``）写入即加密、读取透明解密——
 **读侧恒按 ``enc:v1:``/``enc:v2:`` 前缀判定，与开关无关**（崩溃安全，见 services/crypto.py）。
 """
 
@@ -200,7 +200,7 @@ class ConfigRepo:
         """写入（upsert）单个键；``source='env'`` 的键拒绝界面写入。
 
         Args:
-            key: 配置键，如 ``dump.host``。
+            key: 配置键，如 ``notify.webhook.url``。
             value: 配置值；None 表示清空。
             source: 来源标记，界面写入恒为 ``ui``。
             force: 仅供启动期 env→config 同步使用（``env_sync``），

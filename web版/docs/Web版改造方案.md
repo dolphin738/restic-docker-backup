@@ -26,6 +26,8 @@
 | 提供 backup.env 导入器                                       | 删除。配置一步到位存 SQLite，UI 表单管理                                                                                                                    |
 | `RESTIC_ENV_VARS` 白名单透传模拟                               | 删除。后端凭据（S3/B2 等）**Web 界面直接配置**（存 SQLite，API 脱敏，spawn 子进程时注入环境）；compose 环境变量为可选覆盖（v2.2）                                                       |
 | `RESTIC_HOST` 留空回退 hostname 的兼容逻辑                       | 删除。host 标识必填（默认取部署时填的主机名），一次性配置                                                                                                              |
+> **【2026-11-17 作废·R-019】** 下方表格「dump 落盘目录」行及本文其它 `/data/dump`、默认备份源相关表述均已作废：owner 裁决不再采用直接备份数据库方案，dump 功能整体下架；历史文字仅供追溯，不构成实现依据。
+
 | dump 落盘目录必须在备份源挂载内（/var/backups/dump）                   | dump 落容器自有卷 `/data/dump`，天然可读、天然进备份范围、与宿主机解耦                                                                                                 |
 | 原位恢复 = 临时挂 `/:/host-root`                               | `/host` 挂载模式由 compose 变量 `HOST_MOUNT_MODE` 决定（`rw` 默认 / `ro` 安全档）：rw 档下原位恢复是恢复向导里的一个普通选项（Duplicati 式），**无需重启容器**；ro 档面向安全敏感部署，原位恢复选项禁用并提示改挂载 |
 

@@ -405,7 +405,7 @@ async def test_export_without_rclone_does_not_gate_on_conf_passphrase(tmp_path):
 
 
 async def test_no_new_error_codes_in_w4(tmp_path):
-    assert len(ERROR_STATUS) == 35
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
 
 

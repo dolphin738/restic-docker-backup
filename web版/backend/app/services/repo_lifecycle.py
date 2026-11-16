@@ -219,7 +219,7 @@ class RepoLifecycleService:
         """清该**密钥源**保护的凭据键，返回清除条数（幂等：键已无则跳过）。
 
         范围问 ``crypto.keys_of``（单一判定出口）：除 ``cred.<repo_id>.*`` 外，default
-        还保护全局敏感键（``dump.password`` / ``notify.*`` / ``metrics.token``）——
+        还保护全局敏感键（``notify.*`` / ``metrics.token``）——
         密钥源被销毁时它们同样不可恢复，留着就是给 ``list_all()`` 埋雷。
         """
         cleared = 0

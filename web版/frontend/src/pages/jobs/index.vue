@@ -90,7 +90,6 @@ const JOB_TYPES: JobType[] = [
   'check',
   'unlock',
   'init',
-  'dump',
   'repair',
   'recover',
   'prune',

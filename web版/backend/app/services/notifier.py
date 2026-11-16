@@ -694,7 +694,6 @@ class Notifier:
             "repair": "修复",
             "recover": "恢复数据",
             "prune": "回收空间",
-            "dump": "导出",
         }.get(job_type, job_type)
         title = f"restic-web：{type_label}任务成功" if status == "success" else f"restic-web：{type_label}任务失败"
         # 任务名缺失（手动操作）→ 显示仓库名 → 再无则「来源：手动操作」；

@@ -361,7 +361,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings=settings,
         jobs=job_repo,
         retention=retention,
-        # dump.cleanup 埋点已随 M0 收进 maintenance.dump_cleanup（单项同源）
         audit=audit,
         maintenance=maintenance,
     )

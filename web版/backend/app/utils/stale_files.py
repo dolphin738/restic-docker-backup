@@ -1,8 +1,8 @@
 """陈旧文件清理的唯一实现（P1-9）。
 
 存在理由：每日维护的「扫目录 → 判 mtime 过期 → unlink → OSError 逐项隔离」骨架
-原先有三份——``services/dump.py``、``services/retention.py`` 的日志清理与归档清理。
-三份各自演化，已演化出真实缺陷：**归档那份没有 ``is_symlink()`` 分支**，于是
+原先有多份——``services/retention.py`` 的日志清理与归档清理。
+多份各自演化，已演化出真实缺陷：**归档那份没有 ``is_symlink()`` 分支**，于是
 
   ① 链接指向旧的大目标时，``entry.stat()`` 跟随链接取到目标体积，
      ``freed_bytes`` 虚报（实际只删了链接本体）；

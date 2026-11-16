@@ -19,7 +19,7 @@ import { lightThemeOverrides } from '@/theme/tokens'
 
 const ITEM_NAMES = [
   'jobs', 'audit', 'audit_archives', 'archives', 'staged',
-  'restore_points', 'site_restore_runs', 'sessions', 'dump',
+  'restore_points', 'site_restore_runs', 'sessions',
 ]
 
 function makeItem(name: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -130,13 +130,13 @@ beforeEach(() => {
 })
 
 describe('SectionStorage（M3 存储与清理）', () => {
-  it('① 渲染 9 行且恢复点行显示 manual / marked 计数', async () => {
+  it('① 渲染 8 行且恢复点行显示 manual / marked 计数', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const wrapper = mountStorage(host)
     try {
       await flush()
-      expect(wrapper.findAll('[data-testid="storage-row"]')).toHaveLength(9)
+      expect(wrapper.findAll('[data-testid="storage-row"]')).toHaveLength(8)
       const summary = wrapper.find('[data-testid="restore-points-summary"]')
       expect(summary.exists()).toBe(true)
       expect(summary.text()).toContain(

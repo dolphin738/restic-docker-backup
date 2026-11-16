@@ -130,11 +130,6 @@ class Settings(BaseSettings):
         return Path(self.data_dir) / "logs" / "copy"
 
     @property
-    def dump_dir(self) -> Path:
-        """数据库 dump 产物目录（/data/dump，R-019；S1：路径字面量唯一出处）。"""
-        return Path(self.data_dir) / "dump"
-
-    @property
     def audit_archive_dir(self) -> Path:
         """审计归档目录（/data/audit/archive，R-020 裁决3：压缩归档落盘处；
         S1：路径字面量唯一出处）。DB 配置键 ``retention.audit_archive_dir`` 可覆盖。"""

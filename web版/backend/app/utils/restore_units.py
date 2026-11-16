@@ -287,7 +287,7 @@ def build_units(state: Mapping[str, Any], pack_salt: bytes | str) -> UnitSet:
         tasks_by_repo.setdefault(str(task.get("repo_id") or ""), []).append(task)
 
     # 配置键归桶：凭据键走 owner_of 的唯一判定点（不手抄 cred. 前缀），
-    # 其余键（含 dump.password / notify.* / metrics.token 等全局敏感键）归 global。
+    # 其余键（含 notify.* / metrics.token 等全局敏感键）归 global。
     cred_by_repo: dict[str, list[Mapping[str, Any]]] = {}
     global_config: list[Mapping[str, Any]] = []
     for row in config:

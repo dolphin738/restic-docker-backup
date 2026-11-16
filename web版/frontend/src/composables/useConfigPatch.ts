@@ -1,7 +1,7 @@
 /**
  * 配置卡的保存链（候选 6 方案 B）：把「拼 patch → 提交 → 提示 → 刷新 → loading」收成一处。
  *
- * 设置页此前每张配置卡手抄这五步（dump/behavior/credential/metrics/timezone/system 各一遍），
+ * 设置页此前每张配置卡手抄这五步（behavior/credential/metrics/timezone/system 各一遍），
  * 六份副本之间已经漂移过：有的记得在 submit 前判 dirty，有的忘了 loading 复位。
  *
  * **刻意的边界**：只收「保存动作」这一条链。**不收**回填、不收校验、不收控件渲染——
@@ -16,7 +16,7 @@ import { ref, type Ref } from 'vue'
 export type ConfigSubmit = (patch: Record<string, string | null>) => Promise<unknown>
 
 export interface UseConfigPatchOptions {
-  /** 提交函数，通常是 ``saveDumpBehaviorConfig``。 */
+  /** 提交函数，通常是 ``saveConfigPatch``。 */
   submit: ConfigSubmit
   /** 成功提示文案（已 i18n 化）。 */
   successMessage: () => string

@@ -174,7 +174,7 @@ def test_s6_audit_action_constants_exist():
         "AUDIT_RCLONE_CONF_DECRYPT", "AUDIT_RCLONE_CONF_UNLOCK",
         "AUDIT_SITE_ROLLBACK",  # v1.23 / v2 W7：回滚是独立危险动作，常量不得悬空
         "AUDIT_RESTORE_POINT_PURGE",  # M1 批次 6：删除恢复点目录（含凭据副本）不可逆，S6 31 → 32
-        "AUDIT_MAINTENANCE_CLEANUP",  # M0 批次 7：汇总留痕（不入危险清单，仍 30 项），常量不得悬空
+        "AUDIT_MAINTENANCE_CLEANUP",  # M0 批次 7：汇总留痕（不入危险清单，仍 29 项），常量不得悬空
     ):
         assert re.search(rf"^{action} =", constants, re.M), f"S6 缺少审计动作常量 {action}"
 
@@ -194,7 +194,7 @@ def test_s6_v2_old_surface_removed():
     assert (APP / "routers/site_restore_v2.py").exists(), "v2 路由缺失"
     from app.constants import ERROR_STATUS
 
-    assert len(ERROR_STATUS) == 35
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PACK_LEGACY" in ERROR_STATUS and "SITE_PLAN_STALE" in ERROR_STATUS
     assert "SITE_TARGET_NOT_EMPTY" not in ERROR_STATUS
 

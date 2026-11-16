@@ -1,6 +1,6 @@
 """配置路由：E06 读取 / E07 写入 / E29 仓库测试连接 / E30 仓库状态（§4.3 键表）。
 
-- 敏感项（``cred.*`` 与 ``dump.password``）只回 ``has_value`` + ``source``，不回明文；
+- 敏感项（``cred.*``）只回 ``has_value`` + ``source``，不回明文；
 - ``source='env'`` 的键拒绝界面写入 → 409 ``ENV_OVERRIDDEN``（由 :class:`ConfigRepo` 保证）；
 - ``passfile.status`` 为**只读派生**（密码文件是否存在），不落库（§4.3）；
 - E29/E30 是**探测类**端点：失败不静默——原因文案由 :func:`failure_reason` 统一生成
@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 
@@ -32,12 +31,6 @@ from app.constants import (
     DB_BUSY_TIMEOUT_MS_KEY,
     DB_BUSY_TIMEOUT_MS_MAX,
     DB_BUSY_TIMEOUT_MS_MIN,
-    DUMP_DATABASES_KEY,
-    DUMP_ENABLED_KEY,
-    DUMP_ENGINES,
-    DUMP_PORT_KEY,
-    DUMP_RETENTION_DAYS_KEY,
-    DUMP_TYPE_KEY,
     LOG_LEVEL_KEY,
     LOG_LEVELS,
     METRICS_TOKEN_KEY,
@@ -84,14 +77,13 @@ _KEY_PATTERN = re.compile(r"^[a-z][a-z0-9.*_-]{0,63}$")
 # R-023：仓库单例键已迁 repos 表——E07 收到这些键时明确拒绝并指路（不静默忽略）
 _RETIRED_REPO_PREFIXES: tuple[str, ...] = ("repo.",)
 
-# 0/1 开关键（批次 B 批次面：behavior.* 三开关 + dump.enabled；R-025：凭据加密开关）
+# 0/1 开关键（behavior.* 三开关；R-025：凭据加密开关）
 _BOOL_KEYS: frozenset[str] = frozenset(
     {
         BEHAVIOR_AUTO_INIT_KEY,
         BEHAVIOR_AUTO_UNLOCK_KEY,
         BEHAVIOR_CHECK_ENABLED_KEY,
         BEHAVIOR_MONTHLY_FULL_ENABLED_KEY,
-        DUMP_ENABLED_KEY,
         CRED_ENCRYPTION_KEY,
     }
 )
@@ -151,9 +143,8 @@ async def put_config(
             data={"retired": retired},
         )
 
-    # 键级校验钩子（批次 B）：behavior.*/dump.* 值域前置 422——坏值落库会让
-    # check 域/ dump 域在运行期静默降级，必须在写入侧拒绝（与 repo.type 只读键
-    # 同一机制位；值域单一真源为 config 运行期读取方：scheduler / dump / job_runner）。
+    # 键级校验钩子：behavior.* 值域前置 422——坏值落库会让 check 域在
+    # 运行期静默降级，必须在写入侧拒绝（与 repo.type 只读键同一机制位）。
     _validate_patch_values(payload.patch)
 
     repo = request.app.state.config_repo
@@ -271,25 +262,6 @@ async def _apply_cred_encryption_flag(
     return 0
 
 
-def _parse_databases_for_validation(raw: str) -> list[str] | None:
-    """校验 ``dump.databases`` 取值：非空 JSON 字符串数组（元素须为字符串）。
-
-    非法（非 JSON / 非数组 / 含非字符串元素 / 空数组）返回 ``None``，由调用方
-    转 422（整体拒绝，不产生部分写入）。
-    """
-    try:
-        data = json.loads(raw)
-    except (ValueError, TypeError):
-        return None
-    if (
-        not isinstance(data, list)
-        or len(data) == 0
-        or not all(isinstance(item, str) for item in data)
-    ):
-        return None
-    return data
-
-
 def _is_safe_path(value: str) -> bool:
     """目录路径 plausibility 检查：长度合理、不含空字节与控制字符（防畸形/注入）。
 
@@ -303,11 +275,9 @@ def _is_safe_path(value: str) -> bool:
 
 
 def _validate_patch_values(patch: dict[str, str | None]) -> None:
-    """E07 键级校验钩子（批次 B）：behavior.* / dump.* 的值域前置校验。
+    """E07 键级校验钩子：behavior.* 的值域前置校验。
 
-    值为 ``None``（清除语义）一律放行；``dump.password`` 为三态写口径
-    （None=不变 / ""=清除 / 非空=设置，读侧经 SENSITIVE_EXACT_KEYS 只回 has_value），
-    明文不校验格式、原样存储（S3：仅经环境通道消费，argv/日志/审计零出现）。
+    值为 ``None``（清除语义）一律放行。
 
     Raises:
         ValidationError: 任一受控键的值越出值域（422，整体拒绝不产生部分写入）。
@@ -344,24 +314,6 @@ def _validate_patch_values(patch: dict[str, str | None]) -> None:
                     f"{key} 须为 {MONTHLY_FULL_DAY_MIN}~{MONTHLY_FULL_DAY_MAX} 的整数（规避月末不存在日）",
                     data={"key": key, "value": raw},
                 )
-        elif key == DUMP_TYPE_KEY:
-            if value not in DUMP_ENGINES:
-                raise ValidationError(
-                    f"{key} 仅支持 " + "/".join(DUMP_ENGINES),
-                    data={"key": key, "value": raw, "allowed": list(DUMP_ENGINES)},
-                )
-        elif key == DUMP_PORT_KEY:
-            if not value.isdigit() or not (1 <= int(value) <= 65535):
-                raise ValidationError(f"{key} 须为 1~65535 的整数", data={"key": key, "value": raw})
-        elif key == DUMP_RETENTION_DAYS_KEY:
-            if not value.isdigit():
-                raise ValidationError(f"{key} 须为非负整数（0=不启用清理）", data={"key": key, "value": raw})
-        elif key == DUMP_DATABASES_KEY:
-            databases = _parse_databases_for_validation(value)
-            if databases is None:
-                raise ValidationError(
-                    f"{key} 须为非空 JSON 字符串数组", data={"key": key, "value": raw[:200]}
-                )
         # E39：时区手动设置——坏值落库会被 resolve_timezone 静默回退 UTC
         # （表现为「保存成功但触发时刻没变」），故写入侧前置拒绝
         elif key == TIMEZONE_KEY and not is_valid_timezone(value):
@@ -393,7 +345,7 @@ def _validate_patch_values(patch: dict[str, str | None]) -> None:
                 data={"key": key, "value": raw},
             )
         # R-020 裁决1/裁决3：保留期相关键——坏值落库会让每日维护静默不清理或误清理，
-        # 故写入侧前置 422（与 DUMP_RETENTION_DAYS_KEY 同机制位）。
+        # 故写入侧前置 422。
         # retention.repo_passfile_days 已有归档页 UI 入口，与同组键同一 _resolve_days 语义，
         # 故一并纳入写侧校验，避免坏值落库后只在每日维护读取时 WARNING 回退默认值。
         elif key in (

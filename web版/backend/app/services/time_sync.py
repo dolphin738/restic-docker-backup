@@ -43,7 +43,7 @@ from app.constants import (
 logger = logging.getLogger(__name__)
 
 # E39 NTP 服务器配置键（主备各一；留空回落内置默认链 NTP_SERVERS）。
-# 命名沿用 notify.* / behavior.* / dump.* 的点号命名空间；与 timezone 同理**不进**
+# 命名沿用 notify.* / behavior.* 的点号命名空间；与 timezone 同理**不进**
 # 配置导出（_EXPORT_CONFIG_PREFIXES 只含 behavior./notify.）——内网 NTP 地址属环境相关。
 NTP_PRIMARY_KEY = "time_sync.ntp_primary"
 NTP_BACKUP_KEY = "time_sync.ntp_backup"

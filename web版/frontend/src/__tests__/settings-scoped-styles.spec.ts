@@ -23,7 +23,6 @@ const SHARED_CSS = join(ROOT, 'theme/settings-panel.css')
 const SECTION_FILES = [
   'SectionBehavior.vue',
   'SectionCredential.vue',
-  'SectionDump.vue',
   'SectionMetrics.vue',
   'SectionPassword.vue',
   'SectionSiteRestore.vue',

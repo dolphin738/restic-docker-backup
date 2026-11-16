@@ -12,7 +12,7 @@
 - 用途一：rclone 仓库 URL 保存前的 remote 存在性校验（Q20，不在册 422）；
 - 用途二：前端展示可用 remote 清单（``GET /api/rclone/remotes``）。
 
-子进程执行镜像 ``dump.py`` 模式：``create_subprocess_exec`` 直接 exec（不经 shell）、
+子进程执行白名单 argv 模式：``create_subprocess_exec`` 直接 exec（不经 shell）、
 合并 stdout/stderr、超时 kill。
 """
 

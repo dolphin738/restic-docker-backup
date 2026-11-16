@@ -305,13 +305,13 @@ def test_dump_style_purge_scans_all_entries_including_hidden(tmp_path):
 
 def test_dry_run_writes_nothing_for_all_three_flavours(tmp_path):
     """dry-run 三处口径一致：只计数、零写。"""
-    # dump 口径（pattern=None）
-    dump_dir = tmp_path / "dump"
-    dump_dir.mkdir()
-    d = dump_dir / "dump-old.sql.gz"
+    # pattern=None 口径
+    plain_root = tmp_path / "plain"
+    plain_root.mkdir()
+    d = plain_root / "old.sql.gz"
     d.write_bytes(b"d" * 24)
     os.utime(d, (OLD, OLD))
-    assert purge_stale_files(dump_dir, CUTOFF, dry_run=True) == (1, 24)
+    assert purge_stale_files(plain_root, CUTOFF, dry_run=True) == (1, 24)
     assert d.exists()
 
     # logs 口径（pattern="*.log" + protected）

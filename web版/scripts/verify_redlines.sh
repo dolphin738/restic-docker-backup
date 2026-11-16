@@ -210,7 +210,7 @@ if ! grep -q "^AUDIT_RESTORE_POINT_PURGE = " backend/app/constants.py 2>/dev/nul
   violation 'S6 缺少审计动作常量 AUDIT_RESTORE_POINT_PURGE（M1 恢复点清理埋点悬空）'
 fi
 # 反向锚点（M0 统一清理框架）：maintenance.cleanup 是调度层汇总留痕，不是新危险动作
-# （清单仍 30 项），但常量必须存在，防动作名悬空。不增 ok 段，红线仍 20/20。
+# （清单仍 29 项），但常量必须存在，防动作名悬空。不增 ok 段，红线仍 20/20。
 if ! grep -q "^AUDIT_MAINTENANCE_CLEANUP = " backend/app/constants.py 2>/dev/null; then
   violation 'S6 缺少审计动作常量 AUDIT_MAINTENANCE_CLEANUP（M0 汇总留痕悬空）'
 fi

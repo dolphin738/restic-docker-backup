@@ -68,7 +68,7 @@ def _pack(
         config = [
             {"key": "timezone", "value": "Asia/Shanghai"},
             {"key": "log.level", "value": "INFO"},
-            {"key": "dump.password", "value": SECRET},
+            {"key": "notify.healthchecks_url", "value": SECRET},
             {"key": "cred.default.aws_secret_access_key", "value": SECRET},
             {"key": "cred.r1.aws_access_key_id", "value": ""},        # 空值：不计 L2
             {"key": "cred.r1.aws_secret_access_key", "value": None},  # 未配置：不计 L2
@@ -361,7 +361,7 @@ def test_creds_count_only_non_empty_values_owned_by_that_repo():
     units = build_units(_pack(), SALT)
     by_owner = {unit.owner_id: unit for unit in units.units}
 
-    assert by_owner["default"].counts["creds"] == 1        # 1 个有值 + 1 个 dump.password 在 global
+    assert by_owner["default"].counts["creds"] == 1        # 1 个有值 + 1 个 notify.healthchecks_url 在 global
     assert by_owner["r1"].counts["creds"] == 0             # 两个空值：不抬 L2（回归护栏）
     assert by_owner["r2"].counts["creds"] == 0
 
@@ -370,8 +370,8 @@ def test_global_owns_non_cred_sensitive_keys():
     units = build_units(_pack(), SALT)
     glob = next(unit for unit in units.units if unit.kind == KIND_GLOBAL)
 
-    assert glob.counts["config_keys"] == 3  # timezone / log.level / dump.password
-    assert glob.counts["creds"] == 1        # dump.password 有值
+    assert glob.counts["config_keys"] == 3  # timezone / log.level / notify.healthchecks_url
+    assert glob.counts["creds"] == 1        # notify.healthchecks_url 有值
 
 
 def test_counts_match_six_key_totals_shape():
@@ -442,7 +442,7 @@ def test_gaps_and_error_payload_leak_no_credentials_or_ids():
 def test_no_new_error_codes_in_w2():
     from app.constants import ERROR_STATUS
 
-    assert len(ERROR_STATUS) == 35
+    assert len(ERROR_STATUS) == 34
     assert "SITE_PACK_LEGACY" in ERROR_STATUS
     assert "SITE_PLAN_STALE" in ERROR_STATUS
 

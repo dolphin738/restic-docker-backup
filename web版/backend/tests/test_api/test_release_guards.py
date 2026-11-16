@@ -31,7 +31,7 @@ async def test_release_default_rejected(app_client):
     """D6=(c)：default 永不可 release —— 入口硬断言，行必须还在。
 
     这是时序炸弹的上弦点：一旦放行，365 天后墓碑到期会让 default 的口令文件
-    被判孤儿并回收，全局敏感键（dump.password / notify.* / metrics.token）随之
+    被判孤儿并回收，全局敏感键（notify.* / metrics.token）随之
     永久解不开，且那时已无恢复路径。
     """
     ns = app_client

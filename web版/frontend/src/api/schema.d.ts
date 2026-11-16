@@ -2835,7 +2835,7 @@ export interface components {
          * @description 任务类型白名单（E12，方案 §5）。
          * @enum {string}
          */
-        JobType: "backup" | "restore" | "forget" | "check" | "unlock" | "init" | "dump" | "repair" | "recover" | "prune";
+        JobType: "backup" | "restore" | "forget" | "check" | "unlock" | "init" | "repair" | "recover" | "prune";
         /**
          * KeyRotateResponse
          * @description C4 密钥轮换结果（new_password 不回显，敏感）。

@@ -322,4 +322,4 @@ async def rollback_site_restore(app: Any, point_id: str) -> RollbackReport:
 
 # W8 已把 ERROR_STATUS 34 → 35（+SITE_PACK_LEGACY / +SITE_PLAN_STALE /
 # −SITE_TARGET_NOT_EMPTY）；本断言只防误加第 36 个码，不钉死历史数字。
-assert len(ERROR_STATUS) == 35
+assert len(ERROR_STATUS) == 34

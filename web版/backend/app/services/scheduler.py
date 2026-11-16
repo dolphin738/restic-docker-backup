@@ -51,7 +51,7 @@ from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.task_repo import Task, TaskRepo
 from app.services.env_sync import passfile_status
 from app.services.job_runner import JobRunner
-from app.services.maintenance import MaintenanceService, dump_cleanup
+from app.services.maintenance import MaintenanceService
 from app.services.retention import RetentionService
 from app.settings import Settings, get_settings
 from app.utils.time import now_utc, parse_iso, resolve_timezone, utc_iso
@@ -77,7 +77,6 @@ _MAINTENANCE_PREFIX = "maintenance-"
 # 每日维护固定时刻（模块级常量单一真源，设计 §3.5；时区取 config.timezone → settings.tz）
 MAINTENANCE_RETENTION_CRON = "40 3 * * *"    # 每日 retention（R-020）
 MAINTENANCE_CHECK_DAILY_CRON = "30 4 * * *"  # 每日抽样 check（R-017，check_enabled=1 才挂载）
-MAINTENANCE_DUMP_CLEANUP_CRON = "50 3 * * *"  # 每日 dump 产物清理兜底（R-019）
 # M0：过期会话行运行期清理（设计 §4.3；此前仅 lifespan 启动清一次）。
 # 仍用 maintenance- 前缀、不新增 cron 配置域（§4.4），只是同一域内的新 job id。
 MAINTENANCE_SESSIONS_CRON = "0 * * * *"      # 每小时整点
@@ -288,16 +287,16 @@ class SchedulerService:
         Args:
             tasks: 任务仓储（触发器列举与任务复核）。
             runner: 任务执行器（submit 走仓库维度互斥，E1）。
-            config: 配置仓储（cron_default/jitter/timezone 全局缺省 + behavior.*/dump.* 键）。
+            config: 配置仓储（cron_default/jitter/timezone 全局缺省 + behavior.* 键）。
             settings: 运行期配置；缺省取进程单例（时区回退源）。
             jobs: jobs 表仓储（补跑/prune 判定需要读 backup 历史）。
                 设计 §4.1 构造签名未列此项，但 catchup/prune 判定必须读 jobs 表，
                 且 A1 要求 DB 访问只经仓储——JobRunner 未暴露该查询，故显式注入。
             retention: 保留服务（每日维护任务 ``maintenance-retention`` 的执行体，
                 设计 §3.4/§3.5）。
-            audit: 审计仓储（``dump.cleanup`` 埋点用；缺省 None 时埋点跳过——
+            audit: 审计仓储（清理埋点用；缺省 None 时埋点跳过——
                 测试基座可不注入，行为差异仅少一条审计行）。
-            maintenance: M0 统一清理框架入口；注入后每日维护 / dump / 会话清理
+            maintenance: M0 统一清理框架入口；注入后每日维护 / 会话清理
                 全部走注册表（逐项异常隔离 + 一条汇总审计）。未注入时降级到
                 ``retention.cleanup_once`` 与**同一个**单项实现（测试基座，行为不变）。
         """
@@ -336,7 +335,7 @@ class SchedulerService:
         ``enabled=1`` 且有效 cron 非空的任务各建一个 cron 触发器（:func:`_cron_trigger`，
         ``replace_existing``）；随后移除已不存在/已暂停/无有效 cron 任务的遗留 job；
         末尾补挂维护任务域（设计 §3.5：``reload()`` 与 ``start()`` 末尾调用）——
-        behavior.*/dump.* 配置经 E07 变更后同样「保存即生效」。
+        behavior.* 配置经 E07 变更后同样「保存即生效」。
         """
         await self._refresh_config_snapshot()
         # R-023：调度覆盖**全部仓库**的任务（task.repo_id 随 submit 落到 job；
@@ -374,10 +373,8 @@ class SchedulerService:
     async def mount_maintenance_jobs(self) -> None:
         """挂载每日维护任务（``maintenance-*`` 前缀分域，``replace_existing`` 幂等）。
 
-        挂载五类：
+        挂载四类：
         - ``maintenance-retention``（R-020 / M0 统一清理入口，恒挂载）；
-        - ``maintenance-dump-cleanup``（R-019 产物清理兜底，恒挂载——dump 未启用时
-          ``dump_dir`` 为空，清理为无害 no-op；M0 起走注册表 ``dump`` 单项）；
         - ``maintenance-sessions``（M0：过期会话行每小时清理；启动期仍由 lifespan 清一次）；
         - ``maintenance-check-sample``（R-017 每日 n/t 滚动扫描，``check_enabled=1``
           且周期天数 ``check_subset_denominator > 0`` 才挂载——t=0 = 不扫描、只月度全量）；
@@ -398,15 +395,6 @@ class SchedulerService:
             trigger=_cron_trigger(MAINTENANCE_RETENTION_CRON, timezone=self._tz),
             args=(),
             id=f"{_MAINTENANCE_PREFIX}retention",
-            replace_existing=True,
-        )
-
-        keep.add(f"{_MAINTENANCE_PREFIX}dump-cleanup")
-        self._scheduler.add_job(
-            self._fire_dump_cleanup,
-            trigger=_cron_trigger(MAINTENANCE_DUMP_CLEANUP_CRON, timezone=self._tz),
-            args=(),
-            id=f"{_MAINTENANCE_PREFIX}dump-cleanup",
             replace_existing=True,
         )
 
@@ -488,20 +476,6 @@ class SchedulerService:
                 )
         except Exception:  # noqa: BLE001 - 单次维护失败不应拖垮调度器（援 _submit 口径）
             logger.exception("调度提交 check 失败：kind=%s", kind)
-
-    async def _fire_dump_cleanup(self) -> None:
-        """每日 dump 产物清理兜底（R-019）：走统一注册表的 ``dump`` 单项。
-
-        M0：清理与 ``dump.cleanup`` 埋点已收进 ``maintenance.dump_cleanup``，
-        注册表与未注入的测试基座**调用同一个函数**，不存在第二份实现。
-        """
-        try:
-            if self._maintenance is not None:
-                await self._maintenance.run_item("dump")
-            else:
-                await dump_cleanup(self._config, self._settings, self._audit, now_utc())
-        except Exception:  # noqa: BLE001 - 维护失败不应拖垮调度器（援 _fire_retention 口径）
-            logger.exception("每日维护 dump 产物清理失败")
 
     async def _fire_sessions(self) -> None:
         """M0：每小时清过期会话行（启动期仍由 lifespan 清一次）。"""

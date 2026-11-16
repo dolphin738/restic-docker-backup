@@ -56,7 +56,6 @@ SENSITIVE_PREFIXES: tuple[str, ...] = ("cred.",)
 # R-018：通知渠道 URL 内嵌令牌（healthchecks ping UUID / webhook 地址），同凭据口径脱敏
 # R-024：metrics.token 同口径（且库内只存 SHA-256 硬哈希，界面设置不可读）
 SENSITIVE_EXACT_KEYS: tuple[str, ...] = (
-    "dump.password",
     "notify.healthchecks_url",
     "notify.webhook.url",
     "metrics.token",
@@ -267,7 +266,7 @@ def _repo_id_for_cred_key(key: str) -> str:
 
     只有**三段及以上**才把第二段当仓库标识：``cred.<repo_id>.<field>`` 是 E5 per-repo
     布局，而 ``cred.<field>``（无仓库段的 legacy 两段形态）与全局键
-    （``dump.password`` / ``notify.*`` / ``metrics.token`` 等）都不被任何仓库口令文件
+    （``notify.*`` / ``metrics.token`` 等）都不被任何仓库口令文件
     隔离——它们跨仓库共享，恒由 default 实例加密（与单实例时代一致）。
     """
     if key.startswith("cred."):
@@ -304,7 +303,7 @@ def cred_owner_counts(keys: Iterable[str]) -> dict[str, int]:
     """按密钥源统计**凭据组键**数量（``cred.<repo_id>.*`` 口径，覆盖项计数用）。
 
     与 :func:`keys_of` 同一判定（``is_sensitive`` ∧ ``owner_of``），只额外要求落在
-    凭据组前缀下：全局敏感键（``dump.password`` / ``notify.*`` / ``metrics.token``）
+    凭据组前缀下：全局敏感键（``notify.*`` / ``metrics.token``）
     的密钥源虽也是 default 的口令文件，但它们不属于任何仓库单元，计进 default 会让
     「覆盖仓库 default：将被替换 N 组凭据」虚高。
 
@@ -325,7 +324,7 @@ def cred_owner_counts(keys: Iterable[str]) -> dict[str, int]:
 def must_be_owned(repo_id: str) -> bool:
     """该密钥源是否必须**永久**被视为「有主」（孤儿口令文件回收不得动它）。
 
-    ``default`` 恒为 True：全局敏感键（``dump.password`` / ``notify.*`` / ``metrics.token``）
+    ``default`` 恒为 True：全局敏感键（``notify.*`` / ``metrics.token``）
     的密钥源就是 default 的口令文件——判它孤儿并回收 = 全局键永久解不开。
     """
     return repo_id == DEFAULT_REPO_ID

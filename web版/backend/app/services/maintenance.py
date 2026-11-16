@@ -10,8 +10,8 @@
 - S3：汇总审计 detail 只含项名 / 计数 / 失败项数，零凭据、零包原文；单项原有的
   审计口径（含 target）原样保留，不改判；
 - S6：``maintenance.cleanup`` 是调度层**汇总留痕**，不是新的删除能力——删除动作
-  本身仍由 ``retention.cleanup`` / ``audit.cleanup`` / ``dump.cleanup`` /
-  ``restore_point.purge`` 各自埋点，故危险清单仍 32 项；
+  本身仍由 ``retention.cleanup`` / ``audit.cleanup`` /
+  ``restore_point.purge`` 各自埋点，故危险清单仍 29 项；
 - C8：时间语义只走 ``app/utils/time.py``；
 - M3（2026-11-12 22:27 获批）：``items()`` 是总览清单唯一数据源；``run(..., dry_run=True)``
   以**同一份筛选逻辑、零写**输出候选（``ItemReport.scanned``，``deleted`` 恒 0），
@@ -31,10 +31,7 @@ from datetime import datetime
 from typing import Any
 
 from app.constants import (
-    AUDIT_DUMP_CLEANUP,
     AUDIT_MAINTENANCE_CLEANUP,
-    DUMP_RETENTION_DAYS_DEFAULT,
-    DUMP_RETENTION_DAYS_KEY,
     RETENTION_AUDIT_ARCHIVE_DAYS_DEFAULT,
     RETENTION_AUDIT_ARCHIVE_DAYS_KEY,
     RETENTION_AUDIT_DAYS_DEFAULT,
@@ -49,7 +46,6 @@ from app.constants import (
     RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
 )
 from app.services import restore_fs
-from app.services.dump import DumpService
 from app.utils.time import now_utc
 
 __all__ = [
@@ -59,7 +55,6 @@ __all__ = [
     "MaintenanceReport",
     "MaintenanceService",
     "build_items",
-    "dump_cleanup",
     "resolve_days",
 ]
 
@@ -88,8 +83,7 @@ class ItemReport:
 class CleanupItem:
     """注册表一项。
 
-    ``in_daily_run=False`` 表示该项由**独立触发器**执行（dump：保留期与其余不同，
-    且已有 ``maintenance-dump-cleanup`` cron），不进入每日 ``run()`` 默认集合，
+    ``in_daily_run=False`` 表示该项由**独立触发器**执行，不进入每日 ``run()`` 默认集合，
     避免同一天被清两次。``items()`` 仍返回全部，清单完整。
     """
 
@@ -225,7 +219,7 @@ class MaintenanceService:
     async def run_item(
         self, name: str, *, now: datetime | None = None, dry_run: bool = False
     ) -> ItemReport:
-        """单项执行（dump 独立触发器 / M3 预览可复用），**不记汇总审计**。
+        """单项执行（M3 预览可复用），**不记汇总审计**。
 
         M3 总览的真删走 ``run(names=[name])``，以便留一条汇总审计。
         """
@@ -240,7 +234,7 @@ class MaintenanceService:
 
 
 async def resolve_days(config: Any, key: str, default: int) -> int:
-    """读取一个保留期配置键（M3 总览与 dump 单项共用；``<=0`` 原样返回 = 不启用）。"""
+    """读取一个保留期配置键（M3 总览共用；``<=0`` 原样返回 = 不启用）。"""
     raw = await config.get_value(key)
     if raw is None or str(raw).strip() == "":
         return default
@@ -251,36 +245,6 @@ async def resolve_days(config: Any, key: str, default: int) -> int:
         return default
 
 
-async def _resolve_dump_days(config: Any) -> int:
-    """读取 ``dump.retention_days``（与旧 ``scheduler._dump_retention_days`` 同口径）。"""
-    return await resolve_days(config, DUMP_RETENTION_DAYS_KEY, DUMP_RETENTION_DAYS_DEFAULT)
-
-
-async def dump_cleanup(
-    config: Any, settings: Any, audit: Any | None, now: datetime, *, dry_run: bool = False
-) -> ItemReport:
-    """dump 产物清理单项（原 ``scheduler._fire_dump_cleanup`` 的实现，原样搬）。
-
-    独立触发器与注册表的 ``dump`` item 共用本函数，不存在第二份实现。
-    M3 dry-run：``DumpService.cleanup`` 共用 mtime 判定、只跳过删除，本函数同时
-    跳过 ``dump.cleanup`` 埋点（预览不产生审计事实）。
-    """
-    days = await _resolve_dump_days(config)
-    if days <= 0:
-        return ItemReport(skipped_reason="disabled")
-    service = DumpService(config, settings)
-    deleted, freed = await asyncio.to_thread(service.cleanup, days, now=now, dry_run=dry_run)
-    if deleted and not dry_run:
-        logger.info("维护项 dump 清理完成：deleted=%s freed_bytes=%s", deleted, freed)
-    if not dry_run and audit is not None and (deleted or freed):
-        await audit.record(
-            AUDIT_DUMP_CLEANUP,
-            target=str(settings.dump_dir),
-            detail={"deleted": deleted, "freed_bytes": freed, "keep_days": days},
-            result="ok",
-        )
-    return ItemReport(deleted=deleted, freed_bytes=freed)
-
 
 def build_items(
     *,
@@ -290,10 +254,10 @@ def build_items(
     config: Any,
     audit: Any | None,
 ) -> tuple[CleanupItem, ...]:
-    """组装 M0 的 9 项清单（设计 §4.3；不改判任何清理语义）。
+    """组装 M0 的 8 项清单（设计 §4.3；不改判任何清理语义）。
 
     ``retention`` 提供 6 个 ``*_scope`` 方法（与 ``cleanup_once`` 同源）；
-    ``staged`` / ``sessions`` / ``dump`` 由本模块包装既有服务方法。
+    ``staged`` / ``sessions`` 由本模块包装既有服务方法。
     """
 
     # M3：每个闭包把 ``dry_run`` 透传到对应 scope / 底层删除函数；筛选共用、
@@ -347,9 +311,6 @@ def build_items(
         purged = await sessions.purge_expired(dry_run=dry_run)
         return ItemReport(deleted=purged)
 
-    async def dump(moment: datetime, dry_run: bool) -> ItemReport:
-        return await dump_cleanup(config, settings, audit, moment, dry_run=dry_run)
-
     return (
         CleanupItem("jobs", "both", RETENTION_JOBS_DAYS_KEY, RETENTION_JOBS_DAYS_DEFAULT,
                     "status IN ('running','pending') 永不删", jobs),
@@ -367,6 +328,4 @@ def build_items(
                     RETENTION_SITE_RESTORE_RUNS_DAYS_DEFAULT,
                     "status IN ('running','pending') 永不删", site_restore_runs),
         CleanupItem("sessions", "db", None, 0, "expires_at 校验", session_rows),
-        CleanupItem("dump", "disk", DUMP_RETENTION_DAYS_KEY, DUMP_RETENTION_DAYS_DEFAULT,
-                    None, dump, in_daily_run=False),
     )

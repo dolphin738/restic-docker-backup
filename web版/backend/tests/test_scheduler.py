@@ -28,10 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from test_state_machine import BACKUP_LINES, FakeRestic, await_job, insert_job
@@ -41,7 +39,6 @@ from app.constants import (
     BEHAVIOR_CHECK_SUBSET_DENOMINATOR_KEY,
     BEHAVIOR_MONTHLY_FULL_DAY_KEY,
     BEHAVIOR_MONTHLY_FULL_ENABLED_KEY,
-    DUMP_RETENTION_DAYS_KEY,
 )
 from app.db.database import Database
 from app.db.repositories.audit_repo import AuditRepo
@@ -1082,12 +1079,11 @@ async def test_mount_maintenance_jobs_is_idempotent(tmp_path):
         job for job in scheduler._scheduler.get_jobs() if str(job.id).startswith("maintenance-")
     ]
     # 只断言集合（排序后清单）：get_jobs 的顺序是 MemoryJobStore 按 next_run_time
-    # 排序的实现细节——两个 cron（03:40 / 03:50 UTC）在每天 03:41–03:50 UTC 之间会因
+    # 排序的实现细节——固定时刻与整点会话清理在跨点窗口内会因
     # retention 翻到明天而互换先后；断言固定顺序 = 每天十分钟窗口内必挂的时间依赖
     # flaky（2026-10-17 实测复现：UTC 03:41 跑全套即挂）。本用例的意图是「恒挂载且
     # 不堆积」，集合等价即覆盖。
     assert sorted(str(job.id) for job in maintenance) == [
-        "maintenance-dump-cleanup",
         "maintenance-retention",
         "maintenance-sessions",  # M0：过期会话行每小时清理
     ]
@@ -1138,7 +1134,6 @@ async def test_fire_retention_isolates_exceptions(tmp_path, caplog):
 # 维护域 job id（与实现同源；挂载/摘除断言的口径）
 CHECK_SAMPLE_ID = "maintenance-check-sample"
 CHECK_FULL_ID = "maintenance-check-full"
-DUMP_CLEANUP_ID = "maintenance-dump-cleanup"
 
 
 def _maintenance_job_ids(scheduler: SchedulerService) -> set[str]:
@@ -1307,45 +1302,6 @@ async def test_fire_check_isolates_exceptions(tmp_path, caplog, monkeypatch):
         await scheduler._fire_check("sample")  # 不得抛异常  # noqa: SLF001
 
     assert "调度提交 check 失败" in caplog.text
-    await db.close()
-
-
-# ---------------------------------------------------------------- 10. dump 产物清理维护域（T05 R-019，批次 B）
-
-
-async def test_fire_dump_cleanup_purges_expired_files(tmp_path):
-    """清理兜底：dump_dir 内超期产物删除、保留期内文件与目录外的文件原样保留。"""
-    db, scheduler, _, _, config_repo, _ = await make_scheduler(tmp_path)
-    dump_dir = scheduler._settings.dump_dir  # noqa: SLF001
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    stale = dump_dir / "appdb-job-old-20260101T000000Z.sql"
-    stale.write_bytes(b"stale")
-    fresh = dump_dir / "appdb-job-new-20990101T000000Z.sql"
-    fresh.write_bytes(b"fresh")
-    os.utime(stale, (1_000_000_000, 1_000_000_000))  # 2001 年 → 远超 7 天保留
-    outside = scheduler._settings.data_dir + "/outside.sql"  # noqa: SLF001
-    Path(outside).write_bytes(b"keep")
-
-    await scheduler._fire_dump_cleanup()  # noqa: SLF001
-
-    assert not stale.exists()
-    assert fresh.exists()
-    assert Path(outside).exists()
-    await db.close()
-
-
-async def test_fire_dump_cleanup_noop_when_retention_zero(tmp_path):
-    """retention_days=0 = 不启用（fail-safe）：文件原样保留。"""
-    db, scheduler, _, _, config_repo, _ = await make_scheduler(tmp_path)
-    await config_repo.set(DUMP_RETENTION_DAYS_KEY, "0")
-    dump_dir = scheduler._settings.dump_dir  # noqa: SLF001
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    keep = dump_dir / "old.sql"
-    keep.write_bytes(b"keep")
-
-    await scheduler._fire_dump_cleanup()  # noqa: SLF001
-
-    assert keep.exists()
     await db.close()
 
 

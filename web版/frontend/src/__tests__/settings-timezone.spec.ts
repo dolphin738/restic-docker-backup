@@ -39,7 +39,7 @@ vi.mock('@/api/config', () => ({
 vi.mock('@/api/settings', () => ({
   getCacheUsage: vi.fn(async () => ({ size_bytes: 0, items_count: 0, path: '', measured_at: '', truncated: false })),
   clearCache: vi.fn(async () => ({ ok: true })),
-  saveDumpBehaviorConfig: vi.fn(async (patch: Record<string, string | null>) => {
+  saveConfigPatch: vi.fn(async (patch: Record<string, string | null>) => {
     mocks.savedPatches.push(patch)
     return { ok: true }
   }),

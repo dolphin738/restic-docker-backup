@@ -5,7 +5,7 @@
  * 「未配置」——后者会让用户去重录凭据，而真正的问题是口令文件。
  * 三态判定优先级：degraded → has_value → 未配置。
  *
- * 两个分区（dump 密码 / metrics 令牌）都通读 ConfigItem.degraded，此处分别挂载断言。
+ * metrics 令牌分区通读 ConfigItem.degraded，此处挂载断言。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +16,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
 
-import SectionDump from '@/pages/settings/sections/SectionDump.vue'
 import SectionMetrics from '@/pages/settings/sections/SectionMetrics.vue'
 import type { ConfigItem, ConfigResponse } from '@/api/types'
 import enUS from '@/i18n/locales/en-US'
@@ -61,32 +60,6 @@ describe('凭据「失效」三态（degraded 渲染护栏）', () => {
     vi.restoreAllMocks()
   })
 
-  it('dump 口令：degraded 时显示「失效」而不是「未配置」', async () => {
-    stubConfig([
-      item('dump.password', { degraded: true, reason: '密钥源 default 的口令文件缺失或不可读，该键无法解密' }),
-    ])
-    const w = mountSection(SectionDump)
-    await flushPromises()
-    const texts = badgeTexts(w)
-    expect(texts).toContain(zhCN.settings.dump.passwordDegraded)
-    expect(texts).not.toContain(zhCN.settings.dump.passwordUnset)
-    w.unmount()
-  })
-
-  it('dump 口令：未失效且未配置 → 「未配置」；已配置 → 「已配置」', async () => {
-    stubConfig([item('dump.password', { set: false })])
-    let w = mountSection(SectionDump)
-    await flushPromises()
-    expect(badgeTexts(w)).toContain(zhCN.settings.dump.passwordUnset)
-    w.unmount()
-
-    stubConfig([item('dump.password', { set: true })])
-    w = mountSection(SectionDump)
-    await flushPromises()
-    expect(badgeTexts(w)).toContain(zhCN.settings.dump.passwordSet)
-    w.unmount()
-  })
-
   it('metrics 令牌：degraded 时显示「失效」而不是「未设置」', async () => {
     stubConfig([item('metrics.token', { degraded: true, reason: '密钥源 default 的口令文件与密文不匹配，该键无法解密' })])
     const w = mountSection(SectionMetrics)
@@ -107,11 +80,9 @@ describe('凭据「失效」三态（degraded 渲染护栏）', () => {
     w.unmount()
   })
 
-  it('中英文案键齐备：三个新键在 en-US 与 zh-CN 同名存在且非空', () => {
+  it('中英文案键齐备：degraded 文案在 en-US 与 zh-CN 同名存在且非空', () => {
     expect(zhCN.repo.credDegraded).toBeTruthy()
     expect(enUS.repo.credDegraded).toBeTruthy()
-    expect(zhCN.settings.dump.passwordDegraded).toBeTruthy()
-    expect(enUS.settings.dump.passwordDegraded).toBeTruthy()
     expect(zhCN.settings.metrics.tokenDegraded).toBeTruthy()
     expect(enUS.settings.metrics.tokenDegraded).toBeTruthy()
   })

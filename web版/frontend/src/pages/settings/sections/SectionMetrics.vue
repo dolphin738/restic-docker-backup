@@ -2,7 +2,7 @@
 /**
  * 设置 · Prometheus 指标分区（R-024 / P3-B；候选 6 拆分）。
  *
- * 抓取令牌三态（同 dump.password 先例）：已设 + 清除 + 改新值，不清空即不变。
+ * 抓取令牌三态（沿用凭据三态先例）：已设 + 清除 + 改新值，不清空即不变。
  */
 
 import { useQuery } from '@tanstack/vue-query'
@@ -22,7 +22,7 @@ import {
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getConfig } from '@/api/config'
-import { saveDumpBehaviorConfig } from '@/api/settings'
+import { saveConfigPatch } from '@/api/settings'
 import PasswordInput from '@/components/PasswordInput.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { useConfigPatch } from '@/composables/useConfigPatch'
@@ -32,7 +32,7 @@ const message = useMessage()
 
 const configQuery = useQuery({ queryKey: ['config', 'settings-page'], queryFn: getConfig })
 
-/** 令牌三态（同 dump.password 先例）：读取回 *_set 布尔；清除提交空串、输入新值提交原文。
+/** 令牌三态（沿用凭据三态先例）：读取回 *_set 布尔；清除提交空串、输入新值提交原文。
  * 后端只存 SHA-256 硬哈希——设置后不可读，遗失需重新生成。 */
 const metricsTokenSet = ref(false)
 /** 失效态（degraded 三态之一）：凭据源读不出来时 has_value=false 但不得当作「未设置」。 */
@@ -55,7 +55,7 @@ watch(configQuery.data, (data) => {
 const metricsTokenDirty = computed(() => metricsTokenClear.value || metricsTokenInput.value !== '')
 
 const metricsPatch = useConfigPatch({
-  submit: saveDumpBehaviorConfig,
+  submit: saveConfigPatch,
   successMessage: () => t('settings.metrics.saved'),
   notify: (text) => message.success(text),
   refetch: () => configQuery.refetch(),

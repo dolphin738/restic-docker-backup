@@ -651,7 +651,7 @@ async def rotate_repo_key(
     reencrypt_pairs: list[tuple[str, str]] = []
     crypto = request.app.state.crypto_provider.for_repo(payload.repo_id)
     # 收集范围问 crypto.keys_of（键归属单一出口）：含归属该仓库的全局敏感键——
-    # dump.password / notify.* / metrics.token 恒由 default 实例加密，只匹配
+    # notify.* / metrics.token 恒由 default 实例加密，只匹配
     # cred.<repo>. 前缀会把它们漏掉（轮换 default 后永久不可解）。
     raw_rows = await config_repo.list_all_raw()
     owned = keys_of(payload.repo_id, (row.key for row in raw_rows))
