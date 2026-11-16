@@ -14,9 +14,9 @@ import os
 from pathlib import Path
 
 import pytest
+from _test_helpers import make_job_runner_env
 
 from app.constants import AUDIT_COPY_RUN, MIRROR_REPO_IDS_MAX
-from app.db.database import Database
 from app.db.repositories.audit_repo import AuditRepo
 from app.db.repositories.job_repo import JobRepo
 from app.db.repositories.repo_repo import ReposRepo
@@ -26,7 +26,6 @@ from app.services.job_runner import JobRunner
 from app.services.parser import OutputParser
 from app.services.restic import ResticCmd, WhitelistArgs
 from app.services.task_service import TaskService, _normalize_mirror_ids
-from app.settings import Settings
 
 _BASE_PAYLOAD = {
     "name": "镜像任务",
@@ -145,10 +144,7 @@ class _FakeRestic:
 async def _make_mirror_runner(tmp_path, *, mirror_ids, backup_exit=0, copy_exit=0):
     # 口令文件根目录须指向临时区（默认是容器路径 /data/repos，本机不存在）
     os.environ["PASSFILE_ROOT"] = str(tmp_path / "repos")
-    db = Database(tmp_path / "jobs.db")
-    await db.connect()
-    settings = Settings(data_dir=str(tmp_path))
-    settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    db, settings = await make_job_runner_env(tmp_path)
     task_repo = TaskRepo(db)
     service = TaskService(task_repo, settings)
     task = await task_repo.create(

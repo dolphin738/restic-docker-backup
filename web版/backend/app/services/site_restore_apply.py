@@ -865,13 +865,8 @@ async def apply_site_restore(
         )
 
         # 机器闸门③：未触碰面 sha256 前后对比
-        after_digest = await repo.untouched_digest(write_set)
-        report.untouched_ok = before_digest == after_digest
-        if not report.untouched_ok:
-            raise InternalError(
-                "域外零触碰校验失败：未选单元的数据发生了变化",
-                data={"reason": "untouched_changed"},
-            )
+        await site_restore_cleanup.assert_untouched(repo, write_set, before_digest)
+        report.untouched_ok = True
 
         # 逐单元 verify（repo 含「能连上仓库」；admin 只比 password_hash 字符串）
         # B1-5：开始/结束各落库一次 report_json，让 E77 SSE / 刷新续看能读到中间态。
@@ -931,12 +926,7 @@ async def apply_site_restore(
         )
         # M1：淘汰改走编排层——同一个 rmtree 出口之外埋 restore_point.purge
         # 审计；非周期路径只按代数淘汰，manual / marked 一律跳过。
-        await site_restore_cleanup.evict_points(
-            settings=settings,
-            audit=getattr(app.state, "audit", None),
-            config=getattr(app.state, "config_repo", None),
-            periodic=False,
-        )
+        await site_restore_cleanup.evict_after_write(app)
         # P1-2：暂存包 / plan 条目的清理移到 finally，覆盖**所有**终态（见下方）。
 
         # 热生效（逐个钩子独立 try，一个失败不拖垮其余）；B1-4：真清了会话才回 logged_out

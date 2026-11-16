@@ -17,9 +17,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from conftest import ORIGIN, finish_bootstrap
+from _test_helpers import create_backup_task, patch_run_json
+from conftest import finish_bootstrap
 
-from app.services.restic import ProbeResult
 from app.services.snapshot_catalog import invalidate_snapshot_catalog
 
 SNAPSHOT_A = "a" * 64
@@ -54,22 +54,12 @@ def _snapshot_line(snapshot_id: str, tags: list[str]) -> str:
 def _patch_run_json(ns, *, lines: list[str], exit_code: int = 0) -> list[list[str]]:
     """替身 run_json：记录 argv 供「只跑一次」断言。返回 argv 收集器。"""
     argv_log: list[list[str]] = []
-
-    async def _run_json(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        argv_log.append(list(argv))
-        return ProbeResult(exit_code=exit_code, lines=list(lines), truncated=False)
-
-    ns.app.state.restic.run_json = _run_json
+    patch_run_json(ns, lines=lines, exit_code=exit_code, argv_log=argv_log)
     return argv_log
 
 
 async def _create_task(ns, **overrides) -> dict:
-    """经 API 创建任务并返回响应体（缺省最小合法负载）。"""
-    payload = {"name": "每日全量", "sources": ["/etc"]}
-    payload.update(overrides)
-    resp = await ns.client.post("/api/repos/default/backup-tasks", json=payload, headers=ORIGIN)
-    assert resp.status_code == 201, resp.text
-    return resp.json()
+    return await create_backup_task(ns, **overrides)
 
 
 async def _insert_terminal_backup(

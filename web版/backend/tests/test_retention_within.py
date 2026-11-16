@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from _test_helpers import make_job_runner_env
 
 from app.db.database import Database
 from app.db.repositories.audit_repo import AuditRepo
@@ -335,10 +336,7 @@ class _FakeRestic:
 
 
 async def make_runner(tmp_path) -> tuple[Database, JobRunner, JobRepo, TaskRepo]:
-    db = Database(tmp_path / "jobs.db")
-    await db.connect()
-    settings = Settings(data_dir=str(tmp_path))
-    settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    db, settings = await make_job_runner_env(tmp_path)
     task_repo = TaskRepo(db)
     fake = _FakeRestic()
     runner = JobRunner(

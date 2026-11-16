@@ -11,17 +11,14 @@
  * 断言走 DOM 文案（i18n zh-CN）+ 结构类 `.wizard__paused-alert`，不依赖组件内部变量名。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NConfigProvider, NDialogProvider, NMessageProvider, NSwitch } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h, nextTick } from 'vue'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { NSwitch } from 'naive-ui'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import TaskWizard from '@/components/TaskWizard.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   /** 被编辑任务的 enabled 态（本规格的判定源）。 */
@@ -84,34 +81,21 @@ vi.mock('@/api/repo', () => ({
 }))
 
 async function mountWizard() {
-  const router = createRouter({
-    history: createMemoryHistory(),
+  const wrapper = mountPageWithProviders({
+    component: TaskWizard,
+    props: { taskId: 1 },
+    // 向导自身用 router-link 跳转，须给一条命名的空路由
     routes: [{ path: '/', component: { template: '<div />' } }],
-  })
-  const wrapper = mount(
-    h(
-      NConfigProvider,
-      { themeOverrides: lightThemeOverrides },
-      {
-        default: () =>
-          h(NDialogProvider, null, {
-            default: () => h(NMessageProvider, null, { default: () => h(TaskWizard, { taskId: 1 }) }),
-          }),
-      },
-    ),
-    {
-      global: {
-        plugins: [createPinia(), i18n, [VueQueryPlugin, { queryClient: new QueryClient() }], router],
-      },
-    },
-  )
+    // 向导的确认/提示走 useDialog + useMessage
+    wrapDialog: true,
+  }).wrapper
   await flushPromises()
   await nextTick()
   return wrapper
 }
 
 /** 用键盘数字键跳步（与向导的 a11y 直达语义同路径，避免依赖 naive Steps 的内部点击结构）。 */
-async function gotoStep(wrapper: ReturnType<typeof mount>, key: string): Promise<void> {
+async function gotoStep(wrapper: VueWrapper, key: string): Promise<void> {
   const nav = wrapper.element.querySelector('.wizard__steps-nav')
   expect(nav).not.toBeNull()
   nav!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
@@ -197,7 +181,7 @@ describe('TaskWizard 步骤切换渲染护栏', () => {
   })
 
   /** 仅统计「真正挂在 DOM 上」的 ScheduleRetentionForm 个数（含被泄漏的副本）。 */
-  function scheduleFormCount(w: ReturnType<typeof mount>): number {
+  function scheduleFormCount(w: VueWrapper): number {
     return w.element.querySelectorAll('.schedule-form__summary').length
   }
 
@@ -244,7 +228,7 @@ describe('TaskWizard 第④步保留档位汉化 + 调度方式下拉', () => {
   })
 
   /** 仅取档位小标签（输入框上方 depth-3 文案），不含区块标题与占位符。 */
-  function keepLabels(w: ReturnType<typeof mount>): string[] {
+  function keepLabels(w: VueWrapper): string[] {
     const nodes = w.element.querySelectorAll('.schedule-form__keep-label') as NodeListOf<Element>
     return Array.from(nodes).map((el) => el.textContent?.trim() ?? '')
   }

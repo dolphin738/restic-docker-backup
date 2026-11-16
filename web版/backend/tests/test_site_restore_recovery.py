@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 from conftest import ORIGIN, finish_bootstrap
 
 from app.auth.session import SessionService, hash_token
@@ -50,15 +51,7 @@ class _Scheduler:
 
 
 def _settings(tmp_path: Path, *, passfile_root: Path | None = None) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(passfile_root or (tmp_path / "repos")),
-        rclone_config=str(tmp_path / "rclone.conf"),
-        site_pack_stage_ttl_seconds=1800,
-        site_plan_ttl_seconds=900,
-        site_pack_max_bytes=64 * 1024 * 1024,
-        site_restore_keep_count=3,
-    )
+    return make_site_settings(tmp_path, rclone_config=tmp_path / "rclone.conf", passfile_root=passfile_root)
 
 
 @pytest.fixture(autouse=True)

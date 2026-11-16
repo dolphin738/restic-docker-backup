@@ -498,7 +498,7 @@ onMounted(() => {
             :disabled="historyQuery.isFetching.value"
             @update:page="(value: number) => (historyPage = value)"
           >
-            <template #prefix>{{ t('jobs.historyTotal', { n: historyTotal }) }}</template>
+            <template #prefix>{{ t('common.totalCount', { n: historyTotal }) }}</template>
           </n-pagination>
         </n-space>
         <n-text v-if="!historyQuery.isFetching.value && historyRows.length === 0" depth="3">

@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.constants import (
     AUDIT_RESTORE_POINT_PURGE,
@@ -49,12 +50,7 @@ _RECENT = utc_iso(NOW - timedelta(days=1))
 
 
 def _settings(tmp_path) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        rclone_config=str(tmp_path / "rclone.conf"),
-        site_restore_keep_count=3,
-    )
+    return make_site_settings(tmp_path, rclone_config=tmp_path / "rclone.conf")
 
 
 async def _env(tmp_path):

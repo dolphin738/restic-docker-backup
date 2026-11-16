@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 import pytest
+from _test_helpers import create_backup_task
 from conftest import ORIGIN, finish_bootstrap
 
 # ---------------------------------------------------------------- 测试替身（E36 dry-run）
@@ -76,12 +77,7 @@ def _patch_restic_spawn(ns, lines: list[str], exit_code: int = 0):
 
 
 async def _create_task(ns, **overrides) -> dict:
-    """经 API 创建任务并返回响应体（缺省最小合法负载）。"""
-    payload = {"name": "每日全量", "sources": ["/etc"]}
-    payload.update(overrides)
-    resp = await ns.client.post("/api/repos/default/backup-tasks", json=payload, headers=ORIGIN)
-    assert resp.status_code == 201, resp.text
-    return resp.json()
+    return await create_backup_task(ns, **overrides)
 
 
 async def _insert_job(ns, job_id: str, status: str, *, task_id: int | None = None) -> None:

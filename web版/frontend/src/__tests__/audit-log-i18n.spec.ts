@@ -7,17 +7,14 @@
  *    更不能把原文吞掉——审计是排障依据，丢了原文等于留痕失效）。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import { NConfigProvider, NDataTable, NMessageProvider, NSelect } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h, type Component } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { NDataTable, NSelect } from 'naive-ui'
+import { type Component } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AuditPage from '@/pages/audit/index.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   items: [] as Array<Record<string, unknown>>,
@@ -35,20 +32,9 @@ vi.mock('@/api/audit', () => ({
   listAuditArchives: vi.fn(async () => []),
 }))
 
+// 审计页导出按钮的完成提示走 useMessage（R-020 裁决落地），故经共用宿主包 NMessageProvider
 function mountPage(component: Component) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component }],
-  })
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    // 审计页导出按钮的完成提示走 useMessage（R-020 裁决落地），须有 provider 包裹
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(component) }) },
-    global: {
-      plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router],
-    },
-  })
+  return mountPageWithProviders({ component }).wrapper
 }
 
 beforeEach(() => {

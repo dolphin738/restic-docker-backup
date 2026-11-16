@@ -15,32 +15,13 @@ import json
 from pathlib import Path
 
 import pytest
+from _test_helpers import install_fake_spawn, passfile_path
 from conftest import ORIGIN, finish_bootstrap
 
 from app.constants import AUDIT_REPO_REBUILD
 from app.errors import ValidationError
 from app.services import repo_lifecycle as repo_lifecycle_mod
 from app.services.env_sync import load_credentials
-
-
-class _FakeProc:
-    """restic 替身进程：init 恒成功（lines 空转）。"""
-
-    def __init__(self, _log_path: Path, exit_code: int = 0) -> None:
-        self._exit_code = exit_code
-
-    async def lines(self):  # noqa: ANN202
-        return
-        yield  # pragma: no cover
-
-    async def wait(self) -> int:
-        return self._exit_code
-
-    def terminate(self) -> None:  # pragma: no cover
-        pass
-
-    def kill(self) -> None:  # pragma: no cover
-        pass
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +35,7 @@ def _reset_repo_status_cache():
 
 
 def _passfile(ns, repo_id: str) -> Path:
-    return ns.app.state.settings.passfile_path(repo_id)
+    return passfile_path(ns, repo_id)
 
 
 async def _seed_repo(ns, tmp_path: Path, repo_id: str = "rb1", url: str | None = None) -> Path:
@@ -77,10 +58,7 @@ async def test_rebuild_non_default_repo_succeeds(app_client, tmp_path):
     await finish_bootstrap(ns)
     data_dir = await _seed_repo(ns, tmp_path)
 
-    async def _fake_spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
-        return _FakeProc(Path(log_path), 0)
-
-    ns.app.state.restic.spawn = _fake_spawn  # type: ignore[assignment]
+    install_fake_spawn(ns)
 
     resp = await ns.client.post(
         "/api/repos/rb1/rebuild", json={"password": "brand-new-pw"}, headers=ORIGIN
@@ -134,10 +112,7 @@ async def test_rebuild_default_keeps_other_repo_credentials(app_client, tmp_path
     await _seed_repo(ns, tmp_path, repo_id="rb1")
     await _seed_repo(ns, tmp_path, repo_id="rb2")
 
-    async def _fake_spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
-        return _FakeProc(Path(log_path), 0)
-
-    ns.app.state.restic.spawn = _fake_spawn  # type: ignore[assignment]
+    install_fake_spawn(ns)
 
     resp = await ns.client.post(
         "/api/repos/default/rebuild", json={"password": "brand-new-default-pw"}, headers=ORIGIN
@@ -159,10 +134,7 @@ async def test_rebuild_generates_password_when_absent(app_client, tmp_path):
     await finish_bootstrap(ns)
     await _seed_repo(ns, tmp_path, repo_id="rb2")
 
-    async def _fake_spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
-        return _FakeProc(Path(log_path), 0)
-
-    ns.app.state.restic.spawn = _fake_spawn  # type: ignore[assignment]
+    install_fake_spawn(ns)
 
     resp = await ns.client.post("/api/repos/rb2/rebuild", json={}, headers=ORIGIN)
     assert resp.status_code == 200, resp.text

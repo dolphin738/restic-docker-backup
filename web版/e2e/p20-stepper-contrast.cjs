@@ -10,7 +10,7 @@
  */
 const path = require('node:path');
 const fs = require('node:fs');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs, installRouteStub } = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:5173';
 const OUT = outDir('p20-contrast');
@@ -18,8 +18,7 @@ const OUT = outDir('p20-contrast');
 const SNAPSHOT_ID = 'c'.repeat(64);
 const HOST_ROOT = '/srv/data';
 
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos': [
     {
       id: 'default', name: '默认仓库', type: 'local', url: '/repo', host_tag: null,
@@ -50,7 +49,7 @@ const STUBS = {
   '/api/restore/preview': {
     items: [], overwrite_count: 0, total_bytes: 0, truncated: false, next_cursor: null,
   },
-};
+});
 
 /** 注入页内的对比度计算（在浏览器上下文执行）。 */
 const MEASURE = `(() => {
@@ -128,10 +127,7 @@ const MEASURE = `(() => {
   page.on('pageerror', (err) => errors.push(String(err)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const stub = STUBS[new URL(route.request().url()).pathname];
-    await route.fulfill(stub ? { json: stub } : { json: {} });
-  });
+  await installRouteStub(page, STUBS);
 
   const report = {};
   // 四个向导面：恢复向导 / 任务向导 / 首启引导 / 三步确认门（P20 统一后应同款）

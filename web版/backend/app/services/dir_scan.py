@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 from pathlib import Path
 
 from app.errors import ForbiddenError, NotFoundError
+from app.utils.cursor import b64_decode_text, b64_encode_text
 
 # 单层扫描是纯阻塞 IO（os.listdir + stat），统一丢线程池
 _scan_lock_note = "调用方应经 asyncio.to_thread 调用 scan_dir"
@@ -68,7 +68,7 @@ def cursor_index(entries: list[tuple[str, str]], cursor: str | None) -> int:
     if not cursor:
         return 0
     try:
-        decoded = base64.urlsafe_b64decode(cursor.encode()).decode("utf-8")
+        decoded = b64_decode_text(cursor)
     except Exception:  # noqa: BLE001 - 游标损坏直接从头返回，不报错
         return 0
     for index, (name, _) in enumerate(entries):
@@ -79,4 +79,4 @@ def cursor_index(entries: list[tuple[str, str]], cursor: str | None) -> int:
 
 def encode_cursor(name: str) -> str:
     """把末条目名编码为不透明游标。"""
-    return base64.urlsafe_b64encode(name.encode("utf-8")).decode("utf-8")
+    return b64_encode_text(name)

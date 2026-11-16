@@ -7,6 +7,8 @@ export default {
     loading: '加载中…',
     retry: '重试',
     close: '关闭',
+    // 分页条「共 N 条」唯一文案（审查清单 P2-16：history/snap/audit 三页共用）
+    totalCount: '共 {n} 条',
     copy: '复制',
     copied: '已复制到剪贴板',
     copyFailed: '复制失败，请手动选中复制',
@@ -1078,7 +1080,6 @@ export default {
     colSummary: '摘要',
     colActions: '操作',
     historyEmpty: '没有符合条件的任务记录',
-    historyTotal: '共 {n} 条',
     historyLimitNote: '历史视图缺省不过滤，请组合条件查询；单页 {n} 条（服务端上限 500）。进行中任务请切到「进行中」视图。',
     type: {
       backup: '备份',
@@ -1124,7 +1125,6 @@ export default {
   },
   snap: {
     /** 分页条前缀：与审计页 / 任务历史页同形态（共 N 条）。 */
-    total: '共 {n} 条',
     archivedView: '正在查看归档仓库「{id}」的快照（只读）：恢复入口已关闭，如需还原请先到归档页恢复该仓库。',
     id: '快照 ID',
     task: '任务',
@@ -2060,7 +2060,6 @@ export default {
     },
     value: { yes: '是', no: '否' },
     empty: '没有符合条件的审计记录',
-    total: '共 {n} 条',
   },
   errors: {
     VALIDATION_ERROR: '参数校验失败',

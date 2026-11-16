@@ -711,7 +711,7 @@ async function applyTag(): Promise<void> {
             :disabled="snapshotsQuery.isFetching.value"
             @update:page="(value: number) => (page = value)"
           >
-            <template #prefix>{{ t('snap.total', { n: total }) }}</template>
+            <template #prefix>{{ t('common.totalCount', { n: total }) }}</template>
           </n-pagination>
         </n-space>
       </template>

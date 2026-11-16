@@ -12,11 +12,7 @@
  */
 
 import { flushPromises, mount } from '@vue/test-utils'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { NConfigProvider, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ConfirmGate from '@/components/ConfirmGate.vue'
@@ -27,7 +23,7 @@ import RestorePanel from '@/pages/snapshots/restore/panel.vue'
 import SelectFiles from '@/pages/snapshots/restore/select-files.vue'
 import { i18n } from '@/i18n'
 import { useRuntimeStore } from '@/stores/runtime'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   snapshots: [] as Array<Record<string, unknown>>,
@@ -144,22 +140,18 @@ describe('WizardStepper（P9 可跳步步骤条 / P20 全站统一步骤条）',
 /** 挂载恢复面板：抽屉容器在快照页，面板本身与路由无关（useRouter 只服务「前往任务历史」），
  *  故这里只提供 router 插件实例、不渲染路由——面板不再读 route，也就没有「预选读不到」的假通过风险。 */
 async function mountPanel(props: { initialSnapshotId?: string | null } = { initialSnapshotId: 'snap-1' }) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
-  // vue-router 4 的 isReady() 依赖「首次导航已完成」：不 push 会永久 pending，
-  // 表现为每个用例 5s 超时（本次实证），故先导航再等就绪。
+  // 要在 mount 之前取就绪态，必须先 push 再 isReady：isReady() 只在有导航在跑时
+  // resolve，无 push 直接 await 会永久 pending（本次实证，每用例 5s 超时）。
   await router.push('/')
   await router.isReady()
-  const wrapper = mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(RestorePanel, props) }) },
-    global: {
-      plugins: [i18n, pinia, [VueQueryPlugin, { queryClient }], router],
-    },
+  const { wrapper, pinia } = mountPageWithProviders({
+    component: RestorePanel,
+    props,
+    router,
   })
   return { wrapper, router, pinia }
 }

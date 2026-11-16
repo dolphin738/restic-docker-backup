@@ -16,7 +16,7 @@
  */
 const path = require('node:path');
 const fs = require('node:fs');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs, installRouteStub } = require('./harness.cjs');
 
 // API 全量 route stub（无需后端，也无需 host 形态的真实实例）→ 与其余探针同用 :5173。
 // 历史上默认 :5174 是当时开双前端实例的遗留，收编入库时统一（owner 2026-10-26）。
@@ -26,8 +26,7 @@ const OUT = outDir('p17-host');
 const SNAPSHOT_ID = 'c'.repeat(64);
 const HOST_ROOT = '/srv/data';
 
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos': [
     {
       id: 'default', name: '默认仓库', type: 'local', url: '/repo', host_tag: null,
@@ -68,7 +67,7 @@ const STUBS = {
   '/api/restore/preview': {
     items: [], overwrite_count: 0, total_bytes: 0, truncated: false, next_cursor: null,
   },
-};
+});
 
 (async () => {
   const browser = await launch();
@@ -91,10 +90,7 @@ const STUBS = {
     }
   });
 
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const stub = STUBS[new URL(route.request().url()).pathname];
-    await route.fulfill(stub ? { json: stub } : { json: {} });
-  });
+  await installRouteStub(page, STUBS);
 
   const results = {};
   for (const width of [1440, 390]) {

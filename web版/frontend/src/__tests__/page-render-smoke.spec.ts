@@ -11,12 +11,9 @@
  * 这里只断言三行骨架的**结构与顺序**在四卡中同构。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import { NConfigProvider, NMessageProvider, NAutoComplete, NDropdown, NSelect } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h, type Component } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { NAutoComplete, NDropdown, NSelect } from 'naive-ui'
+import { type Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import DashboardPage from '@/pages/dashboard/index.vue'
@@ -26,7 +23,7 @@ import TaskActionsMenu from '@/components/dashboard/TaskActionsMenu.vue'
 import SegmentedTabs from '@/components/dashboard/SegmentedTabs.vue'
 import { i18n } from '@/i18n'
 import zhCN from '@/i18n/locales/zh-CN'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 import { useUiStore } from '@/stores/ui'
 
 /** 可变 mock 数据（vi.hoisted：工厂 hoist 后仍可被测试改写）。 */
@@ -104,26 +101,15 @@ vi.mock('@/api/settings', () => ({
 }))
 
 function mountPage(component: Component) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    history: createMemoryHistory(),
+  return mountPageWithProviders({
+    component,
     routes: [
       // P7 A6：主页「校验备份」提交后跳 `jobs?job=<id>`，宿主必须注册该 name，
       // 否则 push 会 reject（真实 router 里 jobs 路由存在，属测试宿主缺口而非产品缺陷）。
       { path: '/jobs', name: 'jobs', component: { template: '<div class="stub-jobs" />' } },
       { path: '/:pathMatch(.*)*', component },
     ],
-  })
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: {
-      default: () =>
-        h(NMessageProvider, null, { default: () => h(component) }),
-    },
-    global: {
-      plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router],
-    },
-  })
+  }).wrapper
 }
 
 beforeEach(() => {

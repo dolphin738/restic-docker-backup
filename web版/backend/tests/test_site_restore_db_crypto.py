@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.db.database import Database
 from app.db.repositories.config_repo import ConfigRepo
@@ -37,12 +38,7 @@ ADMIN_HASH = "$argon2id$v=19$m=65536,t=3,p=4$admin-hash-S1-7"
 
 
 def _settings(tmp_path: Path) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        rclone_config=str(tmp_path / "rclone.conf"),
-        site_restore_keep_count=3,
-    )
+    return make_site_settings(tmp_path, rclone_config=tmp_path / "rclone.conf")
 
 
 async def _real_point(tmp_path: Path) -> tuple[Settings, str, dict, dict]:

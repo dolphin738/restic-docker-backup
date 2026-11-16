@@ -12,18 +12,14 @@
  * 不渲染（v-if），各用例须先点分段条切到时区分区再断言。
  */
 
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import { NConfigProvider, NMessageProvider, NSelect } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { NSelect } from 'naive-ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SettingsPage from '@/pages/settings/index.vue'
 import { formatDateTime, setDisplayTimezone } from '@/utils/datetime'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   configItems: [] as Array<Record<string, unknown>>,
@@ -96,16 +92,7 @@ async function showSection(w: VueWrapper, titleKey: string): Promise<void> {
 }
 
 function mountPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: SettingsPage }],
-  })
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(SettingsPage) }) },
-    global: { plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router] },
-  })
+  return mountPageWithProviders({ component: SettingsPage }).wrapper
 }
 
 beforeEach(() => {

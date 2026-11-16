@@ -11,19 +11,15 @@
  * - 失败时三个动作共用 `archive.opFailed` 文案（错误呈现一致）。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import { NConfigProvider, NInputNumber, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { NInputNumber } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ArchivePage from '@/pages/archive/index.vue'
 import ConfirmGate from '@/components/ConfirmGate.vue'
 import SegmentedTabs from '@/components/dashboard/SegmentedTabs.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const mocks = vi.hoisted(() => ({
   releaseImpl: (async () => undefined) as () => Promise<void>,
@@ -99,16 +95,7 @@ vi.mock('@/api/repo', () => ({
 }))
 
 function mountPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: ArchivePage }],
-  })
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(ArchivePage) }) },
-    global: { plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router] },
-  })
+  return mountPageWithProviders({ component: ArchivePage }).wrapper
 }
 
 type Host = ReturnType<typeof mountPage>

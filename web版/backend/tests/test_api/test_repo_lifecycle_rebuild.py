@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from _test_helpers import FakeProc
 from conftest import finish_bootstrap
 
 from app.constants import AUDIT_REPO_REBUILD
@@ -19,21 +22,7 @@ def _stub_restic(ns) -> None:
     """让 restic init 恒成功（API 测试里没有真实 restic 二进制）。"""
 
     async def _fake_spawn(argv, log_path, *, env=None):  # noqa: ANN001, ANN202
-        class _FakeProc:
-            async def lines(self):  # noqa: ANN202
-                return
-                yield  # pragma: no cover
-
-            async def wait(self) -> int:
-                return 0
-
-            def terminate(self) -> None:  # pragma: no cover
-                pass
-
-            def kill(self) -> None:  # pragma: no cover
-                pass
-
-        return _FakeProc()
+        return FakeProc(Path(log_path), 0)
 
     ns.app.state.restic.spawn = _fake_spawn  # type: ignore[assignment]
 

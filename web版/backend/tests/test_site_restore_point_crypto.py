@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.errors import CredentialDecryptError, CredentialKeyUnavailableError
 from app.services import restore_fs
@@ -21,11 +22,13 @@ CONF = b"[gdrive]\ntype = drive\ntoken = another-secret\n"
 FILES = {"default/password": SECRET, "rclone.conf": CONF, "absent.bin": None}
 
 
-def _settings(tmp_path: Path) -> SimpleNamespace:
+def _settings(tmp_path: Path):
+    # 该文件只测 restore_fs 纯函数，Settings 的派生属性用不上，沿用 SimpleNamespace 形态。
+    s = make_site_settings(tmp_path)
     return SimpleNamespace(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        site_restore_keep_count=3,
+        data_dir=s.data_dir,
+        passfile_root=s.passfile_root,
+        site_restore_keep_count=s.site_restore_keep_count,
     )
 
 

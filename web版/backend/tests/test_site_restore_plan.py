@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import make_site_settings
 
 from app.constants import ERROR_STATUS
 from app.db.repositories.restore_repo import WriteSet
@@ -48,14 +49,7 @@ class _Row(dict):
 
 
 def _settings(tmp_path: Path) -> Settings:
-    return Settings(
-        data_dir=str(tmp_path / "data"),
-        passfile_root=str(tmp_path / "repos"),
-        rclone_config=str(tmp_path / "rclone.conf"),
-        site_pack_stage_ttl_seconds=1800,
-        site_plan_ttl_seconds=900,
-        site_pack_max_bytes=64 * 1024 * 1024,
-    )
+    return make_site_settings(tmp_path, rclone_config=tmp_path / "rclone.conf")
 
 
 class _DB:

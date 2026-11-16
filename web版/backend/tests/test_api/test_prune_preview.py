@@ -13,9 +13,8 @@ restic 探测以 ``run_json`` 替身覆盖（预录真机采集的 0.18.0 dry-ru
 
 from __future__ import annotations
 
+from _test_helpers import patch_run_json
 from conftest import ORIGIN, finish_bootstrap
-
-from app.services.restic import ProbeResult
 
 # restic 0.18.0 prune --dry-run 真机采集（dev 仓库，2026-10-25）：
 # 被删快照与保留快照共享 tree、源为空目录 → restic 结论确实是「没有可回收数据」。
@@ -53,12 +52,7 @@ DIRTY_LINES = [
 def _patch_run_json(ns, *, lines: list[str], exit_code: int = 0) -> list[list[str]]:
     """替身 run_json：记录 argv 供只读断言。返回 argv 收集器。"""
     argv_log: list[list[str]] = []
-
-    async def _run_json(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        argv_log.append(list(argv))
-        return ProbeResult(exit_code=exit_code, lines=list(lines), truncated=False)
-
-    ns.app.state.restic.run_json = _run_json
+    patch_run_json(ns, lines=lines, exit_code=exit_code, argv_log=argv_log)
     return argv_log
 
 

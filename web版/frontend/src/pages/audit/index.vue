@@ -399,7 +399,7 @@ async function onSaveRetention(): Promise<void> {
               :disabled="auditQuery.isFetching.value"
               @update:page="(value: number) => (page = value)"
             >
-              <template #prefix>{{ t('audit.total', { n: total }) }}</template>
+              <template #prefix>{{ t('common.totalCount', { n: total }) }}</template>
             </n-pagination>
           </n-space>
           <n-text v-if="!auditQuery.isFetching.value && rows.length === 0 && !errorText" depth="3">

@@ -28,11 +28,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from _test_helpers import patch_restore_run_json
 from conftest import ORIGIN, finish_bootstrap
 
 from app.constants import INPLACE_RESTORE_TARGET_ROOT, TERMINAL_JOB_STATUSES
 from app.services import compare as compare_module
-from app.services.restic import ProbeResult
 from app.utils.time import parse_iso
 
 SNAPSHOT_ID = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
@@ -115,13 +115,16 @@ def _ls_lines(names: list[str], *, size: int, mtime: str) -> list[str]:
 def _patch_run_json(ns, *, snapshot_paths: list[str], names: list[str], size: int = 512,
                     mtime: str = SNAPSHOT_MTIME) -> None:
     """替身 run_json：按 verb 回放 snapshots / ls 输出。"""
-
-    async def _run_json(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
-        verb = "snapshots" if "snapshots" in argv else "ls"
-        lines = [_snapshots_line(snapshot_paths)] if verb == "snapshots" else _ls_lines(names, size=size, mtime=mtime)
-        return ProbeResult(exit_code=0, lines=lines, truncated=False)
-
-    ns.app.state.restic.run_json = _run_json
+    patch_restore_run_json(
+        ns,
+        snapshot_paths=snapshot_paths,
+        names=names,
+        snapshot_id=SNAPSHOT_ID,
+        root=ROOT,
+        hostname="nas",
+        mtime=mtime,
+        size=size,
+    )
 
 
 def _patch_submit(ns) -> list[dict]:

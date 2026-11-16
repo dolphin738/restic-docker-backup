@@ -17,7 +17,7 @@
  * 用法：node p21-restore-pick.cjs [base]
  */
 const path = require('node:path');
-const { launch, outDir } = require('./harness.cjs');
+const { launch, outDir, baseStubs } = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:5173';
 const OUT = outDir('p21-restore-pick');
@@ -43,8 +43,7 @@ const ROOT_FILES = [
   { name: 'data', type: 'dir', path: '/sources/data', display_path: '/data', size: null, mtime: null },
 ];
 
-const STUBS = {
-  '/api/auth/me': { authenticated: true, must_change_password: false, user: 'root' },
+const STUBS = baseStubs({
   '/api/repos': [
     {
       id: 'default',
@@ -67,7 +66,7 @@ const STUBS = {
     deny_prefixes: [],
   },
   '/api/snapshots': { items: SNAPSHOTS, total: SNAPSHOTS.length, next_cursor: null },
-};
+});
 
 async function runTheme(browser, theme) {
   const errors = [];

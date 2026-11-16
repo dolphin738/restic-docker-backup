@@ -13,20 +13,9 @@
  * 一律走 `document.body`（每个用例结束 unmount，避免跨用例残留）。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import {
-  NButton,
-  NConfigProvider,
-  NInput,
-  NInputNumber,
-  NMessageProvider,
-  NPagination,
-  NSelect,
-} from 'naive-ui'
-import { createPinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
+import { NButton, NInput, NInputNumber, NPagination, NSelect } from 'naive-ui'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { previewForget, tagSnapshots } from '@/api/snapshots'
@@ -36,7 +25,7 @@ import { previewPrune } from '@/api/prune'
 import ConfirmGate from '@/components/ConfirmGate.vue'
 import SnapshotsPage from '@/pages/snapshots/index.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 /** 可变 mock 数据 + 调用记录（vi.hoisted：工厂 hoist 后仍可被测试改写）。 */
 const mocks = vi.hoisted(() => ({
@@ -140,7 +129,6 @@ function snapshot(over: Record<string, unknown> = {}): Record<string, unknown> {
 let lastRouter: ReturnType<typeof createRouter> | null = null
 
 function mountPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -150,11 +138,7 @@ function mountPage() {
     ],
   })
   lastRouter = router
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(SnapshotsPage) }) },
-    global: { plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router] },
-  })
+  return mountPageWithProviders({ component: SnapshotsPage, router }).wrapper
 }
 
 /** 设筛选草稿 + 点「应用筛选」（筛选是 draft 模式，改下拉本身不触发查询）。 */

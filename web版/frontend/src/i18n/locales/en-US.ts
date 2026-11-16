@@ -7,6 +7,8 @@ export default {
     loading: 'Loading…',
     retry: 'Retry',
     close: 'Close',
+    // Pagination prefix "N records" — single source for history / snapshots / audit pages (audit P2-16)
+    totalCount: '{n} record(s)',
     copy: 'Copy',
     copied: 'Copied to clipboard',
     copyFailed: 'Copy failed — please select and copy manually',
@@ -1093,7 +1095,6 @@ export default {
     colSummary: 'Summary',
     colActions: 'Actions',
     historyEmpty: 'No matching job records',
-    historyTotal: '{n} record(s)',
     historyLimitNote: 'History is unfiltered by default — combine filters to query; {n} rows per page (server cap 500). Use the "Running" tab for in-flight jobs.',
     type: {
       backup: 'Backup',
@@ -1139,7 +1140,6 @@ export default {
   },
   snap: {
     /** Pagination prefix: same shape as the audit / job-history pages. */
-    total: '{n} snapshot(s)',
     archivedView:
       'Viewing snapshots of archived repository "{id}" (read-only): restore is disabled here — restore the repository on the Archive page first.',
     id: 'Snapshot ID',
@@ -2075,7 +2075,6 @@ export default {
     },
     value: { yes: 'Yes', no: 'No' },
     empty: 'No audit records match the filters',
-    total: '{n} record(s)',
   },
   errors: {
     VALIDATION_ERROR: 'Parameter validation failed',

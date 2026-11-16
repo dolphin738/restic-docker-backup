@@ -9,17 +9,12 @@
  * 断言只走 DOM 文案（i18n zh-CN），不依赖组件内部结构。
  */
 
-import { flushPromises, mount } from '@vue/test-utils'
-import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
-import { NConfigProvider, NMessageProvider } from 'naive-ui'
-import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import { h } from 'vue'
+import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RepoPage from '@/pages/repo/index.vue'
 import { i18n } from '@/i18n'
-import { lightThemeOverrides } from '@/theme/tokens'
+import { mountPageWithProviders } from '@/test-utils/mount'
 
 const DONE_PAYLOAD = {
   status: 'success' as const,
@@ -141,16 +136,7 @@ vi.mock('@/composables/useJobStream', async () => {
 })
 
 function mountRepoPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: RepoPage }],
-  })
-  return mount(NConfigProvider, {
-    props: { themeOverrides: lightThemeOverrides },
-    slots: { default: () => h(NMessageProvider, null, { default: () => h(RepoPage) }) },
-    global: { plugins: [i18n, createPinia(), [VueQueryPlugin, { queryClient }], router] },
-  })
+  return mountPageWithProviders({ component: RepoPage }).wrapper
 }
 
 function buttonByText(w: ReturnType<typeof mountRepoPage>, label: string) {
