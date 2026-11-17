@@ -35,6 +35,7 @@ from app.constants import (
     BEHAVIOR_AUTO_INIT_KEY,
     BEHAVIOR_AUTO_UNLOCK_KEY,
     DEFAULT_GROUP_BY,
+    FAILURE_KIND_NOT_INITIALIZED,
     JOB_TYPES,
     MIRROR_REPO_IDS_MAX,
     PASSFILE_STATUS_CONFIGURED,
@@ -64,6 +65,7 @@ from app.services.restic import (
     ResticProcess,
     WhitelistArgs,
     _normalize_duration,
+    failure_kind,
     failure_reason,
     secondary_repo_env,
 )
@@ -1036,12 +1038,9 @@ class JobRunner:
         )
         if probe.exit_code == 0:
             return True
-        joined = "\n".join(probe.lines).lower()
-        not_initialized = any(
-            keyword in joined
-            for keyword in ("unable to open config file", "not initialized", "does not exist")
-        )
-        if not_initialized:
+        # 未初始化判定单一真源在 restic.failure_kind（与 UI failure_kind / _FAILURE_HINTS
+        # 同口径）；此处不再手抄关键词，避免后端两处分类漂移（E4 深化，2026-11-17）。
+        if failure_kind(probe.exit_code, probe.lines) == FAILURE_KIND_NOT_INITIALIZED:
             return False
         logger.warning("仓库初始化探测未定性（退出码 %s），跳过 AUTO_INIT", probe.exit_code)
         return True

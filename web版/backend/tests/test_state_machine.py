@@ -551,6 +551,28 @@ async def test_auto_init_skips_when_initialized(tmp_path):
     await db.close()
 
 
+async def test_auto_init_uses_failure_kind_single_source(tmp_path):
+    """AUTO_INIT 未初始化判定走 restic.failure_kind：覆盖原手抄关键词全部形态 + 超时不误 init。
+
+    E4 深化（2026-11-17）：job_runner 原手抄 3 个关键词，与 failure_kind/_FAILURE_HINTS
+    口径漂移（后者还含 no such bucket）。此测试锁定统一后的行为，并钉住超时(-1)
+    不再被误判为未初始化——超时不该触发 init。
+    """
+    from app.constants import FAILURE_KIND_NOT_INITIALIZED
+    from app.services.restic import failure_kind
+
+    # 纯函数等价基线：原手抄三关键词 + failure_kind 额外覆盖的 no such bucket
+    for words in (
+        ["unable to open config file"],
+        ["not initialized"],
+        ["does not exist"],
+        ["no such bucket"],
+    ):
+        assert failure_kind(1, words) == FAILURE_KIND_NOT_INITIALIZED, words
+    # 超时终止(-1)即使输出含未初始化关键词也不归类为未初始化（不得触发 init）
+    assert failure_kind(-1, ["not initialized"]) != FAILURE_KIND_NOT_INITIALIZED
+
+
 async def test_auto_init_skips_when_probe_inconclusive(tmp_path):
     """探测失败但非「未初始化」（如锁残留）→ 不动（fail-safe，绝不误 init）。"""
     fake = FakeResticWithProbe(
