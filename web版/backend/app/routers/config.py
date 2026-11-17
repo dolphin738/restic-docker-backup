@@ -56,11 +56,10 @@ from app.schemas.api_schemas import (
     ConfigResponse,
     OkResponse,
 )
+from app.services.config_hot_reload import apply_on_save as _apply_on_save  # A6 钩子编排单一出口
 from app.services.crypto import EncryptionState
 from app.services.env_sync import passfile_status
-from app.services.log_control import apply_log_level
 from app.services.metrics import hash_metrics_token
-from app.services.repo_status_cache import invalidate_repo_status_cache
 from app.services.scheduler import TIMEZONE_KEY
 from app.services.time_sync import NTP_BACKUP_KEY, NTP_PRIMARY_KEY, validate_ntp_server
 from app.utils.time import is_valid_timezone
@@ -175,44 +174,10 @@ async def put_config(
 
     # set_many 的 env 覆盖整体拒绝必须先于开关落键/迁移，否则拒绝时开关已改写（半写）
     await repo.set_many(patch)
-    # E30 有 30s 进程内 TTL 缓存：配置刚保存（尤其 repo.url/凭据）时必须失效，
-    # 否则用户保存后点「刷新」拿到的仍是旧状态，误以为"保存了也没连上"。
-    invalidate_repo_status_cache()
-
-    # 时区变更即时生效（E39）：调度触发器按 config.timezone 解释 cron，保存即重载，
-    # 否则用户改完时区要等下一次任务写入或重启容器才生效。重载失败不影响已落库的
-    # 写入结果（下次任务写入/重启仍会按新时区重建），故只记日志不让整笔请求失败。
-    if TIMEZONE_KEY in patch:
-        scheduler = getattr(request.app.state, "scheduler", None)
-        if scheduler is not None:
-            try:
-                await scheduler.reload()
-            except Exception:  # noqa: BLE001 - 重载失败不吞掉已成功的配置写入
-                logger.exception("时区变更后调度器重载失败（配置已保存，重启或下次任务写入后生效）")
-        # E39 统一口径：restic 子进程 TZ 同步切到新时区（config.timezone 单一事实源），
-        # 否则 restic 文本输出（snapshots 表格 / key list 的 created 等）仍按旧 TZ 渲染。
-        # 空值 = 清除配置回落 settings.tz（与调度/系统时间接口同回退链）。
-        restic = getattr(request.app.state, "restic", None)
-        if restic is not None:
-            restic.set_timezone(patch.get(TIMEZONE_KEY))
-
-    # 系统域（compose → UI 迁移第一批）：保存即热生效——日志级别切换 root/uvicorn
-    # 三件套；锁等待对当前连接重放 PRAGMA（新连接取同一份值）。失败只记日志：
-    # 配置已落库，下次启动仍按新值生效（与时区刷新同纪律）。
-    if LOG_LEVEL_KEY in patch:
-        try:
-            apply_log_level(patch.get(LOG_LEVEL_KEY))
-        except Exception:  # noqa: BLE001 - 热切换失败不吞掉已成功的配置写入
-            logger.exception("日志级别热切换失败（配置已保存，重启后生效）")
-    if DB_BUSY_TIMEOUT_MS_KEY in patch:
-        raw_busy = (patch.get(DB_BUSY_TIMEOUT_MS_KEY) or "").strip()
-        if raw_busy.isdigit():
-            db = getattr(request.app.state, "db", None)
-            if db is not None:
-                try:
-                    await db.apply_busy_timeout(int(raw_busy))
-                except Exception:  # noqa: BLE001 - 同上
-                    logger.exception("锁等待热切换失败（配置已保存，重启后生效）")
+    await repo.set_many(patch)
+    # 保存即热生效（A6：钩子编排已收敛到 services/config_hot_reload；
+    # 422 校验仍在本路由写入前，不下沉）。失败由模块内逐钩子独立记录，不推翻已落库写入。
+    await _apply_on_save(request.app.state, patch)
 
     cred_migrated = 0
     if flag_in_patch:

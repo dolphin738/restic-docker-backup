@@ -67,6 +67,8 @@ from app.errors import (
     SitePlanStaleError,
 )
 from app.services import restore_fs, site_restore_cleanup, site_restore_plan
+from app.services.config_hot_reload import RESTORE_HOOKS as HOT_RELOAD_HOOKS
+from app.services.config_hot_reload import apply_on_restore as _apply_on_restore
 from app.services.pack_v3 import manifest_sha256
 from app.services.site_restore_plan import (
     STALE_PACK,
@@ -1085,157 +1087,26 @@ async def _verify_unit(
     if checked == 0:
         return _VERIFY_SKIPPED, skipped_reason or "该单元没有可自检的对象（例如全局配置单元）"
     return _VERIFY_OK, "ok"
+# ---------------------------------------------------------------- 热生效（A6 已收敛到 services/config_hot_reload）
+
+# 下列名字保留为兼容 shim：钩子编排真源在 app.services.config_hot_reload，
+# 本模块（apply / rollback）与 router（config）都只消费那个 deep module。
+# import 位于文件顶部（见 app.services.config_hot_reload 导入区）。
 
 
-# P1-4：恢复会整表替换 config 与 rclone.conf，运行期通道必须一并重建，否则「改了
-# 时区 / 日志级别 / 锁等待 / conf 加密态却要重启才生效」。四项与 E07
-# ``routers/config.py`` 的「保存即热生效」同口径；逐个独立容错，一个失败不拖垮其余，
-# 也不推翻已写入的数据（配置已落库，下次启动仍会按新值生效）。
-HOT_RELOAD_HOOKS: tuple[str, ...] = (
-    "scheduler",      # 调度触发器按 config.timezone 解释 cron，保存即重载
-    "timezone",       # restic 子进程 TZ 同步（config.timezone 单一事实源）
-    "log_level",      # root / uvicorn 三件套
-    "busy_timeout",   # SQLite 锁等待 PRAGMA 对当前连接重放
-    "rclone_conf",    # conf 加密态变化 → RCLONE_PASSWORD_COMMAND 通道重建（R-028-10）
-    "caches",         # 仓库状态 / 快照目录缓存失效
-)
 def _hot_reload_factories(state: Any) -> dict[str, Any]:
-    """钩子实现的唯一清单：名字 → 可调用（同步或返回 coroutine）。
-
-    ``_hot_reload`` 按 HOT_RELOAD_HOOKS 逐个索引本字典——清单与实现必须同名，
-    缺一个即 KeyError 当场暴露，不留给「测试断言 + 生产另一份」的漂移窗口。
-    """
-    return {
-        "scheduler": lambda: getattr(state, "scheduler", None).reload()
-        if getattr(state, "scheduler", None) is not None else None,
-        "timezone": lambda: _reload_timezone(state),
-        "log_level": lambda: _reload_log_level(state),
-        "busy_timeout": lambda: _reload_busy_timeout(state),
-        "rclone_conf": lambda: _rebuild_rclone_conf_channel(state),
-        "caches": lambda: _invalidate_caches(),
-    }
-
-
-async def _config_value(state: Any, key: str) -> str | None:
-    """读一个 config 键（唯一入口 ``ConfigRepo.get_value``；兼容只给 list_all 的替身）。
-
-    热生效钩子拿不到值就**跳过**（不拿默认值去覆盖运行期状态）：配置没配不等于
-    「配成了默认值」，那会把 env / 启动期的既有设置悄悄改掉。
-    """
-    repo = getattr(state, "config_repo", None)
-    getter = getattr(repo, "get_value", None)
-    if callable(getter):
-        value = await getter(key)
-        return str(value) if value is not None else None
-    listing = getattr(repo, "list_all", None)
-    if not callable(listing):
-        return None
-    for row in await listing() or ():
-        row_key = row.get("key") if isinstance(row, dict) else getattr(row, "key", None)
-        if row_key != key:
-            continue
-        value = row.get("value") if isinstance(row, dict) else getattr(row, "value", None)
-        return str(value) if value is not None else None
-    return None
+    """兼容 shim：工厂表真源已迁 config_hot_reload._HOOK_IMPL（测试断言名字集合相等）。"""
+    from app.services.config_hot_reload import _HOOK_IMPL
+    return {name: _HOOK_IMPL[name] for name in HOT_RELOAD_HOOKS}
 
 
 async def _hot_reload(app: Any, write_set: WriteSet) -> bool:
-    """热生效（§10.9.5 / R-028-10 / P1-4）：配置类改动免重启；未触碰 admin 不清会话。
+    """兼容 shim：委托 config_hot_reload.apply_on_restore（真源）。
 
     Returns:
-        本次是否**真的清掉了会话**（B1-4 的 ``logged_out`` 真值来源）。只有 admin 单元
-        被触碰且 ``clear_sessions()`` 成功才为 True——清库失败时不谎报用户已登出。
-        回滚路径也调用本函数，忽略返回值即可。
+        本次是否真清了会话（B1-4 的 logged_out 真值源）。
     """
-    state = app.state
-    sessions_cleared = False
-    if write_set.admin:
-        # A1：SQL 只在仓储层；清会话走 RestoreRepo 的受控出口
-        try:
-            await RestoreRepo(state.db).clear_sessions()
-            sessions_cleared = True
-        except Exception:  # noqa: BLE001 - 热生效钩子逐个独立容错（沿用原形状）
-            logger.debug("恢复后清理会话失败，logged_out 保持 False")
-
-    factories = _hot_reload_factories(state)
-    for name in HOT_RELOAD_HOOKS:
-        hook = factories[name]  # 索引在容错 try 之外：缺实现 = KeyError 当场暴露
-        try:
-            result = hook()
-            if asyncio.iscoroutine(result):
-                await result
-        except Exception:  # noqa: BLE001 - 单个钩子失败不推翻已完成的写入
-            logger.debug("恢复后热生效钩子 %s 失败（配置已落库，重启后生效）", name)
-    return sessions_cleared
-
-
-async def _reload_timezone(state: Any) -> None:
-    """时区：restic 子进程按 config.timezone 渲染快照时间（E39 同口径）。"""
-    from app.services.scheduler import TIMEZONE_KEY
-
-    value = await _config_value(state, TIMEZONE_KEY)
-    setter = getattr(getattr(state, "restic", None), "set_timezone", None)
-    if value and callable(setter):
-        setter(value)
-
-
-async def _reload_log_level(state: Any) -> None:
-    """日志级别：切换 root / uvicorn 三件套（E07 保存即热生效同一入口）。"""
-    from app.constants import LOG_LEVEL_KEY
-    from app.services.log_control import apply_log_level
-
-    value = await _config_value(state, LOG_LEVEL_KEY)
-    if value:
-        apply_log_level(value)
-
-
-async def _reload_busy_timeout(state: Any) -> None:
-    """SQLite 锁等待：对当前连接重放 PRAGMA（新连接取同一份值）。"""
-    from app.constants import DB_BUSY_TIMEOUT_MS_KEY
-
-    value = (await _config_value(state, DB_BUSY_TIMEOUT_MS_KEY) or "").strip()
-    apply = getattr(getattr(state, "db", None), "apply_busy_timeout", None)
-    if value.isdigit() and callable(apply):
-        await apply(int(value))
-
-
-def _rebuild_rclone_conf_channel(state: Any) -> None:
-    """conf 加密态：重建运行期口令命令通道（R-028-10 / P1-4，沿用旧 §4.6 结论）。
-
-    恢复可能把 conf 从明文换成加密（或反过来）；不重建 ``RCLONE_PASSWORD_COMMAND``
-    会让后续 restic/rclone 子进程沿用旧通道，所有 ``rclone:`` 远端不可达。只读写
-    conf 文件头与进程 env，**不写 conf 本身**（域外零触碰，P1-6）。
-    """
-    from app.services.rclone import RCLONE_CONF_LOCKED_HINT, conf_encrypted, resolve_conf_path
-    from app.services.rclone_crypto import (
-        clear_password_command_env,
-        resolve_pass_path,
-        set_password_command_env,
-    )
-
-    settings = getattr(state, "settings", None)
-    if settings is None:
-        return
-    if conf_encrypted(resolve_conf_path(settings)):
-        pass_path = resolve_pass_path(settings)
-        if pass_path.is_file():
-            set_password_command_env(pass_path)
-        else:
-            clear_password_command_env()
-            logger.warning(RCLONE_CONF_LOCKED_HINT)
-    else:
-        clear_password_command_env()
-
-
-def _invalidate_caches() -> None:
-    from app.services.repo_status_cache import invalidate_repo_status_cache
-    from app.services.snapshot_catalog import invalidate_snapshot_catalog
-
-    invalidate_repo_status_cache()
-    invalidate_snapshot_catalog()
-
-
-# ---------------------------------------------------------------- 崩溃收敛（启动期）
+    return await _apply_on_restore(app.state, admin_touched=bool(write_set.admin))
 
 
 class SnapshotUndecodable(Exception):
