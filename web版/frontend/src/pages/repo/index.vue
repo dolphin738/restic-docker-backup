@@ -51,6 +51,7 @@ import RepoListCard from '@/pages/repo/RepoListCard.vue'
 import RepoMaintenanceCard from '@/pages/repo/RepoMaintenanceCard.vue'
 // 编辑态表单（候选 4 批 4：整块表单移入子组件，本页只留状态与写路径）
 import RepoEditForm from '@/pages/repo/RepoEditForm.vue'
+import type { RepoFormFields } from '@/utils/repoUrl'
 // P6 形态层：add-new 行动卡（对齐 Duplicati destinations.html：plus-circle + 标题 + 描述，
 // 整卡可点 + Enter/Space）——替代原卡右上角「新建仓库」按钮（用户 2026-10-22 指令改回原样式）。
 import { useRepoGates } from '@/composables/useRepoGates'
@@ -224,8 +225,8 @@ const typeSelectOptions = computed(() => REPO_TYPES.value.map((x) => ({ label: x
 const envLocked = computed(() => !creatingNew.value && repo.value?.url_source === 'env')
 
 /** 按类型的地址字段表单（Duplicati customFields ↔ restic URL 段一一映射）。 */
-const repoForm = reactive({
-  type: '' as RepoTypeKey | '',
+const repoForm = reactive<RepoFormFields>({
+  type: '',
   name: '',
   id: '',
   hostTag: '',

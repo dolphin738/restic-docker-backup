@@ -17,6 +17,7 @@ import {
   parseRepoUrl,
   parseS3Url,
   resolveRcloneTarget,
+  type RepoFormFields,
   type RepoTypeKey,
   type RepoUrlFields,
 } from '@/utils/repoUrl'
@@ -35,6 +36,25 @@ function fields(over: Partial<RepoUrlFields>): RepoUrlFields {
     ...over,
   }
 }
+
+// E1：RepoFormFields 必须是 RepoUrlFields 的超集（编译期），字段集不漂移。
+type _ExtendsCheck = RepoFormFields extends RepoUrlFields ? true : never
+const _extendsOk: _ExtendsCheck = true
+void _extendsOk
+
+describe('仓库字段形状单一来源（E1）', () => {
+  it('RepoFormFields = 地址字段 + name/id/hostTag，两 reactive 共用此形状', () => {
+    const form: RepoFormFields = {
+      ...fields({}),
+      name: 'r', id: 'rid', hostTag: 'host',
+    }
+    // 结构化兼容：composeRepoUrl 只吃地址字段，多余元数据不影响
+    expect(composeRepoUrl(form)).toBe('')  // type 空 → 回落 raw 原文（此处为空串）
+    expect(Object.keys(form).sort()).toEqual([
+      'bucket', 'endpoint', 'hostTag', 'id', 'name', 'path', 'raw', 'remote', 'server', 'type', 'url', 'user',
+    ])
+  })
+})
 
 describe('composeRepoUrl', () => {
   it('八种类型按 restic 方言组译', () => {

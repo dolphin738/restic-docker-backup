@@ -25,6 +25,19 @@ export interface RepoUrlFields {
   raw: string
 }
 
+/**
+ * 仓库编辑/新建表单的完整字段集 = 地址字段 + 仓库元数据（name/id/hostTag）。
+ *
+ * 单一来源（E1，2026-11-17）：仓库页 index.vue 与任务向导 NewRepoStep.vue 的
+ * repoForm reactive 都标注为本类型；RepoEditForm 的 props 也用它。此前三处各写
+ * 一遍 12 字段，靠结构兼容隐式维持一致，新增字段易漏一处。
+ */
+export interface RepoFormFields extends RepoUrlFields {
+  name: string
+  id: string
+  hostTag: string
+}
+
 /** parseRepoUrl 的回填产物（不含 type/raw——type 由调用方决定、raw 只在失败时落原文）。 */
 export type ParsedRepoUrl = Partial<Pick<RepoUrlFields, 'path' | 'endpoint' | 'bucket' | 'user' | 'server' | 'url' | 'remote'>>
 

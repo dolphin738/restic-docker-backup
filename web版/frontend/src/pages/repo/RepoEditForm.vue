@@ -40,28 +40,15 @@ import { backendIcon } from '@/components/icons/icons'
 import type { JobDonePayload, RepoOut, RepoTestResponse, RcloneRemotesOut } from '@/api/types'
 import type { CredField } from '@/utils/repoCredentials'
 import { credOptions } from '@/utils/repoCredentials'
-import type { RepoTypeKey } from '@/utils/repoUrl'
+import type { RepoFormFields, RepoTypeKey } from '@/utils/repoUrl'
 
 const { t } = useI18n()
 
 /** 凭据字段形状由 utils/repoCredentials.ts 单一定义（父页与向导共用），此处只做再导出。 */
 export type { CredField } from '@/utils/repoCredentials'
 
-/** 编辑态表单字段集（父页 repoForm 的形状）。 */
-export interface RepoFormFields {
-  type: RepoTypeKey | ''
-  name: string
-  id: string
-  hostTag: string
-  path: string
-  bucket: string
-  endpoint: string
-  server: string
-  user: string
-  url: string
-  remote: string
-  raw: string
-}
+/** 编辑态表单字段集 = 地址字段 + 仓库元数据；单一定义在 utils/repoUrl.ts（E1）。 */
+export type { RepoFormFields } from '@/utils/repoUrl'
 
 const props = defineProps<{
   /** 表单字段（父页 reactive 对象；v-model 直接写入，父子同一份）。 */

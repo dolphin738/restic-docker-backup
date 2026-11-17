@@ -30,7 +30,7 @@ import type { JobDonePayload, RepoTestResponse, RcloneConfigsOut } from '@/api/t
 import RepoEditForm from '@/pages/repo/RepoEditForm.vue'
 import { useRepoProvisioning } from '@/composables/useRepoProvisioning'
 import { CRED_FIELDS, REPO_TYPE_PRESETS } from '@/utils/repoCredentials'
-import { composeRepoUrl, parseRepoUrl, resolveRcloneTarget, type RepoTypeKey } from '@/utils/repoUrl'
+import { composeRepoUrl, parseRepoUrl, resolveRcloneTarget, type RepoFormFields, type RepoTypeKey } from '@/utils/repoUrl'
 import { useUiStore } from '@/stores/ui'
 import PasswordEntryModal from '@/components/PasswordEntryModal.vue'
 import ConfirmGate from '@/components/ConfirmGate.vue'
@@ -98,8 +98,8 @@ const generatedPasswordShow = computed({
 const NOT_INITIALIZED_MARKERS = ['未初始化', '不存在', 'not initialized', 'unable to open config file', 'no such bucket', 'does not exist']
 
 // ---------------------------------------------------------------- 表单状态（与仓库页同形状）
-const repoForm = reactive({
-  type: '' as RepoTypeKey | '',
+const repoForm = reactive<RepoFormFields>({
+  type: '',
   name: '',
   id: '',
   hostTag: '',
