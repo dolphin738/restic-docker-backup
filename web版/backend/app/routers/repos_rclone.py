@@ -77,6 +77,8 @@ from app.services.rclone_config import (
 from app.services.rclone_crypto import RcloneCryptoService
 from app.services.repo_status_cache import invalidate_repo_status_cache
 from app.services.snapshot_catalog import invalidate_snapshot_catalog
+from app.utils.rclone_url import compose as compose_rclone_url
+from app.utils.rclone_url import parse as parse_rclone_url
 
 logger = logging.getLogger(__name__)
 
@@ -290,9 +292,10 @@ def register(router: APIRouter) -> None:
                 raise EnvOverriddenError("url", data={"repo_id": rid})
         updated: list[dict[str, str]] = []
         for rid, _name, url in refs:
-            # rclone:<remote>:<path> → 保留 path，只换 remote 段
-            tail = url.split(":", 2)[2] if url.count(":") >= 2 else ""
-            new_url = f"rclone:{new_remote}:{tail}"
+            # rclone:<remote>:<path> → 保留 path，只换 remote 段；
+            # 解析与拼装共用 utils.rclone_url 单一口径（path 原文含冒号时无损）
+            parts = parse_rclone_url(url)
+            new_url = compose_rclone_url(new_remote, parts.path) if parts else ""
             await repos_repo.update(rid, url=new_url)
             updated.append({"id": rid, "url": new_url})
         await request.app.state.audit.record(

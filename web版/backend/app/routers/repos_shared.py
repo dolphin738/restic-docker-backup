@@ -22,6 +22,7 @@ from app.db.repositories.repo_repo import Repo, ReposRepo
 from app.errors import ValidationError
 from app.schemas.api_schemas import RepoOut
 from app.services.rclone import RcloneProbe
+from app.utils.rclone_url import remote_of as _parse_remote_of
 from app.utils.time import now_utc
 
 # 受保护端点统一依赖（与原 repos.py 的 _PROTECTED 同值）
@@ -222,13 +223,10 @@ def rclone_remote_of(url: str) -> str | None:
     """从 ``rclone:<remote>:<path>`` 宽松取出 remote 名；非 rclone 后端/语法不符返回 ``None``。
 
     **与校验版的区别**：本函数用于扫描**既有**数据（可能含历史脏值），故不抛异常；
-    remote 段按**完整相等**比对（配合此处带尾冒号切分），杜绝 ``foo`` 误命中 ``foobar``。
+    remote 段按**完整相等**比对，杜绝 ``foo`` 误命中 ``foobar``。
+    解析口径单一真源在 :func:`app.utils.rclone_url.remote_of`（大小写不敏感、须 remote:path 两段）。
     """
-    text = (url or "").strip()
-    if not text.lower().startswith("rclone:"):
-        return None
-    head, sep, _ = text[len("rclone:") :].partition(":")
-    return head if sep and head else None
+    return _parse_remote_of(url)
 
 
 def count_remote_usage(backed: Sequence[tuple[str, str, str]]) -> dict[str, int]:

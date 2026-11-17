@@ -114,6 +114,25 @@ describe('parseRepoUrl（与 compose 互逆）', () => {
     expect(parseRepoUrl('rclone', 'no-colon')).toBeNull()
   })
 
+  /**
+   * A2 后端 deep module（app/utils/rclone_url.py）的共享边界向量。
+   *
+   * 后端口径：大小写不敏感、缺 path 段（rclone:foo）不识别、空 remote（rclone::p）不识别。
+   * 前端 parseRepoUrl 当前：大小写敏感、缺冒号才 null、idx=0 空 remote 不拒——口径不同。
+   * 本组用同一批输入把两侧实际结果固化，作为跨语言对齐的显式对照表；
+   * 若日后决定让前端追平后端，改的是前端实现，届时本组断言随之更新（不是反向把后端改回宽松）。
+   */
+  it('A2 共享边界向量：后端 rclone_url 口径对照（跨语言，当前有意的差异留痕）', () => {
+    // 后端 remote_of: rclone:foo -> None；前端 parseRepoUrl: null（本例一致）
+    expect(parseRepoUrl('rclone', 'rclone:foo')).toBeNull()
+    // 后端 rclone::p -> None（空 remote 拒）；前端当前允许空 remote -> {remote:'', path:'p'}
+    expect(parseRepoUrl('rclone', 'rclone::p')).toEqual({ remote: '', path: 'p' })
+    // 后端 RCLONE:foo:bar -> 'foo'（大小写不敏感）；前端当前不识别前缀 -> remote='RCLONE'
+    expect(parseRepoUrl('rclone', 'RCLONE:foo:bar')).toEqual({ remote: 'RCLONE', path: 'foo:bar' })
+    // 后端 rclone:foo: -> remote='foo'、path=''；前端一致（空 path 允许）
+    expect(parseRepoUrl('rclone', 'rclone:foo:')).toEqual({ remote: 'foo', path: '' })
+  })
+
   it('sftp 方言不含端口：server 带冒号时端口段落入 path（dialect 限制，非回归）', () => {
     // restic sftp 后端 URL 为 user@host:path，host 无端口位——带端口的 server 无法
     // 经 URL roundtrip（如需端口走 --option sftp.args 注入），此处固化该已知限制

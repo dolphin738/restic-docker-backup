@@ -49,6 +49,7 @@ from typing import Any
 
 from app.constants import DEFAULT_REPO_ID
 from app.services.pack_v3 import unit_id_for
+from app.utils.rclone_url import remote_of
 
 __all__ = [
     "ADMIN_OWNER_ID",
@@ -92,9 +93,6 @@ ADMIN_OWNER_ID = "admin"
 # 单元标识对用户不可见。W9/W10 的双语 UI 按 kind 走 i18n 键，这两个常量仅作后端回退。
 GLOBAL_UNIT_NAME = "全局配置"
 ADMIN_UNIT_NAME = "管理员账户"
-
-# rclone 后端地址前缀：rclone:<remote>:<path>（services/rclone.py 的 url 形态）
-_RCLONE_URL_PREFIX = "rclone:"
 
 # 依赖边理由（写进 manifest units[].requires 与 UI「为什么加入」一句话）
 REQ_G3 = "G3:mirror"           # 任务的镜像仓引用（无外键）
@@ -624,7 +622,9 @@ def _mirror_ids(task: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _remote_name(url: str) -> str | None:
-    """rclone:<remote>:<path> → remote；非 rclone 地址返回 None。"""
-    if not url.startswith(_RCLONE_URL_PREFIX):
-        return None
-    return url[len(_RCLONE_URL_PREFIX) :].split(":", 1)[0].strip()
+    """rclone:<remote>:<path> → remote；非 rclone 地址返回 None。
+
+    口径与引用计数侧 rclone_remote_of 同源（utils.rclone_url.remote_of），
+    G4 可达性判定两处不再各自切分。
+    """
+    return remote_of(url)
