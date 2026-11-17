@@ -48,6 +48,16 @@ export function setDisplayTimezone(tz: string | null | undefined): void {
 }
 
 /** 单/双位数补零：4 → '04'、12 → '12'。 */
+/**
+ * 复位展示时区到未注入态（浏览器本地）。
+ *
+ * 仅测试/特殊场景用（生产运行期靠 setDisplayTimezone 切换）：把复位语义收成
+ * 命名出口，避免各 spec 手写 setDisplayTimezone(null) 样板、异常中断时漏复位（E9）。
+ */
+export function resetDisplayTimezone(): void {
+  displayTimezone = null
+}
+
 function pad2(value: number): number | string {
   return value < 10 ? `0${value}` : String(value)
 }

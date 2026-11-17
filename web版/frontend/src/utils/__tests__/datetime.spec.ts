@@ -12,6 +12,7 @@ import {
   formatDateTime,
   formatDateTimeOr,
   parseDateValue,
+  resetDisplayTimezone,
   setDisplayTimezone,
 } from '@/utils/datetime'
 
@@ -92,9 +93,9 @@ describe('formatDateTimeOr', () => {
 })
 
 describe('E39 展示时区（config.timezone 单一事实源）', () => {
-  // 模块级状态会被后续用例继承，故每个用例后复位（afterEach 兜底 + 显式调用双保险）
+  // 模块级状态会被后续用例继承，故每个用例后经命名出口复位（E9）
   afterEach(() => {
-    setDisplayTimezone(null)
+    resetDisplayTimezone()
   })
 
   it('注入时区后按该 IANA 时区渲染（UTC 串 → +9 的 Seoul 时间）', () => {

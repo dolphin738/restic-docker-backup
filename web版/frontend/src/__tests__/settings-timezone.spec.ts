@@ -14,10 +14,10 @@
 
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { NSelect } from 'naive-ui'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SettingsPage from '@/pages/settings/index.vue'
-import { formatDateTime, setDisplayTimezone } from '@/utils/datetime'
+import { formatDateTime, resetDisplayTimezone, setDisplayTimezone } from '@/utils/datetime'
 import { i18n } from '@/i18n'
 import { mountPageWithProviders } from '@/test-utils/mount'
 
@@ -104,6 +104,11 @@ beforeEach(() => {
 })
 
 describe('系统设置页：时区卡片', () => {
+  // E9：本组用例会运行期注入展示时区，统一经命名出口复位（异常中断也不残留）
+  afterEach(() => {
+    resetDisplayTimezone()
+  })
+
   it('渲染当前时区、服务器时钟与 NTP 状态', async () => {
     mocks.configItems = [{ key: 'timezone', value: 'Asia/Shanghai', has_value: true, source: 'db' }]
     mocks.systemTime = { ...BASE_TIME, timezone: 'Asia/Shanghai', utc_offset: '+08:00' }
@@ -168,7 +173,6 @@ describe('系统设置页：时区卡片', () => {
     // 保存成功即把展示时区切成 Tokyo（+9）。Tokyo 与 Seoul 同偏移，故用跨日串断言
     // 偏移量本身：23:30Z → 次日 08:30；若仍是浏览器本地（测试机 +8）则为 07:30。
     expect(formatDateTime('2026-10-25T23:30:00Z')).toBe('2026-10-26 08:30:00')
-    setDisplayTimezone(null)
     w.unmount()
   })
 
