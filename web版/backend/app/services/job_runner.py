@@ -63,9 +63,9 @@ from app.services.restic import (
     ResticCmd,
     ResticProcess,
     WhitelistArgs,
-    _normalize_duration,
     failure_kind,
     failure_reason,
+    normalize_duration,
     secondary_repo_env,
 )
 from app.settings import Settings, get_settings
@@ -1171,7 +1171,7 @@ class JobRunner:
                 tags=tags,
                 # --host 取自 repos 表该仓库的 host_tag（仓库级配置，非任务列），由
                 # TaskRepo.get_dict 透传；空值不加 flag。值仍走 WhitelistArgs.host
-                # → _assert_safe_value 白名单校验，**不裸拼进 argv**。
+                # → assert_safe_value 白名单校验，**不裸拼进 argv**。
                 host=_clean_host(policy.get("host_tag")),
                 # A0 模式收敛后 one_file_system 缺省统一为 True（方案 §3.2 四层防线第一层；
                 # 原 host 模式 False 分支已随 host 模式删除）
@@ -1396,12 +1396,12 @@ def _as_keep_rule(value: Any) -> int | None:
 def _as_within_rule(value: Any, field_name: str) -> str | None:
     """forget 时长档归一（A2）：形态校验 + 空/全零 = 未启用（None）。
 
-    复用 restic 层 :func:`_normalize_duration`（单一校验实现，与 argv 拼装层
+    复用 restic 层 :func:`normalize_duration`（单一校验实现，与 argv 拼装层
     同源）：params 来自 E21 回显（预览时已归一）或任务 profile（写侧已校验），
     此处仍防御性校验——绕过前端的直提交若带坏 duration，restic 端是 Fatal 且
     零 JSON 产出，执行层没有兜底机会（§7.1 V4 事实 3 同型）。
     """
-    return _normalize_duration(str(value) if value is not None else None, field_name)
+    return normalize_duration(str(value) if value is not None else None, field_name)
 
 
 def _as_mirror_ids(value: Any) -> tuple[str, ...]:
@@ -1425,7 +1425,7 @@ def _as_keep_tags(value: Any) -> tuple[str, ...]:
     """forget 标签档归一（A2 ``--keep-tag``）：去空白、丢空、保序去重；空 tuple = 未启用。
 
     接受 list/tuple（API 契约形态）或单字符串（宽松兼容）；flag 注入校验由
-    拼装层 :func:`_assert_safe_value` 终判（与 ``--tag`` 同款）。
+    拼装层 :func:`assert_safe_value` 终判（与 ``--tag`` 同款）。
     """
     if value is None:
         return ()

@@ -1,7 +1,7 @@
 """A2 forget 保留档位补齐回归：时长档（--keep-within*）+ 标签档（--keep-tag）。
 
 覆盖四层（与实现同序）：
-1. 拼装层：``_normalize_duration`` 形态校验（restic data.ParseDuration 语义 +
+1. 拼装层：``normalize_duration`` 形态校验（restic data.ParseDuration 语义 +
    本项目 stricter：重复单位拒绝、全零归一未启用）；WhitelistArgs forget argv 拼装；
 2. 写侧：TaskService.normalize / to_api 归一（fail-fast 422）；
 3. 读侧：TaskRepo 列往返（0004 新列缺省口径）；
@@ -30,7 +30,7 @@ from app.routers.ops import build_forget_args, require_keep_rule
 from app.services.job_runner import JobRunner
 from app.services.parser import OutputParser
 from app.services.path_mapper import PathMapper
-from app.services.restic import ResticCmd, WhitelistArgs, _normalize_duration
+from app.services.restic import ResticCmd, WhitelistArgs, normalize_duration
 from app.services.task_service import TaskService
 from app.settings import Settings
 
@@ -43,19 +43,19 @@ from app.settings import Settings
 )
 def test_normalize_duration_accepts_valid_forms(value):
     """合法形态原样透传（任意顺序、可组合；restic 同款语义）。"""
-    assert _normalize_duration(value, "keep_within") == value
+    assert normalize_duration(value, "keep_within") == value
 
 
 @pytest.mark.parametrize("value", [None, "", "   ", "\t"])
 def test_normalize_duration_empty_means_unset(value):
     """空/全空白 → None（未启用，不加 flag）。"""
-    assert _normalize_duration(value, "keep_within") is None
+    assert normalize_duration(value, "keep_within") is None
 
 
 @pytest.mark.parametrize("value", ["0d", "0y0m0d0h", "0h"])
 def test_normalize_duration_all_zero_means_unset(value):
     """全零 → None：restic 零时长无约束力，按未启用处理（与 keep_* 的 0 口径一致）。"""
-    assert _normalize_duration(value, "keep_within") is None
+    assert normalize_duration(value, "keep_within") is None
 
 
 @pytest.mark.parametrize(
@@ -75,14 +75,14 @@ def test_normalize_duration_all_zero_means_unset(value):
 def test_normalize_duration_rejects_invalid_forms(value):
     """非法形态 422（拼装层前移：restic 端 Fatal 且零 JSON 产出，无兜底机会）。"""
     with pytest.raises(ValidationError) as exc_info:
-        _normalize_duration(value, "keep_within")
+        normalize_duration(value, "keep_within")
     assert exc_info.value.data == {"field": "keep_within", "value": value}
 
 
 def test_normalize_duration_error_names_field():
     """错误 data 带具体字段名（六档各自可定位）。"""
     with pytest.raises(ValidationError) as exc_info:
-        _normalize_duration("bad", "keep_within_daily")
+        normalize_duration("bad", "keep_within_daily")
     assert exc_info.value.data["field"] == "keep_within_daily"
 
 
@@ -152,7 +152,7 @@ def test_forget_argv_rejects_bad_duration_at_build():
 
 
 def test_forget_argv_rejects_keep_tag_flag_injection():
-    """keep_tag 过 _assert_safe_value：禁 '-' 开头（flag 注入防护，与 --tag 同款）。"""
+    """keep_tag 过 assert_safe_value：禁 '-' 开头（flag 注入防护，与 --tag 同款）。"""
     cmd = make_cmd()
     with pytest.raises(ValidationError):
         cmd.build("forget", args=WhitelistArgs(keep_daily=7, keep_tags=("-evil",)))

@@ -128,8 +128,8 @@ from app.services.repo_status_cache import invalidate_repo_status_cache
 from app.services.restic import (
     ResticCmd,
     WhitelistArgs,
-    _normalize_duration,
     failure_reason,
+    normalize_duration,
     secondary_repo_env,
 )
 from app.utils.time import now_utc, parse_utc_bound
@@ -235,14 +235,14 @@ async def preview_forget(
     """``forget --dry-run --json`` → 将被裁剪的快照列表（只读，不落任何裁剪）。
 
     ``tag`` 传给 restic ``--tag``（与 E17 的 Python 侧过滤不同：forget 的范围限定
-    本来就是 restic 语义，tag 值经 :func:`_assert_safe_value` 白名单校验）。
+    本来就是 restic 语义，tag 值经 :func:`assert_safe_value` 白名单校验）。
     """
     del session
     keep = {field: getattr(payload, field) for field in _KEEP_FIELDS}
     # A2 时长档：拼装层归一（形态非法 422；全零/空 = 未启用 → None）后再过 G3 门，
     # 避免「0d」这类空策略穿过门后由 restic 端 Fatal（静默防线前移）
     within = {
-        field: _normalize_duration(getattr(payload, field), field) for field in _KEEP_WITHIN_FIELDS
+        field: normalize_duration(getattr(payload, field), field) for field in _KEEP_WITHIN_FIELDS
     }
     keep_tags = tuple(str(item).strip() for item in payload.keep_tags if str(item).strip())
     require_keep_rule(*keep.values(), *within.values(), keep_tags)

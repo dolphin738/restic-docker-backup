@@ -3,7 +3,7 @@
 硬约束：**无自由字符串进 shell**——
 - 命令由 ``asyncio.create_subprocess_exec`` 直接 exec（list argv，不经 shell）；
 - verb 走白名单枚举，参数走 :class:`WhitelistArgs` 具名字段；
-- 所有路径先经 :meth:`PathMapper.validate`，其余字符串值经 :func:`_assert_safe_value`；
+- 所有路径先经 :meth:`PathMapper.validate`，其余字符串值经 :func:`assert_safe_value`；
 - 子进程环境只注入白名单前缀变量（``RESTIC_*`` / ``AWS_*`` / ``B2_*``）与 ``TZ``。
 """
 
@@ -177,7 +177,7 @@ class WhitelistArgs:
     keep_yearly: int | None = None
     # A2 时间线保留（Duplicati keep-time / retention-policy 分段的 restic 等价物）：
     # restic duration 形态（y/m/d/h，如 1y5m7d2h），None/空 = 未启用该档；
-    # 形态校验与归一见 _normalize_duration（拼装层前移，restic 端 Fatal 无 JSON 输出）。
+    # 形态校验与归一见 normalize_duration（拼装层前移，restic 端 Fatal 无 JSON 输出）。
     keep_within: str | None = None
     keep_within_hourly: str | None = None
     keep_within_daily: str | None = None
@@ -188,7 +188,7 @@ class WhitelistArgs:
     # 多值间 OR 语义——命中任一的快照保留）。空 tuple = 未启用。
     keep_tags: tuple[str, ...] = ()
     # A3 快照版本标签修改（restic `tag` 子命令；Duplicati 版本标签的 restic 等价物）。
-    # --add / --remove 各一条 flag（与 --tag 同款 _assert_safe_value 校验防注入）；
+    # --add / --remove 各一条 flag（与 --tag 同款 assert_safe_value 校验防注入）；
     # 二者均空 = 无操作（restic 端 "nothing to do!"，拼装层前移拒 422）。
     # 注意：本字段是「标签操作」，与 `tags`（forget/snapshots 的 --tag **筛选**维度）语义不同。
     tag_add: tuple[str, ...] = ()
@@ -225,7 +225,7 @@ class WhitelistArgs:
     # 口令绝不进 argv，S3）。
     new_password_file: str | None = None
     # 中性化 key（init 后抹去 keys/ 文件的明文身份元数据）：``key add`` 的
-    # ``--user`` / ``--host``。值经 :func:`_assert_safe_value`（防 flag 注入），
+    # ``--user`` / ``--host``。值经 :func:`assert_safe_value`（防 flag 注入），
     # 仅 ``key add`` 拼装（passwd / remove 无此语义）。
     key_user: str | None = None
     key_host: str | None = None
@@ -691,11 +691,11 @@ class ResticCmd:
         """按 verb 拼装子命令 flag（全部值经白名单/安全校验）。"""
         flags: list[str] = []
         for tag in args.tags:
-            flags.extend(["--tag", _assert_safe_value(tag, "tag")])
+            flags.extend(["--tag", assert_safe_value(tag, "tag")])
         for exclude in args.excludes:
-            flags.extend(["--exclude", _assert_safe_value(exclude, "exclude")])
+            flags.extend(["--exclude", assert_safe_value(exclude, "exclude")])
         if args.host:
-            flags.extend(["--host", _assert_safe_value(args.host, "host")])
+            flags.extend(["--host", assert_safe_value(args.host, "host")])
 
         if verb == "backup":
             if args.one_file_system:
@@ -712,12 +712,12 @@ class ResticCmd:
                 flags.append("--verbose")
             # 批次② 过滤参数（backup 专属；全过 S2 argv 白名单，值经安全校验）
             for pattern in args.iexcludes:
-                flags.extend(["--iexclude", _assert_safe_value(pattern, "iexclude")])
+                flags.extend(["--iexclude", assert_safe_value(pattern, "iexclude")])
             if args.exclude_larger_than:
                 flags.extend(["--exclude-larger-than", validate_size(args.exclude_larger_than)])
             for name in args.exclude_if_present:
                 flags.extend(
-                    ["--exclude-if-present", _assert_safe_value(name, "exclude-if-present")]
+                    ["--exclude-if-present", assert_safe_value(name, "exclude-if-present")]
                 )
             if args.exclude_caches:
                 flags.append("--exclude-caches")
@@ -772,18 +772,18 @@ class ResticCmd:
             for flag, value in within_pairs:
                 if not value:
                     continue
-                normalized = _normalize_duration(value, flag.lstrip("-"))
+                normalized = normalize_duration(value, flag.lstrip("-"))
                 if normalized:
                     flags.extend([flag, normalized])
-            # A2 --keep-tag：每元素一条 flag（OR 语义）；值过 _assert_safe_value
+            # A2 --keep-tag：每元素一条 flag（OR 语义）；值过 assert_safe_value
             # 防 flag 注入（与 --tag 同款校验）
             for keep_tag in args.keep_tags:
-                flags.extend(["--keep-tag", _assert_safe_value(keep_tag, "keep_tag")])
+                flags.extend(["--keep-tag", assert_safe_value(keep_tag, "keep_tag")])
             # 空串是**合法且有意义**的取值：restic `--group-by ""` = 不分组
             # （全部快照视为同一组，keep-* 才能对整个仓库生效）。
             # 只判 None —— 用 truthiness 会把空串当"没给"而静默丢掉该 flag。
             if args.group_by is not None:
-                flags.extend(["--group-by", _assert_safe_value(args.group_by, "group_by")])
+                flags.extend(["--group-by", assert_safe_value(args.group_by, "group_by")])
             # E21 预览：--dry-run 只读（R-016 预览恒 dry_run，由路由层强制）；
             # 实际执行（E12 type=forget）经确认后才允许 --prune 回收数据。
             if args.dry_run:
@@ -822,7 +822,7 @@ class ResticCmd:
             return flags
 
         if verb == "tag":
-            # A3 打/去标签：--add / --remove 各一条 flag（与 --tag 同款 _assert_safe_value
+            # A3 打/去标签：--add / --remove 各一条 flag（与 --tag 同款 assert_safe_value
             # 防 flag 注入）；restic 端约束（"nothing to do!" / "--set 与 --add/--remove 互斥"）
             # 由路由层校验前移——本层只负责把白名单字段拼成 argv，不重复判定业务语义。
             if not args.tag_add and not args.tag_remove:
@@ -831,9 +831,9 @@ class ResticCmd:
                     data={"tag_add": args.tag_add, "tag_remove": args.tag_remove},
                 )
             for tag in args.tag_add:
-                flags.extend(["--add", _assert_safe_value(tag, "tag_add")])
+                flags.extend(["--add", assert_safe_value(tag, "tag_add")])
             for tag in args.tag_remove:
-                flags.extend(["--remove", _assert_safe_value(tag, "tag_remove")])
+                flags.extend(["--remove", assert_safe_value(tag, "tag_remove")])
             return flags
 
         if verb == "unlock" or verb == "init" or verb == "snapshots":
@@ -882,15 +882,15 @@ class ResticCmd:
             if target in ("add", "passwd") and args.new_password_file:
                 # 值是**路径**不是口令：口令本体在文件里，argv 上只有位置（S3）
                 flags.extend(
-                    ["--new-password-file", _assert_safe_value(args.new_password_file, "new_password_file")]
+                    ["--new-password-file", assert_safe_value(args.new_password_file, "new_password_file")]
                 )
             if target == "add":
                 # 中性化 key：自定义新 key 的身份标注（不暴露真实机器/账号）。
-                # 值过 _assert_safe_value 防 flag 注入（S2）。
+                # 值过 assert_safe_value 防 flag 注入（S2）。
                 if args.key_user:
-                    flags.extend(["--user", _assert_safe_value(args.key_user, "key_user")])
+                    flags.extend(["--user", assert_safe_value(args.key_user, "key_user")])
                 if args.key_host:
-                    flags.extend(["--host", _assert_safe_value(args.key_host, "key_host")])
+                    flags.extend(["--host", assert_safe_value(args.key_host, "key_host")])
             if target == "remove":
                 # restic 端要求且仅接受 1 个 key id（cmd_key_remove.go：len(args) != 1
                 # → "key remove expects one argument as the key id"），前移到本层 422。
@@ -937,7 +937,7 @@ class ResticCmd:
             positionals.append(_assert_snapshot_id(args.snapshot_id))
         for target in args.targets:
             positionals.append(self._path_mapper.validate(target))
-        positionals.extend(_assert_safe_value(item, "positional") for item in args.extra_positionals)
+        positionals.extend(assert_safe_value(item, "positional") for item in args.extra_positionals)
         if verb == "backup" and not positionals:
             raise ValidationError("backup 至少需要指定一个备份源路径")
         return positionals
@@ -1079,7 +1079,7 @@ def _decode(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace").rstrip("\r")
 
 
-def _assert_safe_value(value: str, field_name: str) -> str:
+def assert_safe_value(value: str, field_name: str) -> str:
     """校验可作为 flag 值/位置参数的字符串（防 flag 注入与换行注入）。
 
     Args:
@@ -1194,7 +1194,7 @@ def _validate_read_data_subset(value: str) -> str:
     return text
 
 
-def _normalize_duration(value: str | None, field_name: str) -> str | None:
+def normalize_duration(value: str | None, field_name: str) -> str | None:
     """校验并归一 forget 时长档位取值（A2：``--keep-within*``，S2）。
 
     取值域（restic 0.19.1 ``data.ParseDuration``）：若干个 ``<整数><单位>`` 顺接，

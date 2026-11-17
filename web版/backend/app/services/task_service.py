@@ -33,7 +33,7 @@ from app.errors import PathOutOfPrefixError, ValidationError
 from app.exclusions import ExclusionRules, normalize_user_excludes
 from app.services.exclude_spec import flatten_exclude_spec, spec_from_wire
 from app.services.path_mapper import PathMapper, source_allowed_prefixes
-from app.services.restic import _assert_safe_value, _normalize_duration
+from app.services.restic import assert_safe_value, normalize_duration
 from app.services.scheduler import _cron_trigger
 from app.settings import Settings, get_settings
 from app.utils.mirror_ids import MirrorIdsError, normalize_mirror_ids
@@ -166,7 +166,7 @@ class TaskService:
             "keep_within_monthly",
             "keep_within_yearly",
         ):
-            values[key] = _normalize_duration(payload.get(key), key) or ""
+            values[key] = normalize_duration(payload.get(key), key) or ""
         values["keep_tags"] = _normalize_keep_tags(payload.get("keep_tags"))
         values["group_by"] = _non_empty_str(payload.get("group_by"), "group_by", default=DEFAULT_GROUP_BY)
         values["cron"] = self._normalize_cron(payload.get("cron"))
@@ -342,7 +342,7 @@ def _non_negative_int(value: Any, field_name: str) -> int:
 def _normalize_keep_tags(value: Any) -> list[str]:
     """A2 ``keep_tags`` 写侧归一：去首尾空白、丢空串、保序去重。
 
-    每元素过 :func:`_assert_safe_value`（禁 ``-`` 开头/NUL/换行——防 flag 注入，
+    每元素过 :func:`assert_safe_value`（禁 ``-`` 开头/NUL/换行——防 flag 注入，
     与拼装层同款校验）——**写侧 fail-fast**：表单保存即 422，不留到任务提交时
     才报（Q4 静默防线：坏配置尽早显式失败）。
 
@@ -365,7 +365,7 @@ def _normalize_keep_tags(value: Any) -> list[str]:
         item = str(raw).strip()
         if not item or item in seen:
             continue
-        _assert_safe_value(item, "keep_tags")
+        assert_safe_value(item, "keep_tags")
         seen.add(item)
         result.append(item)
     return result

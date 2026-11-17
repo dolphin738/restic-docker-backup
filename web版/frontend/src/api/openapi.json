@@ -6900,7 +6900,7 @@
     },
     "/api/forget/preview": {
       "post": {
-        "description": "``forget --dry-run --json`` → 将被裁剪的快照列表（只读，不落任何裁剪）。\n\n``tag`` 传给 restic ``--tag``（与 E17 的 Python 侧过滤不同：forget 的范围限定\n本来就是 restic 语义，tag 值经 :func:`_assert_safe_value` 白名单校验）。",
+        "description": "``forget --dry-run --json`` → 将被裁剪的快照列表（只读，不落任何裁剪）。\n\n``tag`` 传给 restic ``--tag``（与 E17 的 Python 侧过滤不同：forget 的范围限定\n本来就是 restic 语义，tag 值经 :func:`assert_safe_value` 白名单校验）。",
         "operationId": "preview_forget_api_forget_preview_post",
         "requestBody": {
           "content": {

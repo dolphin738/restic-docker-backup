@@ -6,7 +6,7 @@
 - ``tag`` 动词把 ``tag_add``/``tag_remove`` 拼成 ``--add``/``--remove``（每元素一条 flag）；
 - 快照 id 经 ``extra_positionals`` 落到 argv 末尾（位置参数）；
 - ``tag`` 动词且 ``tag_add``/``tag_remove`` 皆空 → 422（restic 端 "nothing to do!" 前移）；
-- 标签值以 ``-`` 开头 → 防 flag 注入拒（与 --tag 同款 _assert_safe_value）。
+- 标签值以 ``-`` 开头 → 防 flag 注入拒（与 --tag 同款 assert_safe_value）。
 """
 
 from __future__ import annotations
