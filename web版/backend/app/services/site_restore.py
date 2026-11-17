@@ -95,6 +95,9 @@ __all__ = [
 _PASSWORD_MIN_LENGTH = 10  # 包口令长度下限（保护全部凭据）
 _SALT_BYTES = 16
 _SHORT_LEN = 12
+# state 内部通道键：仓库口令原始字节只进 envelope、绝不写进任何数据块。
+# 常量化（B3）避免魔法字面量散落在采集/切分/过滤三处。
+_PASSPHRASES_KEY = "_passphrases"
 
 # fail-closed 文案（R-028-03 验收：四种拒绝各有一致文案与下一步动作）
 _EMPTY_SELECTION_MSG = "没有勾选任何恢复单元，请至少勾选一个单元或使用「全选所有单元」预设"
@@ -256,7 +259,7 @@ async def _load_db_state(app: Any) -> dict[str, Any]:
         "rclone_pass": None,
         "conf_encrypted": False,
         "warnings": warnings,
-        "_passphrases": {},  # 内部通道：只进 envelope，绝不写进任何块
+        _PASSPHRASES_KEY: {},  # 内部通道：只进 envelope，绝不写进任何块
     }
 
 
@@ -269,7 +272,7 @@ async def _attach_passfiles(
     if missing:
         raise SitePassfileIncompleteError(repo_ids=tuple(missing))
     passphrases, evidence = await asyncio.to_thread(_read_passfiles, settings, checked)
-    state["_passphrases"] = passphrases
+    state[_PASSPHRASES_KEY] = passphrases
     state["passfiles"] = evidence
 
 
@@ -339,7 +342,7 @@ def _split_units(
     pack_salt: bytes,
     keep_unit_ids: frozenset[str] | None = None,
     inclusion_reasons: Mapping[str, str] | None = None,
-) -> tuple[dict[str, dict[str, bytes]], dict[str, bytes]]:
+) -> tuple[dict[str, dict[str, bytes]], dict[str, bytes], UnitSet]:
     """按恢复单元把载荷切成 meta / data 两块明文（硬约束 1 的落点）。
 
     meta 块：显示名、任务名清单、凭据组名、依赖边、计数、**加盐 owner 指纹**
@@ -357,17 +360,11 @@ def _split_units(
         inclusion_reasons: unit_id → 可展示的自动加入理由（闭包补入的单元）。
 
     Returns:
-        (unit_blocks, repo_passphrases_by_unit_id)。
+        (unit_blocks, repo_passphrases_by_unit_id, unit_set)：unit_set 一并返回供
+        build_v3_pack 复用，避免对同一 state/salt 再算一次 build_units（B3）。
     """
     reasons = dict(inclusion_reasons or {})
-    # 构造 W2 build_units 期望的 state 形状（repos / tasks / config / passfiles）
-    unit_state = {
-        "repos": state["repos"],
-        "tasks": state["tasks"],
-        "config": state["config"],
-        "passfiles": state["passfiles"],
-    }
-    unit_set = build_units(unit_state, pack_salt)
+    unit_set = build_units(_unit_state(state), pack_salt)
     if unit_set.gaps:
         raise SitePackInvalidError(
             "导出载荷存在结构性断链（任务引用了包内不存在的仓库）",
@@ -391,7 +388,7 @@ def _split_units(
 
     unit_blocks: dict[str, dict[str, bytes]] = {}
     repo_passphrases: dict[str, bytes] = {}
-    passphrases = state["_passphrases"]
+    passphrases = state[_PASSPHRASES_KEY]
     for unit in unit_set.units:
         if keep_unit_ids is not None and unit.unit_id not in keep_unit_ids:
             continue
@@ -458,7 +455,7 @@ def _split_units(
             "meta": json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8"),
             "data": json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8"),
         }
-    return unit_blocks, repo_passphrases
+    return unit_blocks, repo_passphrases, unit_set
 
 
 def build_v3_pack(
@@ -487,14 +484,11 @@ def build_v3_pack(
     """
     salt = pack_salt or os.urandom(_SALT_BYTES)
     kdf_salt = os.urandom(_SALT_BYTES)  # 与 manifest.salt 分离：前者 KDF 用，后者 unit_id 派生用
-    unit_blocks, repo_passphrases = _split_units(
+    # B3：_split_units 已对同一 state/salt 算过 build_units，直接复用其 unit_set，
+    # 不再重复构造 4 键 unit_state + 第二次 build_units（原先每包白算一次）。
+    unit_blocks, repo_passphrases, unit_set = _split_units(
         state, salt, keep_unit_ids, inclusion_reasons
     )
-    unit_state = {
-        "repos": state["repos"], "tasks": state["tasks"],
-        "config": state["config"], "passfiles": state["passfiles"],
-    }
-    unit_set = build_units(unit_state, salt)
     kept_units = [
         unit for unit in unit_set.units
         if keep_unit_ids is None or unit.unit_id in keep_unit_ids
@@ -818,9 +812,9 @@ def _filter_state_to_selection(
             "rclone_conf": state["rclone_conf"] if keep_global else None,
             "rclone_pass": state["rclone_pass"] if keep_global else None,
             "conf_encrypted": bool(state["conf_encrypted"]) if keep_global else False,
-            "_passphrases": {
+            _PASSPHRASES_KEY: {
                 repo_id: secret
-                for repo_id, secret in state["_passphrases"].items()
+                for repo_id, secret in state[_PASSPHRASES_KEY].items()
                 if repo_id in repo_ids
             },
         }
