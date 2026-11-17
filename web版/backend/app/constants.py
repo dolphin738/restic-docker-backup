@@ -295,19 +295,12 @@ TIME_SYNC_MAX_OFFSET_MS = 86_400_000.0
 
 # ---------------------------------------------------------------- 鉴权常量（§8）
 
-SESSION_COOKIE_NAME = "rw_session"
+# 会话 cookie 的 path / samesite 由 auth.py 直接消费，留在此处（单源）。
+# 其余鉴权阈值（session_cookie_name / session_ttl_hours / max_failed_attempts /
+# lock_base_seconds / lock_max_seconds / login_rate_limit / login_rate_window_seconds）
+# 的唯一生效源是 settings.py —— 旧 constants 副本全项目零消费，D3（2026-11-17）已删。
 SESSION_COOKIE_PATH = "/"
 SESSION_COOKIE_SAMESITE = "strict"
-SESSION_TTL_HOURS = 24
-
-# 登录锁定：5 次失败 → 锁 5min × 2^lock_level，上限 1h
-MAX_FAILED_ATTEMPTS = 5
-LOCK_BASE_SECONDS = 300
-LOCK_MAX_SECONDS = 3600
-
-# 登录限流：同 IP 5 次/分钟（进程内固定窗口）
-LOGIN_RATE_LIMIT = 5
-LOGIN_RATE_WINDOW_SECONDS = 60
 
 # ---------------------------------------------------------------- SSE / 日志（§5.1 E15/E27）
 
