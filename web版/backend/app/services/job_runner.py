@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 from collections import OrderedDict
@@ -70,6 +69,7 @@ from app.services.restic import (
     secondary_repo_env,
 )
 from app.settings import Settings, get_settings
+from app.utils.mirror_ids import normalize_mirror_ids
 from app.utils.time import utc_iso
 from app.utils.ulid import new_job_id
 
@@ -1405,29 +1405,8 @@ def _as_within_rule(value: Any, field_name: str) -> str | None:
 
 
 def _as_mirror_ids(value: Any) -> tuple[str, ...]:
-    """C4 镜像仓 id 归一：JSON 文本（DB 形态）或 list（API 形态）→ 保序去重 tuple。
-
-    数量钳 :data:`~app.constants.MIRROR_REPO_IDS_MAX` 在此**再兜一次**：写侧
-    （TaskService）已钳过，此处防的是历史脏数据与直改库的行——运行期拿到超限清单
-    不能照单全跑（每多一个镜像就多一次全链路 copy）。
-    """
-    if isinstance(value, str):
-        try:
-            loaded = json.loads(value)
-        except (TypeError, ValueError):
-            logger.warning("mirror_repo_ids 非合法 JSON，按未配置处理")
-            return ()
-        items = loaded if isinstance(loaded, list) else []
-    elif isinstance(value, list | tuple):
-        items = list(value)
-    else:
-        return ()
-    result: list[str] = []
-    for raw in items:
-        item = str(raw).strip()
-        if item and item not in result:
-            result.append(item)
-    return tuple(result[:MIRROR_REPO_IDS_MAX])
+    """运行期镜像仓 id 归一：委托 utils.mirror_ids（strict=False 保留 warn + 截断防脏数据）。"""
+    return normalize_mirror_ids(value, strict=False)
 
 
 def _mirror_note(outcomes: list[MirrorOutcome]) -> str:

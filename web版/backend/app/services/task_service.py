@@ -24,11 +24,10 @@ policies 遗留面（路由 E08–E11 / PolicyRepo / 测试）一并移除，该
 
 from __future__ import annotations
 
-import json
 from datetime import UTC
 from typing import Any
 
-from app.constants import DEFAULT_GROUP_BY, MIRROR_REPO_IDS_MAX, RETRY_COUNT_DEFAULT, RETRY_COUNT_MAX
+from app.constants import DEFAULT_GROUP_BY, RETRY_COUNT_DEFAULT, RETRY_COUNT_MAX
 from app.db.repositories.task_repo import Task, TaskRepo
 from app.errors import PathOutOfPrefixError, ValidationError
 from app.exclusions import ExclusionRules, normalize_user_excludes
@@ -37,6 +36,7 @@ from app.services.path_mapper import PathMapper, source_allowed_prefixes
 from app.services.restic import _assert_safe_value, _normalize_duration
 from app.services.scheduler import _cron_trigger
 from app.settings import Settings, get_settings
+from app.utils.mirror_ids import MirrorIdsError, normalize_mirror_ids
 
 COMPRESSION_MODES: tuple[str, ...] = ("auto", "off", "max")
 # DEFAULT_GROUP_BY 的单一真源在 app.constants（零依赖模块），此处 import 保持
@@ -382,42 +382,11 @@ def _retry_count(value: Any) -> int:
 
 
 def _normalize_mirror_ids(value: Any) -> list[str]:
-    """C4 镜像仓 id 归一：去空白、丢空、保序去重、钳 :data:`~app.constants.MIRROR_REPO_IDS_MAX`。
-
-    钳上限的理由（与 C3 retry_count 同口径）：每个镜像都要独立走一遍 copy 全链路，
-    无上限会让单次备份被镜像阶段拖到超过调度周期。写侧钳好，运行期
-    (:func:`job_runner._as_mirror_ids`) 只再兜一次防脏数据。
-
-    Raises:
-        ValidationError: 形态非列表/JSON 数组（422）。
-    """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        try:
-            loaded = json.loads(value)
-        except (TypeError, ValueError) as exc:
-            raise ValidationError("mirror_repo_ids 须为字符串数组", data={"field": "mirror_repo_ids"}) from exc
-        if not isinstance(loaded, list):
-            raise ValidationError("mirror_repo_ids 须为字符串数组", data={"field": "mirror_repo_ids"})
-        value = loaded
-    if not isinstance(value, list | tuple):
-        raise ValidationError("mirror_repo_ids 须为字符串数组", data={"field": "mirror_repo_ids"})
-    result: list[str] = []
-    for raw in value:
-        item = str(raw).strip()
-        if item and item not in result:
-            result.append(item)
-    if len(result) > MIRROR_REPO_IDS_MAX:
-        # 与 C3 retry_count 不同：数量超限**必须报错**而非钳断——静默截掉第 4 个
-        # 镜像仓，用户会以为异地副本在跑，实际那个仓从没收到过数据。
-        raise ValidationError(
-            f"镜像仓数量超过上限（最多 {MIRROR_REPO_IDS_MAX} 个）",
-            data={"field": "mirror_repo_ids", "count": len(result)},
-        )
-    return result
-
-
+    """写侧镜像仓 id 归一：委托 utils.mirror_ids（strict=True 保留 422 错误面）。"""
+    try:
+        return list(normalize_mirror_ids(value, strict=True))
+    except MirrorIdsError as exc:
+        raise ValidationError(exc.message, data=exc.data) from exc
 def _ratio(value: Any) -> float:
     """校验抽样比例为 [0, 1] 区间浮点。"""
     try:
