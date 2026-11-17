@@ -6,10 +6,34 @@
  * 表单与凭据语义，若在向导里再抄一份，两处字段不一致时错误只会在运行期暴露
  * （§6.1 R6 漂移面）。抽到纯常量模块后，页面、表单、向导三处同源。
  *
- * 纯常量 + 纯类型，无副作用、无 IO——可在任何层 import。
+ * 亦为 cred.{repo_id}.{suffix} 键形态的单一来源（E3）：credKey / credPrefixOf / parseCredKey。
+ * 纯常量 + 纯函数 + 纯类型，无副作用、无 IO——可在任何层 import。
  */
 
 import type { RepoTypeKey } from './repoUrl'
+
+const CRED_NS = 'cred.'
+
+/** cred 键形态单一来源（E3）：完整键 = cred.{repo_id}.{suffix}（R-023 命名空间化）。
+ *  repo_id 形如 r<YYMMDD>-xxxxxx / r1，不含点；suffix 可含点（按首两段拆 id、余下为 suffix）。
+ *  读侧（页面 itemOf）、写侧（provisioning）、统计侧（siteUnits）共用同一口径，杜绝魔法字符串散落。 */
+export function credKey(repoId: string, suffix: string): string {
+  return `${CRED_NS}${repoId}.${suffix}`
+}
+
+export function credPrefixOf(repoId: string): string {
+  return `${CRED_NS}${repoId}.`
+}
+
+/** 解析 cred 键（按首段点拆 repoId，余下为 suffix；与后端 crypto.owner_of 的 split('.', 1) 同口径）。
+ *  非 cred 前缀 / 空 repoId / 空 suffix → null。空 suffix 比旧 siteUnits 正则更严（有意收紧，正常不可达）。 */
+export function parseCredKey(key: string): { repoId: string; suffix: string } | null {
+  if (!key.startsWith(CRED_NS)) return null
+  const rest = key.slice(CRED_NS.length)
+  const dot = rest.indexOf('.')
+  if (dot <= 0 || dot === rest.length - 1) return null
+  return { repoId: rest.slice(0, dot), suffix: rest.slice(dot + 1) }
+}
 
 export interface CredField {
   /** 配置键后缀；完整键 = cred.{repo_id}.{suffix}（R-023 命名空间化）。 */

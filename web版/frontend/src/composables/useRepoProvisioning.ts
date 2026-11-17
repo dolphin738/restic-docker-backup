@@ -22,7 +22,7 @@ import { putConfig } from '@/api/config'
 import { createJob } from '@/api/jobs'
 import { createRepo, setRepoPassword, testRepo } from '@/api/repo'
 import type { RepoCreateRequest, RepoTestResponse } from '@/api/types'
-import { CRED_FIELDS } from '@/utils/repoCredentials'
+import { credKey, CRED_FIELDS } from '@/utils/repoCredentials'
 import type { RepoTypeKey } from '@/utils/repoUrl'
 
 export interface ProvisionInput {
@@ -95,7 +95,7 @@ export function useRepoProvisioning(deps: ProvisionDeps) {
     for (const field of CRED_FIELDS[type]) {
       const value = credInput[field.suffix]
       if (value) {
-        patch[`cred.${repoId}.${field.suffix}`] = value
+        patch[credKey(repoId, field.suffix)] = value
       }
     }
     if (Object.keys(patch).length > 0) {

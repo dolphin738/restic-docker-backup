@@ -29,7 +29,7 @@ import { getRepo, getRepoStatus, listRepos, listRcloneConfigs, listRcloneRemotes
 import type { JobDonePayload, RepoTestResponse, RcloneConfigsOut } from '@/api/types'
 import RepoEditForm from '@/pages/repo/RepoEditForm.vue'
 import { useRepoProvisioning } from '@/composables/useRepoProvisioning'
-import { CRED_FIELDS, REPO_TYPE_PRESETS } from '@/utils/repoCredentials'
+import { CRED_FIELDS, credPrefixOf, REPO_TYPE_PRESETS } from '@/utils/repoCredentials'
 import {
   composeRepoUrl,
   findRcloneRemoteUsers,
@@ -158,7 +158,7 @@ const reposQuery = useQuery({ queryKey: ['repos'], queryFn: listRepos })
 const repo = computed(() => repoQuery.data.value ?? null)
 const passfileMissing = computed(() => (repo.value?.passfile_status ?? 'missing') !== 'configured')
 
-const credPrefix = computed(() => `cred.${props.provisionedRepoId ?? ''}.`)
+const credPrefix = computed(() => credPrefixOf(props.provisionedRepoId ?? ''))
 const credItems = computed(() =>
   (configQuery.data.value?.items ?? []).filter((item) => item.key.startsWith(credPrefix.value)),
 )

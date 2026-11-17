@@ -210,7 +210,7 @@ import {
   suggestEndpoints,
   type RepoTypeKey,
 } from '@/utils/repoUrl'
-import { CRED_FIELDS, ENDPOINT_OPTIONS, REPO_TYPE_PRESETS, type CredField } from '@/utils/repoCredentials'
+import { CRED_FIELDS, credKey, credPrefixOf, ENDPOINT_OPTIONS, REPO_TYPE_PRESETS, type CredField } from '@/utils/repoCredentials'
 import { useRepoProvisioning } from '@/composables/useRepoProvisioning'
 
 /** 类型下拉选项（用户裁决：本项目无后端类型列表端点，用下拉替代 Duplicati 类型选择器列表）。
@@ -646,7 +646,7 @@ watch(currentRepoId, () => {
 // ---------------------------------------------------------------- 凭据（按仓库命名空间）
 const configQuery = useQuery({ queryKey: ['config'], queryFn: getConfig })
 
-const credPrefix = computed(() => `cred.${currentRepoId.value}.`)
+const credPrefix = computed(() => credPrefixOf(currentRepoId.value))
 const credInput = reactive<Record<string, string>>({})
 
 /** 只取当前仓库命名空间内的凭据项（隔离其它仓库的 cred.*）。 */
@@ -759,7 +759,7 @@ async function onSave(): Promise<void> {
   for (const field of credFields.value) {
     const value = credInput[field.suffix]
     if (value) {
-      credPatch[credPrefix.value + field.suffix] = value
+      credPatch[credKey(currentRepoId.value, field.suffix)] = value
     }
   }
   if (

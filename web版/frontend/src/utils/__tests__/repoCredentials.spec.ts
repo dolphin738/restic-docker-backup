@@ -11,7 +11,12 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-import { REPO_TYPE_PRESETS } from '@/utils/repoCredentials'
+import {
+  credKey,
+  credPrefixOf,
+  parseCredKey,
+  REPO_TYPE_PRESETS,
+} from '@/utils/repoCredentials'
 import type { RepoTypeKey } from '@/utils/repoUrl'
 import enUS from '@/i18n/locales/en-US'
 import zhCN from '@/i18n/locales/zh-CN'
@@ -51,3 +56,30 @@ describe('REPO_TYPE_PRESETS 单一来源', () => {
     }
   })
 })
+
+describe('cred 命名空间键形态单一来源（E3）', () => {
+  it('credKey/credPrefixOf 拼出 cred.{repoId}.{suffix}', () => {
+    expect(credKey('r1', 'aws_access_key_id')).toBe('cred.r1.aws_access_key_id')
+    expect(credPrefixOf('r1')).toBe('cred.r1.')
+    expect(credPrefixOf('')).toBe('cred..')
+  })
+
+  it('parseCredKey 精确拆出 repoId 与 suffix，与 credKey 往返互逆', () => {
+    expect(parseCredKey('cred.r1.aws_secret')).toEqual({ repoId: 'r1', suffix: 'aws_secret' })
+    const key = credKey('myrepo', 'b2_key')
+    expect(parseCredKey(key)).toEqual({ repoId: 'myrepo', suffix: 'b2_key' })
+  })
+
+  it('parseCredKey 拒绝非 cred 命名空间与缺段键（空 suffix 上比旧 siteUnits 正则更严，有意收紧）', () => {
+    expect(parseCredKey('other.r1.key')).toBeNull()
+    expect(parseCredKey('cred.r1')).toBeNull()
+    expect(parseCredKey('cred..key')).toBeNull()
+    expect(parseCredKey('cred.r1.')).toBeNull()
+    expect(parseCredKey('')).toBeNull()
+  })
+
+  it('suffix 可含点（按首两段拆 id、余下为 suffix）', () => {
+    expect(parseCredKey('cred.r1.a.b')).toEqual({ repoId: 'r1', suffix: 'a.b' })
+  })
+})
+

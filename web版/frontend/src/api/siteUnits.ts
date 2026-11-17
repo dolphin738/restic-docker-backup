@@ -13,6 +13,7 @@
 import { request } from './http'
 import { listRepos } from './repo'
 import { getConfig } from './config'
+import { parseCredKey } from '@/utils/repoCredentials'
 import type { Page, TaskCard } from './types'
 
 export const SITE_GLOBAL_UNIT_ID = 'global'
@@ -34,18 +35,15 @@ export interface SiteExportUnit {
   disabled: boolean
 }
 
-/** cred.<repo_id>.<field> → 该仓库的一组凭据（口径与后端 crypto.owner_of 一致）。 */
-const CRED_PREFIX = /^cred\.([^.]+)\./
-
 export async function loadExportUnits(): Promise<SiteExportUnit[]> {
   const [repos, config] = await Promise.all([listRepos(), getConfig()])
   const credByRepo = new Map<string, number>()
   let globalCreds = 0
   for (const item of config.items) {
     if (!item.has_value) continue
-    const match = CRED_PREFIX.exec(item.key)
-    if (match?.[1]) {
-      credByRepo.set(match[1], (credByRepo.get(match[1]) ?? 0) + 1)
+    const parsed = parseCredKey(item.key)
+    if (parsed) {
+      credByRepo.set(parsed.repoId, (credByRepo.get(parsed.repoId) ?? 0) + 1)
     } else if (item.sensitive) {
       globalCreds += 1
     }
