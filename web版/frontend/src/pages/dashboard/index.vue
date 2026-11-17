@@ -44,7 +44,7 @@ import { useCountUp } from '@/composables/useCountUp'
 import { useUiStore } from '@/stores/ui'
 import { formatDateTimeOr } from '@/utils/datetime'
 import { formatBytes } from '@/utils/format'
-import { formatDurationMs, statusKind, timeText } from '@/utils/taskFormat'
+import { formatDurationOr, statusKind, timeText } from '@/utils/taskFormat'
 import {
   IconEdit,
   IconFile,
@@ -209,10 +209,7 @@ function tableTime(value: string | null, fallback: string): string {
 
 /** 耗时列：null → 长破折号（表格需要占位，行卡则直接不渲染）。 */
 function tableDuration(ms: number | null): string {
-  if (ms === null || ms < 0) {
-    return '—'
-  }
-  return formatDurationMs(ms) || '—'
+  return formatDurationOr(ms, '—')
 }
 
 const detailRowKey = (row: TaskCardModel): number => row.id

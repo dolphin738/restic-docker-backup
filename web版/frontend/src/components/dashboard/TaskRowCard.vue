@@ -30,7 +30,7 @@ import {
   IconShieldCheck,
   IconTrash,
 } from '@/components/icons/icons'
-import { formatDurationMs, statusKind, timeText } from '@/utils/taskFormat'
+import { formatDurationOr, statusKind, timeText } from '@/utils/taskFormat'
 
 /** 空值占位：与 details 表格同一形态（dashboard `tableDuration` 的「—」），不写 0、不写「无」。 */
 const EMPTY_VALUE = '—'
@@ -101,10 +101,9 @@ const snapshotLabel = computed(() =>
 )
 
 /** D6：用时——null 也渲染，占位「—」（对齐 Duplicati 行：指标位恒定，不因空值跳动）。 */
-const durationText = computed(() => {
-  const ms = props.task.last_duration_ms
-  return ms === null || ms < 0 ? EMPTY_VALUE : formatDurationMs(ms) || EMPTY_VALUE
-})
+const durationText = computed(() =>
+  formatDurationOr(props.task.last_duration_ms, EMPTY_VALUE),
+)
 
 /** 上次结果徽章文案：`last_result` 走**短状态词**（成功/失败/中断/已取消），
  *  长词（上次成功）会与同一行的「上次成功备份于」撞成两个「上次成功」（owner 2026-10-24 裁决）。 */

@@ -57,6 +57,20 @@ export function formatDurationMs(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+/**
+ * 毫秒耗时 → 可渲染文案（含空值占位）。
+ *
+ * 空值/负数/无效一律回落 placeholder（调用方注入，如 '—'），卡片与表格共用——
+ * 消除两处各自的 null/<0 + `|| 占位` 包装（E8，2026-11-17）。
+ * formatDurationMs 的空串契约不变：它是纯格式化，本函数才是展示兜底。
+ */
+export function formatDurationOr(ms: number | null, placeholder: string): string {
+  if (ms === null || ms < 0) {
+    return placeholder
+  }
+  return formatDurationMs(ms) || placeholder
+}
+
 /** 翻译函数最小签名（与 vue-i18n `t` 兼容；避免在本文件依赖 i18n 实例）。 */
 export type TranslateFn = (key: string, named?: Record<string, unknown>) => string
 
