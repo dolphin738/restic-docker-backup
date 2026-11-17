@@ -6,6 +6,7 @@
  * （不重连、不把断链当错误）。S4/S5：cookie 鉴权、同源，URL 里绝不带 token。
  */
 import { onScopeDispose } from 'vue'
+import { parseSseFrameData } from '@/utils/sseFrame'
 
 export interface SiteRunStreamCallbacks {
   onProgress?: (progress: Record<string, unknown>, status: string) => void
@@ -25,16 +26,7 @@ function frameData(raw: Event): string | null {
 }
 
 function payload(raw: Event): Record<string, unknown> | null {
-  const data = frameData(raw)
-  if (data === null) return null
-  try {
-    const parsed: unknown = JSON.parse(data)
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
+  return parseSseFrameData(frameData(raw))
 }
 
 export function useSiteRunStream(callbacks: SiteRunStreamCallbacks): SiteRunStreamHandle {

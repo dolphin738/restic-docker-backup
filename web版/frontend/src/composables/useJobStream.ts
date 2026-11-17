@@ -21,6 +21,7 @@ import { onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter,
 import { hasCode } from '@/api/http'
 import { getJob } from '@/api/jobs'
 import type { JobDonePayload, JobLogPayload, JobOut, JobProgressPayload, JobStatus } from '@/api/types'
+import { parseSseFrameData } from '@/utils/sseFrame'
 
 export type JobStreamState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed'
 
@@ -58,12 +59,8 @@ export interface JobStreamHandle {
   stop: () => void
 }
 
-function payloadFromEvent(event: MessageEvent): unknown {
-  try {
-    return JSON.parse(event.data as string) as unknown
-  } catch {
-    return null
-  }
+function payloadFromEvent(event: MessageEvent): Record<string, unknown> | null {
+  return parseSseFrameData(event.data)
 }
 
 function toLine(payload: JobLogPayload): string {
