@@ -3,8 +3,8 @@
 与 config 时代的职责切分（E4 裁决：``repo.*`` 全局键整体迁入本表）：
 - ``url`` / ``host_tag`` 为本表列，各带来源列（``url_source`` / ``host_tag_source``，
   ``'ui'``|``'env'``——镜像 config.source 语义；compose env 只覆盖 **default** 仓库）；
-- ``type`` 不落列：由 :func:`derive_repo_type` 从 url 协议前缀现算（单一事实来源，
-  与 config 时代 ``repo.type`` 派生键同口径，消灭双状态源）；
+- ``type`` 不落列：由 app.utils.repo_type.derive_repo_type 从 url 协议前缀现算
+  （单一事实来源，本模块 re-export；与 config 时代 repo.type 派生键同口径，消灭双状态源）；
 - 密码文件不归本表：E5 per-repo 布局由 ``Settings.passfile_path(repo_id)`` 派生。
 
 写保护（镜像 config 的 ENV_OVERRIDDEN 契约）：``*_source='env'`` 的字段拒绝界面
@@ -24,7 +24,8 @@ from app.errors import (
     RepoNotEmptyError,
     ValidationError,
 )
-from app.schemas.enums import ConfigSource, RepoType
+from app.schemas.enums import ConfigSource
+from app.utils.repo_type import derive_repo_type  # re-export: source in utils/repo_type.py
 from app.utils.time import utc_iso
 
 # 仓库 id 形态（路径参数/切换器键）：小写字母开头，小写字母/数字/下划线/连字符
@@ -34,36 +35,8 @@ REPO_ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 # DEFAULT_REPO_ID 的单一真源在 app.constants，本模块仅再导出兼容既有导入点）
 DEFAULT_REPO_NAME = "默认仓库"
 
-# URL 协议前缀 → 仓库类型（A1；单一事实源，新增后端只改此处）。
-# 依据 restic 0.19.1 各后端 ParseConfig 的官方前缀逐一登记：
-# s3:/b2:/sftp:/azure:/gs:/rest:/rclone:（gcs 的 restic 前缀是 gs:，历史命名）。
-_PREFIX_TO_TYPE: tuple[tuple[str, RepoType], ...] = (
-    ("s3:", RepoType.S3),
-    ("b2:", RepoType.B2),
-    ("sftp:", RepoType.SFTP),
-    ("azure:", RepoType.AZURE),
-    ("gs:", RepoType.GCS),
-    ("rest:", RepoType.REST),
-    ("rclone:", RepoType.RCLONE),
-)
-
-
-def derive_repo_type(url: str | None) -> str:
-    """按仓库地址的协议前缀推导仓库类型（A1 起覆盖 restic 全部七后端）。
-
-    Args:
-        url: 仓库地址，如 ``s3:https://s3.endpoint/bucket``、``gs:bucket:/``、
-            ``rclone:remote:path`` 或本地路径 ``/repo``。
-
-    Returns:
-        :class:`RepoType` 取值之一（空地址或本地路径回落 ``local``）。
-    """
-    lowered = (url or "").strip().lower()
-    for prefix, repo_type in _PREFIX_TO_TYPE:
-        if lowered.startswith(prefix):
-            return str(repo_type)
-    return str(RepoType.LOCAL)
-
+# 类型派生单一真源已迁至 app.utils.repo_type（A3，2026-11-17）；本模块 re-export
+# 保持既有导入点 from app.db.repositories.repo_repo import derive_repo_type 不破。
 
 @dataclass(frozen=True)
 class Repo:
