@@ -202,10 +202,12 @@ async function onSaveAndTest(): Promise<void> {
 // URL 组译/解析纯函数在 utils/repoUrl.ts（审查🟡抽出 + 方言表单测），本组件只持字段模型与交互。
 import {
   composeRepoUrl,
+  findRcloneRemoteUsers,
   isS3Endpoint,
   parseRepoUrl,
-  parseS3Url,
   resolveRcloneTarget,
+  suggestBuckets,
+  suggestEndpoints,
   type RepoTypeKey,
 } from '@/utils/repoUrl'
 import { CRED_FIELDS, ENDPOINT_OPTIONS, REPO_TYPE_PRESETS, type CredField } from '@/utils/repoCredentials'
@@ -247,44 +249,11 @@ const savedUrl = ref('')
 
 /** Bucket/容器名建议值：从系统已配置的其它仓库 URL 提取（同一用户建同类仓库大概率同桶）。
  *  Bucket 名按云账号分配，无跨用户通用值——可用的真实建议源就是本系统已有仓库。 */
-const bucketSuggestions = computed(() => {
-  const out: string[] = []
-  for (const r of reposQuery.data.value ?? []) {
-    const url = r.url
-    if (!url) {
-      continue
-    }
-    let bucket = ''
-    if (r.type === 's3') {
-      bucket = parseS3Url(url)?.bucket ?? ''
-    } else if (r.type === 'b2' || r.type === 'gcs' || r.type === 'azure') {
-      const scheme = r.type === 'b2' ? 'b2:' : r.type === 'gcs' ? 'gs:' : 'azure:'
-      const rest = url.startsWith(scheme) ? url.slice(scheme.length) : ''
-      const idx = rest.indexOf(':')
-      bucket = idx > 0 ? rest.slice(0, idx) : ''
-    }
-    if (bucket && !out.includes(bucket)) {
-      out.push(bucket)
-    }
-  }
-  return out
-})
+const bucketSuggestions = computed(() => suggestBuckets(reposQuery.data.value ?? []))
 
 /** Endpoint（服务器地址）建议值：常用云厂商端点在前 + 从系统已配置的其它 s3 仓库 URL 提取
  *  （同账号建同类仓库大概率同端点；MinIO 自建同理）。 */
-const endpointSuggestions = computed(() => {
-  const out: string[] = [...ENDPOINT_OPTIONS]
-  for (const r of reposQuery.data.value ?? []) {
-    if (r.type !== 's3' || !r.url) {
-      continue
-    }
-    const endpoint = parseS3Url(r.url)?.endpoint
-    if (endpoint && !out.includes(endpoint)) {
-      out.push(endpoint)
-    }
-  }
-  return out
-})
+const endpointSuggestions = computed(() => suggestEndpoints(reposQuery.data.value ?? [], ENDPOINT_OPTIONS))
 
 function clearRepoForm(): void {
   repoForm.type = ''
@@ -616,31 +585,9 @@ const rcloneResolved = computed(() =>
 )
 
 /** 同一远端下已有的仓库（路径相同时会互相覆盖，必须提前说清）。 */
-const rcloneRemoteUsers = computed(() => {
-  const remote = repoForm.remote.trim()
-  if (!remote) {
-    return []
-  }
-  const path = repoForm.path.trim().replace(/^\/+/, '')
-  const selfId = repo.value?.id
-  const out: Array<{ id: string; name: string; path: string; samePath: boolean }> = []
-  for (const r of repos.value) {
-    if (r.type !== 'rclone' || !r.url || r.id === selfId) {
-      continue
-    }
-    const parsed = parseRepoUrl('rclone', r.url)
-    if (!parsed || parsed.remote !== remote) {
-      continue
-    }
-    out.push({
-      id: r.id,
-      name: r.name,
-      path: parsed.path ?? '',
-      samePath: (parsed.path ?? '') === path,
-    })
-  }
-  return out
-})
+const rcloneRemoteUsers = computed(() =>
+  findRcloneRemoteUsers(repos.value, repoForm.remote, repoForm.path, repo.value?.id),
+)
 
 // A 方案：rclone 远端配置改为抽屉浮层（不占主页纵向、按需浮出；列表头与建仓表单两处入口）。
 // 抽屉关闭时让背后表单的 rcloneRemotes 探测重新拉取，使在抽屉里新建的远端即时在表单状态提示中可见。

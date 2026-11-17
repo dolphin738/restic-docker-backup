@@ -201,3 +201,60 @@ export function resolveRcloneTarget(
   }
   return { kind: section ? 'remote' : 'unknown', target: rel ? `${name}:${rel}` : name }
 }
+/** 建议值算法的最小输入（两页的 RepoOut[] 结构兼容，utils 不依赖 api 层类型）。 */
+export interface RepoLike {
+  id: string
+  name: string
+  type: string
+  url: string | null
+}
+
+/** 从既有仓库 URL 提取「桶/容器名」建议，去重（E2：两页同算法，统一走 parseRepoUrl 方言分派）。
+ *  rclone 无 bucket 概念、空 url 跳过；s3/b2/gcs/azure 由 parseRepoUrl 覆盖。
+ *  口径注：统一走 parseRepoUrl 后，type 与 url scheme 分叉的脏数据会跳过该桶（解析失败）——
+ *  与表单回填同源，较旧页的手写切片更严格，属有意收紧而非回归。 */
+export function suggestBuckets(repos: readonly RepoLike[]): string[] {
+  const out: string[] = []
+  for (const r of repos) {
+    if (!r.url) continue
+    const bucket = (parseRepoUrl(r.type as RepoTypeKey, r.url) as { bucket?: string } | null)?.bucket
+    if (bucket && !out.includes(bucket)) out.push(bucket)
+  }
+  return out
+}
+
+/** 从既有 s3 仓库 URL 提取 endpoint 建议，base 初值保留在前，追加去重。
+ *  base 由调用方注入（index 页传 ENDPOINT_OPTIONS），utils 不内置配置以免耦合 repoCredentials。 */
+export function suggestEndpoints(repos: readonly RepoLike[], base: readonly string[] = []): string[] {
+  const out: string[] = [...base]
+  for (const r of repos) {
+    if (r.type !== 's3' || !r.url) continue
+    const endpoint = parseS3Url(r.url)?.endpoint
+    if (endpoint && !out.includes(endpoint)) out.push(endpoint)
+  }
+  return out
+}
+
+/** 同一 rclone 远端下的其它仓库（路径相同会互相覆盖），供表单提前告警。
+ *  excludeId = 正在编辑/新建的仓库 id（index 页排除当前仓库，向导排除 provisionedRepoId）。
+ *  samePath 口径：两侧均剥前导斜杠，避免 /x vs x 漏报覆盖冲突。 */
+export function findRcloneRemoteUsers(
+  repos: readonly RepoLike[],
+  remote: string,
+  path: string,
+  excludeId?: string,
+): Array<{ id: string; name: string; path: string; samePath: boolean }> {
+  const name = remote.trim()
+  if (!name) return []
+  const rel = trimLeadSlash(path.trim())
+  const out: Array<{ id: string; name: string; path: string; samePath: boolean }> = []
+  for (const r of repos) {
+    if (r.type !== 'rclone' || !r.url || r.id === excludeId) continue
+    const parsed = parseRepoUrl('rclone', r.url)
+    if (!parsed || parsed.remote !== name) continue
+    const rp = parsed.path ?? ''
+    out.push({ id: r.id, name: r.name, path: rp, samePath: trimLeadSlash(rp) === rel })
+  }
+  return out
+}
+

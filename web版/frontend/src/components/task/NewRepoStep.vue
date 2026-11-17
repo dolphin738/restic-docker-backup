@@ -30,7 +30,15 @@ import type { JobDonePayload, RepoTestResponse, RcloneConfigsOut } from '@/api/t
 import RepoEditForm from '@/pages/repo/RepoEditForm.vue'
 import { useRepoProvisioning } from '@/composables/useRepoProvisioning'
 import { CRED_FIELDS, REPO_TYPE_PRESETS } from '@/utils/repoCredentials'
-import { composeRepoUrl, parseRepoUrl, resolveRcloneTarget, type RepoFormFields, type RepoTypeKey } from '@/utils/repoUrl'
+import {
+  composeRepoUrl,
+  findRcloneRemoteUsers,
+  resolveRcloneTarget,
+  suggestBuckets,
+  suggestEndpoints,
+  type RepoFormFields,
+  type RepoTypeKey,
+} from '@/utils/repoUrl'
 import { useUiStore } from '@/stores/ui'
 import PasswordEntryModal from '@/components/PasswordEntryModal.vue'
 import ConfirmGate from '@/components/ConfirmGate.vue'
@@ -183,46 +191,13 @@ const rcloneResolved = computed(() =>
     rcloneConfigs.value.find((c) => c.remote === repoForm.remote.trim()) ?? null,
   ),
 )
-const rcloneRemoteUsers = computed(() => {
-  const remote = repoForm.remote.trim()
-  if (!remote) {
-    return []
-  }
-  const path = repoForm.path.trim().replace(/^\/+/, '')
-  const out: Array<{ id: string; name: string; path: string; samePath: boolean }> = []
-  for (const r of reposQuery.data.value ?? []) {
-    if (r.type !== 'rclone' || !r.url || r.id === props.provisionedRepoId) {
-      continue
-    }
-    const parsed = parseRepoUrl('rclone', r.url)
-    if (!parsed || parsed.remote !== remote) {
-      continue
-    }
-    out.push({ id: r.id, name: r.name, path: parsed.path ?? '', samePath: (parsed.path ?? '').replace(/^\/+/, '') === path })
-  }
-  return out
-})
+const rcloneRemoteUsers = computed(() =>
+  findRcloneRemoteUsers(reposQuery.data.value ?? [], repoForm.remote, repoForm.path, props.provisionedRepoId ?? undefined),
+)
 
 /** 建议值：从既有仓库提取（同一用户建同类仓库大概率同桶/同端点）。 */
-const bucketSuggestions = computed(() => {
-  const out: string[] = []
-  for (const r of reposQuery.data.value ?? []) {
-    if (!r.url) continue
-    const parsed = r.type === 'rclone' ? null : parseRepoUrl(r.type as RepoTypeKey, r.url)
-    const bucket = (parsed as { bucket?: string } | null)?.bucket
-    if (bucket && !out.includes(bucket)) out.push(bucket)
-  }
-  return out
-})
-const endpointSuggestions = computed(() => {
-  const out: string[] = []
-  for (const r of reposQuery.data.value ?? []) {
-    if (r.type !== 's3' || !r.url) continue
-    const endpoint = (parseRepoUrl('s3', r.url) as { endpoint?: string } | null)?.endpoint
-    if (endpoint && !out.includes(endpoint)) out.push(endpoint)
-  }
-  return out
-})
+const bucketSuggestions = computed(() => suggestBuckets(reposQuery.data.value ?? []))
+const endpointSuggestions = computed(() => suggestEndpoints(reposQuery.data.value ?? []))
 
 const testNotInitialized = computed(() => {
   if (repoTestState.value !== 'error') return false

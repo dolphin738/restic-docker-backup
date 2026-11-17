@@ -13,10 +13,13 @@ import { describe, expect, it } from 'vitest'
 
 import {
   composeRepoUrl,
+  findRcloneRemoteUsers,
   isS3Endpoint,
   parseRepoUrl,
   parseS3Url,
   resolveRcloneTarget,
+  suggestBuckets,
+  suggestEndpoints,
   type RepoFormFields,
   type RepoTypeKey,
   type RepoUrlFields,
@@ -236,3 +239,67 @@ describe('resolveRcloneTarget（rclone 实际落盘路径）', () => {
     ).toEqual({ kind: 'crypt', target: '/home/222/restic' })
   })
 })
+
+describe('仓库派生建议（E2：两页共享的 rclone/s3 派生算法）', () => {
+  const repo = (id: string, name: string, type: string, url: string | null) => ({ id, name, type, url })
+
+  it('suggestBuckets：s3/b2/gcs/azure 按各自方言取桶，去重，跳过空 url', () => {
+    const repos = [
+      repo('r1', 'a', 's3', 's3:s3.amazonaws.com/bkt-a/prefix'),
+      repo('r2', 'b', 'b2', 'b2:bkt-b:/srv'),
+      repo('r3', 'c', 'gcs', 'gs:bkt-c:/srv'),
+      repo('r4', 'd', 'azure', 'azure:cont-d:/srv'),
+      repo('r5', 'e', 's3', 's3:other.com/bkt-a/p'),
+      repo('r6', 'f', 's3', 's3:host/'),
+      repo('r7', 'g', 'local', ''),
+      repo('r8', 'h', 'rclone', 'rclone:remote:path'),
+    ]
+    expect(suggestBuckets(repos)).toEqual(['bkt-a', 'bkt-b', 'bkt-c', 'cont-d'])
+  })
+
+  it('suggestBuckets：rclone 无 bucket 概念，不取桶', () => {
+    expect(suggestBuckets([repo('r1', 'a', 'rclone', 'rclone:remote:bkt')])).toEqual([])
+  })
+
+  it('suggestEndpoints：base 初值保留在前 + s3 仓库 endpoint 追加去重', () => {
+    const repos = [
+      repo('r1', 'a', 's3', 's3:s3.amazonaws.com/bkt/p'),
+      repo('r2', 'b', 's3', 's3:minio.local/bkt2/p'),
+      repo('r3', 'c', 's3', 's3:s3.amazonaws.com/bkt3/p'),
+      repo('r4', 'd', 'b2', 'b2:bkt:/srv'),
+      repo('r5', 'e', 's3', ''),
+    ]
+    expect(suggestEndpoints(repos, ['https://default.example.com'])).toEqual([
+      'https://default.example.com',
+      's3.amazonaws.com',
+      'minio.local',
+    ])
+  })
+
+  it('suggestEndpoints：base 缺省为空（NewRepoStep 口径）', () => {
+    expect(suggestEndpoints([repo('r1', 'a', 's3', 's3:host/bkt/p')])).toEqual(['host'])
+  })
+
+  it('findRcloneRemoteUsers：同远端/同路径判定，排除自身，前导斜杠归一', () => {
+    const repos = [
+      repo('self', '本仓', 'rclone', 'rclone:drive:/restic'),
+      repo('r2', '同路径', 'rclone', 'rclone:drive:restic'),
+      repo('r3', '异路径', 'rclone', 'rclone:drive:other'),
+      repo('r4', '异远端', 'rclone', 'rclone:other:restic'),
+      repo('r5', '坏 url', 'rclone', 'rclone:nocolon'),
+      repo('r6', '非 rclone', 's3', 's3:host/bkt/p'),
+    ]
+    expect(findRcloneRemoteUsers(repos, 'drive', '/restic', 'self')).toEqual([
+      { id: 'r2', name: '同路径', path: 'restic', samePath: true },
+      { id: 'r3', name: '异路径', path: 'other', samePath: false },
+    ])
+    expect(findRcloneRemoteUsers(repos, 'drive', 'restic', 'self')[0].samePath).toBe(true)
+  })
+
+  it('findRcloneRemoteUsers：远端名为空 → 空；excludeId 缺省不过滤', () => {
+    const repos = [repo('r1', 'a', 'rclone', 'rclone:drive:restic')]
+    expect(findRcloneRemoteUsers(repos, '', 'restic')).toEqual([])
+    expect(findRcloneRemoteUsers(repos, 'drive', 'x')).toHaveLength(1)
+  })
+})
+
