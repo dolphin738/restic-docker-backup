@@ -1,25 +1,24 @@
-"""全局常量：任务枚举、路径白名单前缀、错误码（§5.0 错误码表）、审计动作。
+"""全局常量：路径白名单前缀、错误码（§5.0 错误码表）、审计动作等。
 
-本模块不依赖任何其他 app 模块，供全项目单向引用，避免循环导入。
+除任务枚举外本模块不依赖其他 app 模块，供全项目单向引用，避免循环导入。
+任务枚举（JOB_TYPES / JOB_STATUSES）现从 ``schemas.enums`` 的 StrEnum 派生——枚举
+是进 API 契约的唯一真源，tuple 只是供 SQL 占位符 / 白名单校验消费的投影（D4，
+2026-11-17 owner 裁决）。``schemas.enums`` 是叶子模块（只依赖标准库 enum），
+故本依赖不成环；守护测试见 ``tests/test_constants_enum_consistency.py``。
 """
 
 from __future__ import annotations
 
+from app.schemas import enums as _enums
+
 # ---------------------------------------------------------------- 任务与状态（方案 §5 状态机）
 
-JOB_TYPES: tuple[str, ...] = (
-    "backup",
-    "restore",
-    "forget",
-    "check",
-    "unlock",
-    "init",
-    "repair",  # B1 自愈：restic repair index / repair packs
-    "recover",  # B3 自愈：restic recover（找回未快照数据）
-    "prune",  # 独立回收未引用数据块（restic prune；补漏 forget 未勾选 --prune 的遗留空间）
-)
-JOB_STATUSES: tuple[str, ...] = ("pending", "running", "success", "failed", "interrupted", "cancelled")
-JOB_TRIGGERS: tuple[str, ...] = ("manual", "scheduled")
+# tuple 从 wire 契约枚举派生：改枚举即同步，物理上不可能漂移。
+# 消费方（job_repo / job_runner / jobs）无需改动——它们要的仍是 tuple 形态。
+JOB_TYPES: tuple[str, ...] = tuple(item.value for item in _enums.JobType)
+JOB_STATUSES: tuple[str, ...] = tuple(item.value for item in _enums.JobStatus)
+# JOB_TRIGGERS（旧手写 tuple）已删除：全项目零消费；JobTrigger 枚举因 JobOut.trigger
+# 类型注解仍进 OpenAPI 契约，保留在 schemas/enums.py。
 
 # 状态分组（§4.5 / §5 状态机）：活跃态用于互斥冲突判定，终态用于 SSE 收流与取消校验
 ACTIVE_JOB_STATUSES: tuple[str, ...] = ("running", "pending")
