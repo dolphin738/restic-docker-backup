@@ -161,29 +161,6 @@ class SseChannel:
 
     # ---------------------------------------------------------------- 内部实现
 
-    def _resume(self, log_path: Path, job_id: str, start_line: int) -> tuple[int, int]:
-        """把"行号游标"换算成"字节偏移"，缓存未命中时逐行扫描。
-
-        Args:
-            log_path: 日志文件路径。
-            job_id: 任务 id（缓存维度）。
-            start_line: 已消费的行数（即接下来从第 start_line+1 行开始）。
-
-        Returns:
-            ``(byte_offset, line_no)``。
-        """
-        if start_line <= 0:
-            return 0, 0
-        cached = self._offset_cache.get((job_id, start_line))
-        if cached is not None:
-            return cached, start_line
-        if not log_path.exists():
-            return 0, 0
-        # 生产路径在 stream() 内走 to_thread(_scan_offset)；这里保留同步入口，
-        # 供既有单测直接验证换算结果（两条路径共用同一个纯函数，口径不分叉）。
-        offset, line_no = _scan_offset(log_path, start_line)
-        self._offset_cache[(job_id, line_no)] = offset
-        return offset, line_no
 
     def _render(self, line_no: int, payload: object) -> str | None:
         """把解析结果渲染为 SSE 文本块；不产生事件的返回 None。"""
