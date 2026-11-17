@@ -12,7 +12,9 @@
 import { formatDateTime, formatDateTimeOr } from '@/utils/datetime'
 import { relativeTime } from '@/utils/relativeTime'
 
-/** 状态徽章语义色：running/pending=info，success=success，failed=error，interrupted=warning。 */
+/** 五语义态（NTag type 全集）：default / info / success / warning / error。
+ *  唯一真源（E7）：taskFormat 的 statusKind 返回值、StatusTag 的 kind prop 与 audit 结果映射共用本类型。
+ *  StatusTag.vue 从此 re-export 别名 StatusTagKind，不再各写一份同值联合。 */
 export type StatusKind = 'default' | 'info' | 'success' | 'warning' | 'error'
 
 /**

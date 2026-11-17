@@ -12,18 +12,12 @@
  *
  * P1-11：第五件——**结果 → 语义态映射**（`auditResultKind`）。
  *
- * 分层例外（**仅此一处，勿当惯例复制**）：本文件属 utils 层，不得反向依赖 components；
- * 这里允许的唯一例外是一条 `import type { StatusTagKind }`——语义态枚举由
- * `components/StatusTag.vue` 定义并导出，在 utils 里重抄一份三态联合就是第六个漂移面。
- * type-only 编译后完全擦除，不引入运行时依赖、不破坏纯函数可测性。
- * 该边界由可执行断言守着（`utils/__tests__/audit.spec.ts` 的「分层守卫」：指向
- * components 的 import 恰一条且必须是 `import type`，改成值导入即红）。
- * 形式上可参考 `components/task/scanScopeTree.ts`（它也 import 组件类型），
- * 但那是 components→components，**层次不同，不能据此类推**。
+ * 语义态类型（E7）：`StatusKind` 真源在 `utils/taskFormat.ts`，本文件与 StatusTag 组件共用，
+ * 不再反向 import 组件类型（utils 层零 components 依赖，由 audit.spec.ts 分层守卫钉住）。
  */
 
 import type { AuditResult } from '@/api/types'
-import type { StatusTagKind } from '@/components/StatusTag.vue'
+import type { StatusKind } from '@/utils/taskFormat'
 
 /**
  * 把 detail（JSON 文本原文）解析成对象。
@@ -62,11 +56,11 @@ export function auditDetailKeyLabel(
  *
  * 口径（两处调用点原本三档 `case`/`return` 臂逐字相同，只有函数签名不同；勿各自"优化"）：
  * ok=绿 / denied=橙 / failed=红。
- * switch 不写 default、返回类型标注死 `StatusTagKind`：后端给 `AuditResult` 加第四档时
+ * switch 不写 default、返回类型标注死 `StatusKind`：后端给 `AuditResult` 加第四档时
  * 类型检查会报 TS2366（缺返回值）——**收敛前是两处各报一次，现在只有这一处**，
  * 补档位不必再想「另一个页面改了吗」。
  */
-export function auditResultKind(result: AuditResult): StatusTagKind {
+export function auditResultKind(result: AuditResult): StatusKind {
   switch (result) {
     case 'ok':
       return 'success'

@@ -13,9 +13,11 @@
  */
 
 import { NTag } from 'naive-ui'
+import type { StatusKind } from '@/utils/taskFormat'
 
-/** 五语义态。`info` 供 audit 只读动作用（P3b）；jobs 的 `cancelled` 态由 P3b 在调用方映射落位。 */
-export type StatusTagKind = 'success' | 'error' | 'warning' | 'default' | 'info'
+/** 五语义态别名（E7）：真源在 utils/taskFormat.ts::StatusKind，组件仅 re-export 保持旧导入点不破。
+ *  `info` 供 audit 只读动作用（P3b）；jobs 的 `cancelled` 态由 P3b 在调用方映射落位。 */
+export type StatusTagKind = StatusKind
 
 defineProps<{
   /** 语义态：决定圆点与文字色（透传 NTag type，替换前后同色）。 */

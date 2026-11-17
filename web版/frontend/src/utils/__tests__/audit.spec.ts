@@ -8,8 +8,8 @@
  * 漏了这一件。本规格锁三件事：
  *  - 映射本身：三档一一对应、互不相同；
  *  - 形态：两个消费方都改为 import，源码里不再各自定义映射函数/联合类型；
- *  - 分层：`utils/audit.ts` 对 `components/` 只许 `import type`（编译期擦除），
- *    出现值导入即红——那是 utils 反向依赖组件的开始。
+ *  - 分层：`utils/audit.ts` 对 `components/` 零依赖（E7 起语义态类型真源上移到
+ *    `utils/taskFormat.ts`），任何指向 components 的 import（值或 type）均红。
  *
  * 「后端加第四档却没改这里」**不由本文件的用例守**：`auditResultKind` 的 switch
  * 不写 default 且返回类型标注死，靠 `vue-tsc` 报 TS2366 拦截（实测：加一档后
@@ -20,8 +20,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import type { AuditResult } from '@/api/types'
-import type { StatusTagKind } from '@/components/StatusTag.vue'
 import { auditResultKind } from '@/utils/audit'
+import type { StatusKind } from '@/utils/taskFormat'
 
 const CONSUMERS = [
   'src/pages/audit/index.vue',
@@ -46,8 +46,8 @@ describe('auditResultKind（审计结果 → 语义态）', () => {
     expect(auditResultKind('failed')).toBe('error')
   })
 
-  it('返回值类型即 StatusTagKind（可直接喂给 <StatusTag :kind>）', () => {
-    const kind: StatusTagKind = auditResultKind('ok')
+  it('返回值类型即 StatusKind（可直接喂给 <StatusTag :kind>）', () => {
+    const kind: StatusKind = auditResultKind('ok')
     expect(kind).toBe('success')
   })
 
@@ -84,16 +84,12 @@ describe('两个消费方共用同一实现（禁止再各写一份）', () => {
   })
 })
 
-describe('分层守卫：utils 对组件只许 type-only 依赖', () => {
-  it('utils/audit.ts 里指向 @/components 的 import 全是 import type', () => {
+describe('分层守卫：utils 层零 components 依赖（E7）', () => {
+  it('utils/audit.ts 不 import @/components（语义态类型已上移到 utils/taskFormat）', () => {
     const src = readConsumer('src/utils/audit.ts')
-    // 取所有 import 语句（含多行），筛出指向 @/components 的
     const importStmts = src.match(/^import\s[\s\S]*?from\s+'[^']+'/gm) ?? []
     const fromComponents = importStmts.filter((s) => s.includes("from '@/components/"))
-    expect(fromComponents.length, 'utils/audit.ts 应恰有一条 components 依赖').toBe(1)
-    for (const stmt of fromComponents) {
-      // 值导入会让 utils 在运行时依赖组件模块，破坏纯函数可测性
-      expect(stmt, `${stmt} 必须是 import type`).toMatch(/^import\s+type\s/)
-    }
+    expect(fromComponents, 'utils/audit.ts 不得依赖 components 层').toEqual([])
+    expect(src, '语义态类型应从 utils/taskFormat 导入').toContain("from '@/utils/taskFormat'")
   })
 })

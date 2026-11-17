@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 
 import { formatDurationMs, formatDurationOr, statusKind } from '@/utils/taskFormat'
 
@@ -42,5 +43,15 @@ describe('formatDurationOr（E8 空值兜底单一实现）', () => {
   it('有效值 → 与 formatDurationMs 同串，不受占位影响', () => {
     expect(formatDurationOr(93_000, '—')).toBe('1:33')
     expect(formatDurationOr(0, '—')).toBe('0:00')
+  })
+})
+
+describe('五语义态类型单一来源（E7）', () => {
+  it('StatusTag 的 StatusTagKind 是 StatusKind 的 re-export，不再手写同值联合', () => {
+    const src = readFileSync('src/components/StatusTag.vue', 'utf-8')
+    expect(src).toContain("from '@/utils/taskFormat'")
+    expect(src).toMatch(/export type StatusTagKind = StatusKind\b/)
+    // 不能再出现手写的五字面量联合（防第三份漂移）
+    expect(src).not.toMatch(/export type StatusTagKind = ['"](?:success|error|warning|default|info)['"]\s*\|/)
   })
 })
