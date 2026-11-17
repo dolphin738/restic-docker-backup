@@ -40,9 +40,11 @@ from app.settings import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 # 环境变量名 → config 键（§4.3 键表；R-023 起凭据按仓库命名空间，env 只覆盖 default）。
-# A1：新增 restic 0.19.1 后端的官方 env 名（源码核验：azure/gs/rest 各后端
-# ApplyEnvironment）——与 cred.* → 子进程 env 的还原规则（load_credentials）一一对应。
-# 系统域（compose → UI 迁移第一批）：LOG_LEVEL / DB_BUSY_TIMEOUT_MS 同步登记，
+# A1：新增 restic 0.19.1 后端的官方 env 名（源码核验：azure/gs/rest 各后端 ApplyEnvironment）。
+# 与 load_credentials（config→子进程 env 的开放前缀展开）**不是一一对应的双向映射**：
+# 本表是启动期 env→config 的封闭白名单，仅 default 仓库、含系统键（LOG_LEVEL/DB_BUSY_TIMEOUT_MS）；
+# rclone/ssh 凭据走宿主机 conf/私钥挂载、不经 env（PRD R-022），故不在此登记——
+# 这是有意的不对称，不是遗漏（A4 事实核查 2026-11-17）。
 # env 设了即标 source='env' → E07 界面置灰 + 409 写保护，未设则 UI 可配。
 ENV_KEY_MAP: dict[str, str] = {
     "LOG_LEVEL": LOG_LEVEL_KEY,
