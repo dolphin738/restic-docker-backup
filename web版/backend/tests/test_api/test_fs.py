@@ -112,7 +112,7 @@ async def test_mount_quick_jump_denies_data_volume(monkeypatch, tmp_path):
         lambda self: str(self) in {"/repo", "/data", "/run/secrets"} or real_is_dir(self),
     )
 
-    mounts = fs_module._mount_points()
+    mounts = fs_module.mount_points()
     assert "/repo" in mounts
     assert "/data" not in mounts
     assert not any(m.startswith("/run") for m in mounts)
@@ -145,7 +145,7 @@ async def test_mount_points_skips_file_mounts(monkeypatch, tmp_path):
         lambda self: str(self) == "/repo" or real_is_dir(self),
     )
 
-    mounts = fs_module._mount_points()
+    mounts = fs_module.mount_points()
     assert "/repo" in mounts
     assert "/init" not in mounts
     assert "/tmp/.X11-unix" not in mounts

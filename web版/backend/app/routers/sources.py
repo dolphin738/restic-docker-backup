@@ -26,7 +26,7 @@ from app.constants import SOURCE_BROWSE_DEFAULT_LIMIT, SOURCE_BROWSE_MAX_LIMIT
 from app.db.repositories.repo_repo import ReposRepo
 from app.dependencies import current_repo_id
 from app.exclusions import ExclusionRules, normalize_user_excludes
-from app.routers.fs import _mount_points as read_mount_points
+from app.routers.fs import mount_points
 from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     DryRunRequest,
@@ -94,7 +94,7 @@ async def browse_sources(
 
     entries = await scan_dir_async(container_path)
     # 挂载点集合（与 E33 同源）：任意层级的条目都可据此标 is_mountpoint，根目录再派生快跳列表
-    mount_targets = await asyncio.to_thread(read_mount_points)
+    mount_targets = await asyncio.to_thread(mount_points)
     start_index = cursor_index(entries, cursor)
 
     window = entries[start_index : start_index + limit]
@@ -123,7 +123,7 @@ def _source_mounts(
 ) -> list[str]:
     """根目录请求时返回挂载点快跳（展示形态，设计方案 §3.4）。
 
-    ``mount_targets`` 为 :func:`app.routers.fs._mount_points` 的原始结果（/proc/mounts
+    ``mount_targets`` 为 :func:`app.routers.fs.mount_points` 的原始结果（/proc/mounts
     解析 + 伪目录/数据卷过滤），按当前源根过滤（只保留源根内挂载点），并剔除 deny 前缀——
     host 模式下仓库存储位置与应用数据目录虽在 ``/`` 下，但**不是可备份面**，不应出现在快跳里。
     """

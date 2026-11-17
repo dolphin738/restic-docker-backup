@@ -226,7 +226,7 @@ def _shift_weekday_field(field: str) -> str:
     return ",".join(_shift_weekday_segment(segment) for segment in field.split(","))
 
 
-def _cron_trigger(cron: str, *, timezone: tzinfo) -> CronTrigger:
+def cron_trigger(cron: str, *, timezone: tzinfo) -> CronTrigger:
     """按 5 字段 cron（分 时 日 月 周）构造触发器，**星期字段按标准 crontab 语义解释**。
 
     为什么不直接用 ``CronTrigger.from_crontab``：APScheduler 3.x 的该方法有官方承认的
@@ -332,7 +332,7 @@ class SchedulerService:
     async def reload(self) -> None:
         """全量重建 backup 触发器（保存/删除后由路由调用，「保存即生效不重启容器」）。
 
-        ``enabled=1`` 且有效 cron 非空的任务各建一个 cron 触发器（:func:`_cron_trigger`，
+        ``enabled=1`` 且有效 cron 非空的任务各建一个 cron 触发器（:func:`cron_trigger`，
         ``replace_existing``）；随后移除已不存在/已暂停/无有效 cron 任务的遗留 job；
         末尾补挂维护任务域（设计 §3.5：``reload()`` 与 ``start()`` 末尾调用）——
         behavior.* 配置经 E07 变更后同样「保存即生效」。
@@ -392,7 +392,7 @@ class SchedulerService:
         keep.add(f"{_MAINTENANCE_PREFIX}retention")
         self._scheduler.add_job(
             self._fire_retention,
-            trigger=_cron_trigger(MAINTENANCE_RETENTION_CRON, timezone=self._tz),
+            trigger=cron_trigger(MAINTENANCE_RETENTION_CRON, timezone=self._tz),
             args=(),
             id=f"{_MAINTENANCE_PREFIX}retention",
             replace_existing=True,
@@ -402,7 +402,7 @@ class SchedulerService:
         keep.add(f"{_MAINTENANCE_PREFIX}sessions")
         self._scheduler.add_job(
             self._fire_sessions,
-            trigger=_cron_trigger(MAINTENANCE_SESSIONS_CRON, timezone=self._tz),
+            trigger=cron_trigger(MAINTENANCE_SESSIONS_CRON, timezone=self._tz),
             args=(),
             id=f"{_MAINTENANCE_PREFIX}sessions",
             replace_existing=True,
@@ -414,7 +414,7 @@ class SchedulerService:
                 keep.add(f"{_MAINTENANCE_PREFIX}check-sample")
                 self._scheduler.add_job(
                     self._fire_check,
-                    trigger=_cron_trigger(MAINTENANCE_CHECK_DAILY_CRON, timezone=self._tz),
+                    trigger=cron_trigger(MAINTENANCE_CHECK_DAILY_CRON, timezone=self._tz),
                     args=("sample",),
                     id=f"{_MAINTENANCE_PREFIX}check-sample",
                     replace_existing=True,
@@ -428,7 +428,7 @@ class SchedulerService:
                     keep.add(f"{_MAINTENANCE_PREFIX}check-full")
                     self._scheduler.add_job(
                         self._fire_check,
-                        trigger=_cron_trigger(f"0 4 {day} * *", timezone=self._tz),
+                        trigger=cron_trigger(f"0 4 {day} * *", timezone=self._tz),
                         args=("full",),
                         id=f"{_MAINTENANCE_PREFIX}check-full",
                         replace_existing=True,
@@ -692,12 +692,12 @@ class SchedulerService:
         return self._cron_default
 
     def _build_trigger(self, task_id: int, cron: str) -> CronTrigger | None:
-        """按有效 cron 建触发器（星期字段走标准 crontab 语义，见 :func:`_cron_trigger`）。
+        """按有效 cron 建触发器（星期字段走标准 crontab 语义，见 :func:`cron_trigger`）。
 
         无法解析（如 6 字段秒级表达式、星期越界）时记 WARNING 并返回 None（退化「仅手动」）。
         """
         try:
-            return _cron_trigger(cron, timezone=self._tz)
+            return cron_trigger(cron, timezone=self._tz)
         except ValueError as exc:
             logger.warning(
                 "任务 %s 的 cron %r 无法解析（仅收 5 字段：分 时 日 月 周）：%s；该任务不建触发器（仅手动）",

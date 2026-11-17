@@ -102,7 +102,7 @@ async def browse_fs(
     _reject_app_data_root(container, request.app.state.settings.data_dir)
     _reject_passfile_root(container, request.app.state.settings.passfile_root)
     entries = await scan_dir_async(container)
-    mounts = await asyncio.to_thread(_mount_points)
+    mounts = await asyncio.to_thread(mount_points)
 
     start_index = cursor_index(entries, cursor)
     window = entries[start_index : start_index + limit]
@@ -285,7 +285,7 @@ def _normalize(raw: str) -> str:
     return "/" + "/".join(parts) if parts else "/"
 
 
-def _mount_points() -> set[str]:
+def mount_points() -> set[str]:
     """读取 ``/proc/mounts`` 得到容器挂载点集合；不可读（如 Windows 开发机）返回空集。
 
     过滤：伪文件系统类型、系统伪目录前缀、根目录本身；八进制转义（\\040 空格）还原。

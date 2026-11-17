@@ -211,7 +211,7 @@ async def test_e05_root_returns_mounts_docker(app_client, monkeypatch):
     monkeypatch.setattr(sources_module, "scan_dir_async", _fake_scan_dir_async([("data", "dir"), ("etc", "dir")]))
     monkeypatch.setattr(
         sources_module,
-        "read_mount_points",
+        "mount_points",
         lambda: {"/sources/data", "/sources/backups", "/repo", "/sources/proc"},
     )
     await finish_bootstrap(app_client)
@@ -237,7 +237,7 @@ async def test_e05_root_mounts_host_denies_repo(make_app, monkeypatch):
     ns = await make_app({"DEPLOY_MODE": "host"})
     monkeypatch.setattr(sources_module, "scan_dir_async", _fake_scan_dir_async([]))
     monkeypatch.setattr(
-        sources_module, "read_mount_points", lambda: {"/home", "/repo", "/mnt/x"}
+        sources_module, "mount_points", lambda: {"/home", "/repo", "/mnt/x"}
     )
     await finish_bootstrap(ns)
 

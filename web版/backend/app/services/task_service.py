@@ -7,7 +7,7 @@ policies 遗留面（路由 E08–E11 / PolicyRepo / 测试）一并移除，该
 
 - sources/excludes 三分类归一（白名单收紧为当前模式根）；
 - cron 5 字段校验（X5 收紧，与调度器建触发器的解析上限对齐：
-  ``app.services.scheduler._cron_trigger`` 自行分字段校验，仅收 5 字段，星期字段按
+  ``app.services.scheduler.cron_trigger`` 自行分字段校验，仅收 5 字段，星期字段按
   标准 crontab 语义换算后交给 APScheduler——不直接用 ``from_crontab``，后者在 3.x
   有星期偏移一天的历史缺陷，issue #286；Q4 静默防线：写入侧试构造，失败即 422
   并透出 APScheduler 原始报错文本）；
@@ -34,7 +34,7 @@ from app.exclusions import ExclusionRules, normalize_user_excludes
 from app.services.exclude_spec import flatten_exclude_spec, spec_from_wire
 from app.services.path_mapper import PathMapper, source_allowed_prefixes
 from app.services.restic import assert_safe_value, normalize_duration
-from app.services.scheduler import _cron_trigger
+from app.services.scheduler import cron_trigger
 from app.settings import Settings, get_settings
 from app.utils.mirror_ids import MirrorIdsError, normalize_mirror_ids
 
@@ -156,7 +156,7 @@ class TaskService:
         ):
             values[key] = _non_negative_int(payload.get(key, 0), key)
         # A2 时间线保留：restic duration 形态校验复用 restic 层单一实现
-        # （与 _cron_trigger 同款跨模块私有导入先例——校验逻辑不复制第二套）；
+        # （与 cron_trigger 同款跨模块复用公开接口——校验逻辑不复制第二套）；
         # 归一后空串 = 未启用（与 keep_* 的 0 口径一致）。
         for key in (
             "keep_within",
@@ -283,7 +283,7 @@ class TaskService:
     def _normalize_cron(value: Any) -> str | None:
         """cron 校验：**只收 5 字段（分 时 日 月 周）**（X5 owner 裁决收紧）。
 
-        调度器建触发器的解析上限即 5 字段（``app.services.scheduler._cron_trigger``
+        调度器建触发器的解析上限即 5 字段（``app.services.scheduler.cron_trigger``
         自行分字段校验，星期字段按标准 crontab 语义换算后交给 APScheduler——
         不直接用 ``from_crontab``，后者在 3.x 有星期偏移一天的历史缺陷，issue #286）。
         放行 6 字段（秒级）会导致保存成功但任务永不自动触发，故在写入侧直接 422 拒绝。
@@ -292,7 +292,7 @@ class TaskService:
         ``*/8``（越界步长）、``0 3 * * 8``（越界星期）这类表达式——它们能顺利保存，
         随后调度器解析失败返回 ``None`` + 一条 WARNING，任务退化「仅手动」，前端无
         任何提示，管理员不知道自己配的调度根本没生效（与缺陷 A 同类的静默问题）。
-        故写入侧用 ``_cron_trigger`` 试构造一次，失败即 422，并把 APScheduler 的
+        故写入侧用 ``cron_trigger`` 试构造一次，失败即 422，并把 APScheduler 的
         **原始报错文本**透出（如 "the minimum value in a range must not be higher
         than the maximum"），让管理员知道具体哪里错了。
 
@@ -305,7 +305,7 @@ class TaskService:
         if len(fields) != 5:
             raise ValidationError("cron 须为 5 字段（分 时 日 月 周）", data={"cron": candidate})
         try:
-            _cron_trigger(candidate, timezone=UTC)  # 语义试构造（时区与字段校验无关，取 UTC）
+            cron_trigger(candidate, timezone=UTC)  # 语义试构造（时区与字段校验无关，取 UTC）
         except ValueError as exc:
             raise ValidationError(
                 f"cron 无法解析：{exc}", data={"cron": candidate, "reason": str(exc)}

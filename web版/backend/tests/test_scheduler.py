@@ -791,7 +791,7 @@ async def test_cron_minute_step_unaffected_by_weekday_conversion(tmp_path, monke
 )
 def test_cron_trigger_weekday_field_conversion(raw_weekday, expected_expr):
     """换算自检：数字/区间/步长一律「先取标准集合再逐项换算」，名称与非法形态原样保留。"""
-    trigger = scheduler_module._cron_trigger(  # noqa: SLF001
+    trigger = scheduler_module.cron_trigger(
         f"0 3 * * {raw_weekday}", timezone=resolve_timezone("UTC")
     )
     assert str(trigger.fields[4]) == expected_expr  # fields[4] = day_of_week
@@ -818,7 +818,7 @@ def test_cron_trigger_weekday_invalid_passthrough_raises(raw_weekday):
     本缺陷的定级依据，故必须由 APScheduler 报错并走「退化仅手动 + WARNING」的兜底。
     """
     with pytest.raises(ValueError):
-        scheduler_module._cron_trigger(  # noqa: SLF001
+        scheduler_module.cron_trigger(
             f"0 3 * * {raw_weekday}", timezone=resolve_timezone("UTC")
         )
 
@@ -950,9 +950,9 @@ async def test_cron_weekday_out_of_range_degrades_to_manual_only(tmp_path, caplo
 async def test_cron_trigger_rejects_non_five_field_expression():
     """字段数校验（沿用 ``from_crontab`` 口径）：非 5 字段直接 ``ValueError``。"""
     with pytest.raises(ValueError):
-        scheduler_module._cron_trigger("0 3 *", timezone=resolve_timezone("UTC"))  # noqa: SLF001
+        scheduler_module.cron_trigger("0 3 *", timezone=resolve_timezone("UTC"))
     with pytest.raises(ValueError):
-        scheduler_module._cron_trigger("0 3 * * * *", timezone=resolve_timezone("UTC"))  # noqa: SLF001
+        scheduler_module.cron_trigger("0 3 * * * *", timezone=resolve_timezone("UTC"))
 
 
 # ---------------------------------------------------------------- 6. start / shutdown 生命周期
