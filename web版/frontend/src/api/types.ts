@@ -10,6 +10,9 @@ import type { components } from './schema'
 export type JobStatus = components['schemas']['JobStatus']
 /** 任务类型（P1-12）：同上，派生自生成物而非手写。 */
 export type JobType = components['schemas']['JobType']
+/** 仓库类型（A2 遗留 / E5 Q5）：派生自后端 RepoType 枚举进 OpenAPI 的生成物；
+ *  后端唯一真源 app/schemas/enums.py::RepoType，手写第八份曾漂移。 */
+export type RepoType = components['schemas']['RepoType']
 
 /** 统一错误响应体（所有非 2xx）。 */
 export interface ErrorBody {

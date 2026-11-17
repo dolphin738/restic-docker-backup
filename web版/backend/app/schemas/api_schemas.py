@@ -34,7 +34,7 @@ from app.constants import (
     SNAPSHOT_FILES_MAX_LIMIT,
     SNAPSHOT_SEARCH_QUERY_MAX_LENGTH,
 )
-from app.schemas.enums import ConfigSource, JobStatus, JobTrigger, JobType
+from app.schemas.enums import ConfigSource, JobStatus, JobTrigger, JobType, RepoType
 
 T = TypeVar("T")
 
@@ -1063,7 +1063,7 @@ class RepoOut(_Base):
 
     id: str
     name: str
-    type: str
+    type: RepoType
     url: str | None
     host_tag: str | None
     url_source: str
@@ -1077,7 +1077,7 @@ class ArchivedRepoOut(_Base):
 
     repo_id: str
     name: str
-    type: str
+    type: RepoType
     url: str | None
     archived_at: str
     passfile_status: str
@@ -1092,7 +1092,7 @@ class RepoTombstoneOut(_Base):
 
     repo_id: str
     name: str
-    type: str
+    type: RepoType
     url_display: str | None
     archived_at: str
     snapshot_count: int | None

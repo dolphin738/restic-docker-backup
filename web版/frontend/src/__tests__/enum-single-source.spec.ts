@@ -9,6 +9,7 @@
  *
  * 本用例把链路钉成四段，任何一段漂移即红：
  * 1. `schema.d.ts` 的枚举联合 == `openapi.json` 的 enum（防生成物陈旧）；
+ *    覆盖 JobStatus / JobType / RepoType（后者 A2/E5 Q5 起进契约）。
  * 2. `types.ts` 从 `components['schemas']` 派生，不再手写联合；
  * 3. 任务历史页的 `JOB_TYPES`/`JOB_STATUSES` 覆盖后端枚举全集（防第三次漏项）；
  * 4. 后端每个枚举成员在 zh-CN / en-US 都有 `jobs.type.*` / `jobs.status.*` 词条。
@@ -34,7 +35,7 @@ function read(relative: string): string {
 /** 从 `schema.d.ts` 里取出某个枚举的联合成员（`JobType: "a" | "b";`）。 */
 function generatedUnion(name: string): string[] {
   const source = read('src/api/schema.d.ts')
-  const match = new RegExp(`\\s${name}: ((?:"[a-z_]+"\\s*\\|\\s*)*"[a-z_]+");`).exec(source)
+  const match = new RegExp(`\\s${name}: ((?:"[a-z0-9_]+"\\s*\\|\\s*)*"[a-z0-9_]+");`).exec(source)
   expect(match, `schema.d.ts 里找不到 ${name} 枚举`).not.toBeNull()
   return match![1].split('|').map((part) => part.trim().replace(/"/g, ''))
 }
@@ -54,7 +55,8 @@ function pageArray(name: string): string[] {
 
 describe('任务枚举单一来源', () => {
   it('schema.d.ts 的枚举与 openapi.json 一致（生成物不得陈旧）', () => {
-    for (const name of ['JobStatus', 'JobType']) {
+    // RepoType：A2/E5 Q5 起进契约（后端 enums.py::RepoType 为唯一真源），一并纳入防生成物陈旧。
+    for (const name of ['JobStatus', 'JobType', 'RepoType']) {
       const fromJson = openapi.components.schemas[name].enum
       expect(fromJson, `openapi.json 里没有 ${name} 枚举`).toBeDefined()
       expect([...generatedUnion(name)].sort(), `schema.d.ts 的 ${name} 与 openapi.json 不一致`).toEqual(
@@ -65,7 +67,7 @@ describe('任务枚举单一来源', () => {
 
   it('types.ts 从生成物的 components.schemas 派生，不再手写联合', () => {
     const source = read('src/api/types.ts')
-    for (const name of ['JobStatus', 'JobType']) {
+    for (const name of ['JobStatus', 'JobType', 'RepoType']) {
       expect(source, `types.ts 仍在手写 ${name} 联合`).not.toMatch(
         new RegExp(`export type ${name} = '`),
       )

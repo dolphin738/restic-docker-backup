@@ -446,7 +446,7 @@ export interface paths {
          * @description ``forget --dry-run --json`` → 将被裁剪的快照列表（只读，不落任何裁剪）。
          *
          *     ``tag`` 传给 restic ``--tag``（与 E17 的 Python 侧过滤不同：forget 的范围限定
-         *     本来就是 restic 语义，tag 值经 :func:`_assert_safe_value` 白名单校验）。
+         *     本来就是 restic 语义，tag 值经 :func:`assert_safe_value` 白名单校验）。
          */
         post: operations["preview_forget_api_forget_preview_post"];
         delete?: never;
@@ -2033,8 +2033,7 @@ export interface components {
             passfile_status: string;
             /** Repo Id */
             repo_id: string;
-            /** Type */
-            type: string;
+            type: components["schemas"]["RepoType"];
             /** Url */
             url: string | null;
         };
@@ -3760,8 +3759,7 @@ export interface components {
             name: string;
             /** Passfile Status */
             passfile_status: string;
-            /** Type */
-            type: string;
+            type: components["schemas"]["RepoType"];
             /** Url */
             url: string | null;
             /** Url Source */
@@ -3901,11 +3899,20 @@ export interface components {
             repo_id: string;
             /** Snapshot Count */
             snapshot_count: number | null;
-            /** Type */
-            type: string;
+            type: components["schemas"]["RepoType"];
             /** Url Display */
             url_display: string | null;
         };
+        /**
+         * RepoType
+         * @description 仓库类型（A1 起与 restic 后端 URL 协议前缀一一对应；type 派生不落库）。
+         *
+         *     前缀 → 类型映射的单一事实源在 ``repo_repo._PREFIX_TO_TYPE``（新增后端只改一处）。
+         *     注意 **gcs 的 URL 前缀是 ``gs:``**（restic 历史命名，早于 GCS 简称普及）——
+         *     类型名与前缀不同形，映射表里显式登记，勿按名前缀推断。
+         * @enum {string}
+         */
+        RepoType: "local" | "s3" | "b2" | "sftp" | "azure" | "gcs" | "rest" | "rclone";
         /**
          * RepoUpdateRequest
          * @description R-023 更新仓库请求（三态：None=不变 / ""=清除 / 非空=设置）。

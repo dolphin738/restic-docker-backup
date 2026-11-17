@@ -10,7 +10,10 @@
  *   sftp  sftp:<user>@<host>:/<path>（冒号）  rest rest:<url>（原样）           rclone rclone:<remote>:<path>（冒号）
  */
 
-export type RepoTypeKey = 'local' | 's3' | 'b2' | 'sftp' | 'azure' | 'gcs' | 'rest' | 'rclone'
+import type { RepoType } from '@/api/types'
+
+/** 仓库类型键（A2/E5 Q5）：派生自后端 RepoType 进 OpenAPI 的生成物，不再手写第八份。 */
+export type RepoTypeKey = RepoType
 
 /** 组译/解析共用的地址字段集（repo/index.vue 的 repoForm 为其响应式实现）。 */
 export interface RepoUrlFields {
@@ -257,4 +260,3 @@ export function findRcloneRemoteUsers(
   }
   return out
 }
-

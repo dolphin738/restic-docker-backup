@@ -44,8 +44,7 @@
             "type": "string"
           },
           "type": {
-            "title": "Type",
-            "type": "string"
+            "$ref": "#/components/schemas/RepoType"
           },
           "url": {
             "anyOf": [
@@ -3444,8 +3443,7 @@
             "type": "string"
           },
           "type": {
-            "title": "Type",
-            "type": "string"
+            "$ref": "#/components/schemas/RepoType"
           },
           "url": {
             "anyOf": [
@@ -3731,8 +3729,7 @@
             "title": "Snapshot Count"
           },
           "type": {
-            "title": "Type",
-            "type": "string"
+            "$ref": "#/components/schemas/RepoType"
           },
           "url_display": {
             "anyOf": [
@@ -3758,6 +3755,21 @@
         ],
         "title": "RepoTombstoneOut",
         "type": "object"
+      },
+      "RepoType": {
+        "description": "仓库类型（A1 起与 restic 后端 URL 协议前缀一一对应；type 派生不落库）。\n\n前缀 → 类型映射的单一事实源在 ``repo_repo._PREFIX_TO_TYPE``（新增后端只改一处）。\n注意 **gcs 的 URL 前缀是 ``gs:``**（restic 历史命名，早于 GCS 简称普及）——\n类型名与前缀不同形，映射表里显式登记，勿按名前缀推断。",
+        "enum": [
+          "local",
+          "s3",
+          "b2",
+          "sftp",
+          "azure",
+          "gcs",
+          "rest",
+          "rclone"
+        ],
+        "title": "RepoType",
+        "type": "string"
       },
       "RepoUpdateRequest": {
         "additionalProperties": false,
