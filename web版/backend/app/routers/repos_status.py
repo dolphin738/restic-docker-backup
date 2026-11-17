@@ -21,10 +21,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 
-from app.auth.dependencies import require_session
-from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_REPO_PASSWORD_SET,
     KEY_OPERATION_TIMEOUT_SECONDS,
@@ -76,7 +74,6 @@ def register(router: APIRouter) -> None:
         repo_id: str,
         payload: RepoPasswordRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoPasswordResponse:
         """写入仓库密码文件（``<passfile_root>/<repo_id>/password``，0600 原子写）。
 
@@ -93,7 +90,6 @@ def register(router: APIRouter) -> None:
         default 仓库、旧密码又无从找回，界面上没有任何自救路径——故在此开一条「先探测后覆盖」
         的窄门；仓库能正常打开（密码正确）时仍拒绝，更换密码必须走 restic key passwd（轮换）。
         """
-        del session
         _validate_repo_id(repo_id)
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo = await repos_repo.get(repo_id)
@@ -162,7 +158,6 @@ def register(router: APIRouter) -> None:
         repo_id: str,
         payload: RepoPasswordRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoPasswordResponse:
         """忘密码 / 文件夹被旧仓库卡住时的自救通道：清空仓库全部快照、用新密码重新初始化。
 
@@ -177,7 +172,6 @@ def register(router: APIRouter) -> None:
         - 仓库密码是凭据加密密钥源（HKDF info 混入 repo_id）：重建后该仓库的旧 enc:v2
           凭据无法用旧密钥解密，一并清除（需重新录入）；明文凭据不受影响。
         """
-        del session
         _validate_repo_id(repo_id)
         # 跨介质序列（清空目录 → 清该仓库旧 enc:v2 凭据 → 写密码 → restic init）交给编排器
         # （候选 1 批次 ③）：顺序契约（清空先于覆盖密码）与并发互斥都在那边。
@@ -205,10 +199,8 @@ def register(router: APIRouter) -> None:
     async def repo_status(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoStatusResponse:
         """仓库状态卡数据源：``{connected, locked, capacity, last_error}``（按 repo_id 缓存）。"""
-        del session
         cached = read_cached(repo_id)
         if cached is not None:
             return cached
@@ -231,7 +223,6 @@ def register(router: APIRouter) -> None:
     async def repo_keys(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoKeysOut:
         """``restic key list --json`` 的中性化视图（**不缓存**：安全判定不吃 TTL）。
 
@@ -243,7 +234,6 @@ def register(router: APIRouter) -> None:
         失败不抛 5xx：地址未配置 / 未初始化 / 锁残留都回 ``overall=unknown`` +
         ``probe_error``（与 E30 只读探测的既有口径一致，UI 必须显示原因而非空白）。
         """
-        del session
         _validate_repo_id(repo_id)
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo = await repos_repo.get(repo_id)

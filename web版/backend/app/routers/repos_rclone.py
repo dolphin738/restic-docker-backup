@@ -15,11 +15,9 @@ from __future__ import annotations
 import logging
 from typing import NoReturn
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from pydantic import SecretStr
 
-from app.auth.dependencies import require_session
-from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_RCLONE_CONF_DECRYPT,
     AUDIT_RCLONE_CONF_ENCRYPT,
@@ -121,7 +119,6 @@ def register(router: APIRouter) -> None:
     )
     async def rclone_remotes(
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneRemotesOut:
         """``rclone listremotes`` 只读探测（conf 存在性 + remote 名清单）。
 
@@ -131,7 +128,6 @@ def register(router: APIRouter) -> None:
 
         用途：rclone 仓库 URL 保存前的前端提示 + A5 类型选择卡的 preset 清单来源。
         """
-        del session
         probe: RcloneProbe = request.app.state.rclone_probe
         result = await probe.list_remotes()
         return RcloneRemotesOut(
@@ -174,7 +170,6 @@ def register(router: APIRouter) -> None:
     )
     async def rclone_configs(
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfigsOut:
         """查询 rclone conf 全段（``rclone config dump`` → JSON → managed 过滤）。
 
@@ -182,7 +177,6 @@ def register(router: APIRouter) -> None:
         ``credential_obscured`` 形态布尔（方案 A）；非注册表类型（OAuth 网盘等）只露
         名字与 type，参数恒空（S3）。
         """
-        del session
         service = _rclone_config_service(request)
         try:
             listing = await service.list_configs()
@@ -225,14 +219,12 @@ def register(router: APIRouter) -> None:
     async def rclone_remote_usage(
         remote_name: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneRemoteUsageOut:
         """查询某 remote 被谁占用（**只读，零副作用**）。
 
         供 rclone 面板「查看占用」弹窗渲染；与 :func:`delete_rclone_config` 的阻断判定
         共用同一套匹配口径（remote 段完整相等），避免「提示说没人用、删时却 409」。
         """
-        del session
         service = _rclone_config_service(request)
         backed = await request.app.state.repos_repo.list_rclone_backed()
         usage = await service.inspect_usage(remote_name)
@@ -259,7 +251,6 @@ def register(router: APIRouter) -> None:
         remote_name: str,
         payload: RepoRepointRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoRepointOut:
         """把 ``rclone:<old>:<path>`` 的仓库 url 批量改成 ``rclone:<new>:<path>``。
 
@@ -267,7 +258,6 @@ def register(router: APIRouter) -> None:
         conf 里新旧两个段指向同一后端），再删旧段。只改 url 前缀——**不动数据、不动凭据**。
         地址被 env 覆盖的仓库（仅 default）拒绝参与（409 ENV_OVERRIDDEN，先改 env）。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         new_remote = (payload.new_remote or "").strip()
         if not new_remote or new_remote == remote_name:
@@ -318,10 +308,8 @@ def register(router: APIRouter) -> None:
     )
     async def list_rclone_archives(
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneArchivesOut:
         """列出已删除、仍可一键写回的配置段（D3：删除即自动归档，保留期默认 365 天）。"""
-        del session
         archive_repo = request.app.state.rclone_archive_repo
         return RcloneArchivesOut(
             items=[
@@ -347,13 +335,11 @@ def register(router: APIRouter) -> None:
     async def restore_rclone_archive(
         remote_name: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfigWriteOut:
         """把归档段原样写回 conf（含混淆态凭据），成功后删除归档记录。
 
         恢复后该 remote 的仓库立刻可再次访问（前提：底层 remote 仍在，crypt 链完整）。
         """
-        del session
         archive_repo = request.app.state.rclone_archive_repo
         archive = await archive_repo.get(remote_name)
         if archive is None:
@@ -393,10 +379,8 @@ def register(router: APIRouter) -> None:
     async def delete_rclone_archive(
         remote_name: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """清理归档记录（放弃这条后路）。conf 与其他数据一概不动。"""
-        del session
         if not await request.app.state.rclone_archive_repo.delete(remote_name):
             raise NotFoundError(
                 f"未找到远端「{remote_name}」的配置归档", data={"remote": remote_name}
@@ -415,14 +399,12 @@ def register(router: APIRouter) -> None:
         remote_name: str,
         payload: RcloneConfigWriteRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfigWriteOut:
         """新增配置段（写 rclone ``config`` 的 create 子命令；审计 ``rclone.config_append``）。
 
         与 Q17「UI 不生成」的边界：仅 crypt/webdav 这类**凭据由用户自填**的类型可生成，
         OAuth 网盘类型（需浏览器授权流）不在注册表内 → 422。
         """
-        del session
         service = _rclone_config_service(request)
         probe: RcloneProbe = request.app.state.rclone_probe
         remotes = await probe.list_remotes()
@@ -465,7 +447,6 @@ def register(router: APIRouter) -> None:
         remote_name: str,
         payload: RcloneConfigWriteRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfigWriteOut:
         """编辑配置段（写 rclone ``config`` 的 update 子命令；审计 ``rclone.config_edit``）。
 
@@ -473,7 +454,6 @@ def register(router: APIRouter) -> None:
         后端按现值就地 ``--obscure`` 修正，不必重填密码。明文→混淆转换前会做一次 reveal
         一致性检查：解得开即中止（防二次混淆把仓库变成"空"）。
         """
-        del session
         service = _rclone_config_service(request)
         try:
             result = await service.update(
@@ -513,7 +493,6 @@ def register(router: APIRouter) -> None:
     async def delete_rclone_config(
         remote_name: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfigWriteOut:
         """删除配置段（**有引用即 409**，删除保护方案 P0，裁决 1/2/3/4）。
 
@@ -524,7 +503,6 @@ def register(router: APIRouter) -> None:
         删除前顺手把**整段配置**归档（D3）：``delete()`` 内部本就要 dump 全段，
         这里再取一次做快照，成本是一次已在缓存里的 dump；归档后可一键写回。
         """
-        del session
         service = _rclone_config_service(request)
         # ① 引用扫描（只读）：直接引用 = 仓库 url；传递依赖 = 压在本 remote 上的 crypt 段
         backed = await request.app.state.repos_repo.list_rclone_backed()
@@ -578,10 +556,8 @@ def register(router: APIRouter) -> None:
     )
     async def rclone_conf_encryption(
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfEncryptionOut:
         """读文件头 + 加密时 check，返回三态与口令文件存在性。"""
-        del session
         status = await _crypto_service(request).status()
         return RcloneConfEncryptionOut(
             conf_encrypted=status.conf_encrypted,
@@ -601,10 +577,8 @@ def register(router: APIRouter) -> None:
     async def enable_rclone_conf_encryption(
         payload: RcloneConfEnableRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfPasswordOnceOut:
         """服务层 ValidationError / RcloneUnavailableError 直接透传；口令不进审计。"""
-        del session
         service = await _conf_write_guard(request)
         generated = payload.password is None
         password = await service.enable(_secret_text(payload.password), backup=payload.backup)
@@ -625,10 +599,8 @@ def register(router: APIRouter) -> None:
     async def rekey_rclone_conf_encryption(
         payload: RcloneConfRekeyRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RcloneConfPasswordOnceOut:
         """新口令一次性回显；审计 detail 只记 generated / result。"""
-        del session
         service = await _conf_write_guard(request)
         password = await service.rekey(
             _secret_text(payload.old_password), _secret_text(payload.new_password)
@@ -648,10 +620,8 @@ def register(router: APIRouter) -> None:
     async def disable_rclone_conf_encryption(
         payload: RcloneConfPasswordRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """停用后退回明文 conf；缺 current_password 一律 422。"""
-        del session
         service = await _conf_write_guard(request)
         password = _secret_text(payload.current_password)
         if password is None:
@@ -672,10 +642,8 @@ def register(router: APIRouter) -> None:
     async def unlock_rclone_conf_encryption(
         payload: RcloneConfPasswordRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """委托 RcloneCryptoService.unlock 重建运行期口令命令；独立记 rclone.conf_unlock 审计动作。"""
-        del session
         service = await _conf_write_guard(request, unlock=True)
         password = _secret_text(payload.password)
         if password is None:

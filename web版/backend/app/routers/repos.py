@@ -17,9 +17,8 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from app.auth.dependencies import require_bootstrap_done, require_session
 from app.routers import repos_crud as crud
 from app.routers import repos_ops as ops
 from app.routers import repos_rclone as rclone
@@ -28,11 +27,11 @@ from app.routers import repos_status as status
 logger = logging.getLogger(__name__)
 
 
-# 聚合器自身挂一层鉴权依赖（S4 双保险）；各域端点另有自己的 _PROTECTED。
+# 聚合器只做路由聚合与声明顺序契约；鉴权由 main.py include 层 + 各域端点 _PROTECTED
+# 两层不同职责的防御承担（D5，2026-11-17：删掉此处同 callable 的第三次冗余声明）。
 router = APIRouter(
     prefix="/api",
     tags=["repos"],
-    dependencies=[Depends(require_session), Depends(require_bootstrap_done)],
 )
 
 # 候选 3 拆分：各域经 register(router) 挂端点，调用顺序 = 路由声明顺序。

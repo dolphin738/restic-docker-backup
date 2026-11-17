@@ -19,10 +19,8 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 
-from app.auth.dependencies import require_session
-from app.auth.session import SessionContext
 from app.constants import AUDIT_REPO_ARCHIVE, AUDIT_REPO_RESTORE
 from app.db.repositories.repo_repo import ReposRepo
 from app.errors import RepoNotFoundError, ValidationError
@@ -71,10 +69,8 @@ def register(router: APIRouter) -> None:
     )
     async def list_repos(
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> list[RepoOut]:
         """返回全部仓库（default 恒首位；含类型/来源/密码文件状态）。"""
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         settings = request.app.state.settings
         return [_to_out(repo, passfile_status(settings, repo.id)) for repo in await repos_repo.list_all()]
@@ -89,13 +85,11 @@ def register(router: APIRouter) -> None:
     async def create_repo(
         payload: RepoCreateRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoOut:
         """新建仓库（url/host_tag 可空；``source`` 恒 ui——env 只覆盖 default）。
 
         A1（Q20）：``url`` 非空时按协议前缀做严格校验（rclone 另查 remote 存在性）。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo_id = await _resolve_repo_id(repos_repo, payload.id)
         if payload.url:
@@ -128,10 +122,8 @@ def register(router: APIRouter) -> None:
     async def get_repo(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoOut:
         """返回单仓库详情（不存在 404 REPO_NOT_FOUND）。"""
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo = await repos_repo.get(repo_id)
         if repo is None:
@@ -149,14 +141,12 @@ def register(router: APIRouter) -> None:
         repo_id: str,
         payload: RepoUpdateRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoOut:
         """更新仓库资料；``url``/``host_tag`` 被 env 覆盖的字段拒绝界面改（409 ENV_OVERRIDDEN）。
 
         A1（Q20）：``url`` 非空时按协议前缀做严格校验（rclone 另查 remote 存在性）——
         校验先于落库，坏 URL 不进 repos 表。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         if payload.url:
             await _validate_repo_url(payload.url, request.app.state.rclone_probe)
@@ -176,7 +166,6 @@ def register(router: APIRouter) -> None:
     async def delete_repo(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
         purge_disk: bool = False,
         hard: bool = False,
     ) -> OkResponse:
@@ -197,7 +186,6 @@ def register(router: APIRouter) -> None:
         仓库不存在 → 404 ``REPO_NOT_FOUND``（先于校验，避免为无效 target 落审计）。
         审计：归档 ``repo.archive``、彻底删 ``repo.delete``、销毁 ``repo.purge``。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         # 存在性前置：仓库不存在直接 404，避免为「删了个不存在的仓库」落一条成功审计
         existing = await repos_repo.get(repo_id)
@@ -237,13 +225,12 @@ def register(router: APIRouter) -> None:
         dependencies=_PROTECTED,
         tags=["repos"],
     )
-    async def list_archive(request: Request, session: SessionContext = Depends(require_session)) -> ArchiveListOut:
+    async def list_archive(request: Request) -> ArchiveListOut:
         """返回「可恢复的归档仓库」与「只剩记录的墓碑」。
 
         刻意用 ``/archive/*`` 前缀而不是 ``/repos/archived``：``/repos/{repo_id}`` 已在
         前面声明，FastAPI 按声明顺序匹配，``archived`` 会被当成 repo_id 吃掉。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         settings = request.app.state.settings
         archived = await repos_repo.list_archived()
@@ -286,10 +273,8 @@ def register(router: APIRouter) -> None:
     async def restore_archived_repo(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """把归档仓库还原为「在用」：``deleted_at`` 置空，列表与切换器立刻可见。"""
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo = await repos_repo.get(repo_id)
         if repo is None:
@@ -316,7 +301,6 @@ def register(router: APIRouter) -> None:
         repo_id: str,
         payload: RepoReleaseRequest,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """释放 ID：删 ``repos`` 行（该 id 立即可被新仓库复用）+ 留墓碑 + 清凭据键。
 
@@ -332,7 +316,6 @@ def register(router: APIRouter) -> None:
         2. **必须已归档**——语义是「释放**归档**仓库的 ID」；修复前未归档的在用仓库
            也能被释放并删除行，等于绕过 DELETE 的全部校验。
         """
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         repo = await repos_repo.get(repo_id)
         if repo is None:
@@ -364,10 +347,8 @@ def register(router: APIRouter) -> None:
     async def delete_tombstone(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> OkResponse:
         """删除墓碑行（「我连这里曾经有过什么也不想记」）。**不触碰任何数据**。"""
-        del session
         repos_repo: ReposRepo = request.app.state.repos_repo
         if not await repos_repo.delete_tombstone(repo_id):
             raise RepoNotFoundError(repo_id)

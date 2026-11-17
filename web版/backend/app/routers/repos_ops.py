@@ -11,10 +11,8 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 
-from app.auth.dependencies import require_session
-from app.auth.session import SessionContext
 from app.constants import AUDIT_REPO_TEST, REPO_PROBE_TIMEOUT_SECONDS
 from app.db.repositories.repo_repo import ReposRepo
 from app.errors import RepoNotFoundError
@@ -45,13 +43,11 @@ def register(router: APIRouter) -> None:
     async def test_repo(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoTestResponse:
         """``restic cat config`` 探测连通性：成功回 ``{ok: true, latency_ms}``。
 
         失败**不抛错也不静默**：回 ``{ok: false, reason}``（锁残留/凭据缺失/仓库未初始化…）。
         """
-        del session
         restic: ResticCmd = request.app.state.restic
         repos_repo: ReposRepo = request.app.state.repos_repo
 
@@ -99,7 +95,6 @@ def register(router: APIRouter) -> None:
     async def repo_usage(
         repo_id: str,
         request: Request,
-        session: SessionContext = Depends(require_session),
     ) -> RepoUsageOut:
         """查询某仓库被谁占用（**只读，零副作用**），供删除确认门动态展示后果。
 
@@ -107,7 +102,6 @@ def register(router: APIRouter) -> None:
         - ``snapshot_total``：仓库内快照**总条数**（走 ``SnapshotCatalog`` TTL 缓存，
           含无 tag 的手工快照）；``null`` = 此刻不可知，**不可当 0 展示**。
         """
-        del session
         _validate_repo_id(repo_id)
         repos_repo: ReposRepo = request.app.state.repos_repo
         existing = await repos_repo.get(repo_id)
