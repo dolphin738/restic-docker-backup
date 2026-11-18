@@ -152,14 +152,14 @@ cd web版/frontend && pnpm dev
 web版/dev-scripts/dev.ps1
 ```
 
-质量门禁（与 CI 一致）：后端 `ruff check app tests` + `pytest`（117 passed）；
-前端 `vue-tsc` + `vitest` + `vite build`。CI 为**手动触发**（CNB 分支页"构建并推送镜像"按钮），无自动构建。
+质量门禁（与 CI 一致）：后端 `ruff check app tests` + `pytest`（1744 passed）；
+前端 `vue-tsc` + `vitest`（763 tests）+ `vite build`。CI 为**手动触发**（CNB 分支页"构建并推送镜像"按钮），无自动构建。
 
 ## 8. 路线图
 
 **P2（运维完善）**：调度器（cron + 漏跑补跑 + jitter + 重试）、多策略 UI（P1 已按多策略建表，无需改表）、
 覆盖比对确认流与原位恢复、`forget` 预览-确认流、check 校验、通知（healthchecks/webhook/MeoW + 渠道级脱敏）、
-DB dump 配置 UI、缓存维护、任务历史与审计、rclone 仓库支持（sftp 移 P3）。
+缓存维护、任务历史与审计、rclone 仓库支持（sftp 移 P3）。
 
 **P3（增强，按需）**：多仓库/多主机视图、Prometheus 指标与成功率报表、凭据可选加密存储。
 
