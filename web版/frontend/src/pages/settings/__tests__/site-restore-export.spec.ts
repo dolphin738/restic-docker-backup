@@ -573,9 +573,9 @@ describe('PanelExport（打磨 #1/#2/#3）', () => {
     await flushPromises()
     await fillPassword(wrapper)
     await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
-    await flushPromises()
-
-    expect(downloads).toHaveLength(1)
+    // happy-dom 21 起提供 crypto.subtle → 指纹计算变成**真异步**（此前同步回落 null），
+    // 单次 flushPromises 不再足够；用 waitFor 等下载事件，避免并发时的时序抖动。
+    await vi.waitFor(() => expect(downloads).toHaveLength(1))
     expect(downloads[0]).toMatch(/^restic-web-site-v3-[0-9a-f]{12}\.json$/)
     const short = downloads[0].slice('restic-web-site-v3-'.length, -'.json'.length)
     expect(wrapper.find('[data-testid="export-receipt"]').text()).toContain(short)

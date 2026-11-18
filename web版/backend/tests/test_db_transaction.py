@@ -70,9 +70,8 @@ async def test_nested_transaction_rejected(tmp_path):
     db = await _new_db(tmp_path)
     try:
         with pytest.raises(RuntimeError, match="嵌套"):
-            async with db.transaction():
-                async with db.transaction():
-                    pass
+            async with db.transaction(), db.transaction():
+                pass
     finally:
         await db.close()
 

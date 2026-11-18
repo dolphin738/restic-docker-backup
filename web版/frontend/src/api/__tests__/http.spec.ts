@@ -8,7 +8,7 @@
  * 快照只读视图回显的是「当前仓」而非「归档仓」。修复后调用方头必须胜出。
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { request, setAuthHandlers } from '@/api/http'
@@ -106,7 +106,7 @@ describe('http X-Repo-Id 路由头', () => {
 describe('http 401 × 抑制鉴权跳转标志', () => {
   /** 当前 Pinia 实例上的 store（与 http.ts 内部 useUiStore() 同实例）。 */
   let ui: ReturnType<typeof useUiStore>
-  let onUnauthorized: ReturnType<typeof vi.fn>
+  let onUnauthorized: Mock<() => void>
   /** 单调递增的假时钟（见 beforeEach 注释）。 */
   let clock = Date.now()
 

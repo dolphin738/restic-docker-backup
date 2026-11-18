@@ -9,11 +9,14 @@ FROM restic/restic:${RESTIC_VERSION} AS restic-src
 # ---- 前端构建阶段 ----
 # 单容器方案（方案 §2）：SPA 产物打进同一镜像，由 FastAPI 在 8000 端口与 API 一起提供，
 # 不引入 nginx 等第二个进程。构建期依赖（node/pnpm/node_modules）只留在本阶段，不进运行时镜像。
-# 用与 CI 前端验证段完全相同的镜像（node:22，Debian），避免 musl 下原生依赖（esbuild 等）行为差异
-FROM node:22 AS frontend-build
+# 用与 CI 前端验证段完全相同的镜像（node:26 LTS，Debian），避免 musl 下原生依赖（esbuild 等）行为差异。
+# 2026-11-19 依赖统一升级：node 22 → 26（26.13.0 起为 LTS「Lithium」）。
+# 注意：Node 25 起 Corepack **不再随发行版分发**（node:26 镜像内 `corepack` = exit 127），
+# 且 pnpm 官方已不建议用 Corepack 安装；改用 npm 固定 pnpm 版本，锁死以保构建可重复。
+FROM node:26 AS frontend-build
 WORKDIR /fe
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
-RUN corepack enable \
+RUN npm install -g pnpm@12.21.0 \
  && pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm run build

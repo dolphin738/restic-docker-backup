@@ -187,7 +187,7 @@ describe('点名称统一切换备份成员资格（owner 2026-10-24）', () => 
     await expandDir(wrapper, 'data')
     clickName(wrapper, 'sub')
     await nextTick()
-    const rules = (state.spec?.rules ?? []) ?? []
+    const rules = state.spec?.rules ?? []
     expect(rules).toHaveLength(1)
     expect(rules[0]?.pattern).toBe('/data/sub')
     const subRow = [...wrapper.element.querySelectorAll('.vtree__row')].find(
@@ -197,7 +197,7 @@ describe('点名称统一切换备份成员资格（owner 2026-10-24）', () => 
 
     clickName(wrapper, 'sub')
     await nextTick()
-    const rulesAfter = (state.spec?.rules ?? []) ?? []
+    const rulesAfter = state.spec?.rules ?? []
     expect(rulesAfter).toHaveLength(0)
     wrapper.unmount()
   })
@@ -222,7 +222,7 @@ describe('点名称统一切换备份成员资格（owner 2026-10-24）', () => 
     await expandDir(wrapper, 'data')
     clickName(wrapper, 'sub')
     await nextTick()
-    const rules = (state.spec?.rules ?? []) ?? []
+    const rules = state.spec?.rules ?? []
     expect(rules).toHaveLength(1) // 仍是原来那条，没有新增
     wrapper.unmount()
   })

@@ -16,8 +16,8 @@ from app.schemas.enums import JobStatus, JobType
 
 def test_job_tuples_are_projections_of_wire_enums() -> None:
     """tuple 必须是枚举的投影——手工改任一处即漂移。"""
-    assert JOB_TYPES == tuple(item.value for item in JobType)
-    assert JOB_STATUSES == tuple(item.value for item in JobStatus)
+    assert tuple(item.value for item in JobType) == JOB_TYPES
+    assert tuple(item.value for item in JobStatus) == JOB_STATUSES
 
 
 def test_enums_module_stays_leaf_to_keep_constants_dependency_acyclic() -> None:

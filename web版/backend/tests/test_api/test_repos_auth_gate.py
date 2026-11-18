@@ -7,7 +7,7 @@ repos 端点仍由「main.py include 层 + 端点 _PROTECTED」两层保护：
 
 from __future__ import annotations
 
-from conftest import NEW_PASSWORD, ORIGIN
+from conftest import ORIGIN
 
 
 async def test_repos_endpoint_requires_session(app_client) -> None:

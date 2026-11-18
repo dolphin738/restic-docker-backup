@@ -70,8 +70,12 @@ class OkResponse(_Base):
     code: str = "ok"
 
 
-class Page(_Base, Generic[T]):
-    """列表分页壳：``?limit=&offset=`` → items/total/limit/offset（§5.0 分页约定）。"""
+class Page(_Base, Generic[T]):  # noqa: UP046
+    """列表分页壳：``?limit=&offset=`` → items/total/limit/offset（§5.0 分页约定）。
+
+    保持 ``Generic`` 写法：ruff UP046 建议的 PEP 695（``class Page[T]``）会改变
+    pydantic 泛型模型的注册名，导致 OpenAPI components.schemas 计数漂移（契约门禁）。
+    """
 
     items: list[T]
     total: int = 0
@@ -79,8 +83,11 @@ class Page(_Base, Generic[T]):
     offset: int = 0
 
 
-class CursorPage(_Base, Generic[T]):
-    """游标分页壳：文件树等大列表（§5.0 分页约定）。"""
+class CursorPage(_Base, Generic[T]):  # noqa: UP046
+    """游标分页壳：文件树等大列表（§5.0 分页约定）。
+
+    同 ``Page``：保留 ``Generic`` 写法以维持契约稳定。
+    """
 
     items: list[T]
     next_cursor: str | None = None

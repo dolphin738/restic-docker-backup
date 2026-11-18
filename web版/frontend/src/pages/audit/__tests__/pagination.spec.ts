@@ -106,5 +106,7 @@ describe('审计日志服务端分页（用户症状：只能显示 1 页）', (
     expect(renderedRows.length, '翻到第 2 页后表格不能空白').toBeGreaterThan(0)
     expect(w.text(), '表格应出现第 2 页首行目标 t-50').toContain('t-50')
     w.unmount()
-  })
+    // 50 行 DataTable 全量渲染在并发 worker 下会逼近默认 5s 上限（vitest 5 的 worker
+    // 调度更紧）。单独跑约 1.5s，全量并行约 5–6s，故显式放宽——不改断言强度。
+  }, 15_000)
 })

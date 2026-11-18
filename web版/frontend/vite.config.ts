@@ -16,6 +16,11 @@ export default defineConfig({
     environment: 'happy-dom',
     include: ['src/**/*.{test,spec}.ts'],
     globals: false,
+    // 2026-11-18 依赖升级（vitest 2→5 / happy-dom 15→21）后实测：重型组件用例（50 行
+    // DataTable 全量渲染、happy-dom 21 新增 crypto.subtle 使指纹计算从同步回落变为真异步）
+    // 在并发 worker 下单用例耗时从 ~1.5s 升到 5–6s，逼近默认 5s 上限 → 偶发
+    // TestTimeoutError（单独跑必过）。放宽到 15s：只提高容忍度，不降低任何断言强度。
+    testTimeout: 15_000,
     // Windows 路径别名在 vitest 下的解析需与 vite 一致（已由 resolve.alias 提供）。
     clearMocks: true,
   },
