@@ -1,5 +1,18 @@
 # 更新日志（Changelog）
 
+**未发布 · 依赖全量升级至最新稳定版 + 构建阶段 Node 22 → 26（2026-11-19，owner 指令「都用最新稳定版发布」）**
+
+> 前端 14 个包 / 后端 9 个包 / 构建镜像 Node 全部升到当前最新稳定版。**唯一例外 TypeScript 停在 6.0.3**：TS 7 是编译器原生重写版，移除了 `./lib/tsc` 导出，`vue-tsc@3.3.14` 依赖的 `@volar/typescript@2.4.31`（当前最新）peer 仍硬写 `typescript <7`——上游生态未跟上，不是配置问题。前端 5 个 major（vue-router 5 / pinia 4 / vue-i18n 11 / vueuse 15 / vite 8）**零业务代码改动**通过全量回归。
+
+- **后端**：`starlette` 1.7.0 → **1.10.0**、`fastapi` 0.143.0 → **0.164.0**（跨 20 个 minor）、`pydantic` 2.14.0 → **2.14.3**、`pydantic-settings` 2.15.0 → **2.16.3**、`python-ulid` 3.2.1 → **4.2.0**（major）、`cryptography` 50.0.0 → **50.0.2**、`pytest` 9.0.3 → **9.2.0**、`pytest-asyncio` 1.4.0 → **1.5.0**、`ruff` 0.9.10 → **0.17.5**；`uvicorn` / `aiosqlite` / `argon2-cffi` / `apscheduler` / `httpx` 本已最新，未动。`pyproject.toml` 同步放宽被自身上限挡住的四条（`starlette<1.8→<2`、`fastapi<0.144→<1`、`python-ulid<4→<5`、`ruff<0.10→<0.18`），starlette 的 5 组 CVE 下限注释保留并注明「1.10.0 覆盖全部修复」。
+- **前端**：`vue` 3.5.43 → **3.5.45**、`vue-router` 4.6.4 → **5.5.1**、`pinia` 3.0.4 → **4.1.0**、`vue-i18n` 10.0.8 → **11.4.22**、`@vueuse/core` 11.3.0 → **15.0.0**、`@tanstack/vue-query` 5.104.1 → **5.108.0**、`vite` 6.4.4 → **8.3.8**、`vitest` 2.1.9 → **5.1.1**、`vue-tsc` 2.2.12 → **3.3.14**、`happy-dom` 15.11.7 → **21.0.4**、`@vitejs/plugin-vue` 5.2.4 → **6.0.11**、`@vue/test-utils` 2.5.1 → **2.6.0**、`@types/node` 22.20.5 → **26.6.6**（跟随运行时）、`typescript` 5.7.3 → **6.0.3**；`naive-ui` 2.45.3 本已最新。
+- **构建阶段 Node**：`docker/Dockerfile` 的 `node:22` → **`node:26`**（26.13.0 起为 LTS「Lithium」，当前 26.13.1）。**Node 25 起 Corepack 不再随发行版分发**（v25.0.0 `build: stop distributing Corepack`），`node:26` 镜像内 `corepack` 直接 exit 127 → 改用 `npm install -g pnpm@12.21.0`（npm 仍随 node 分发，版本写死保可重复）。运行时镜像不变（仍是 `python:3.13-alpine3.24` + restic 0.19.1 + rclone 1.75.2）。
+- **升版引发的 5 处必要适配（无业务逻辑改动）**：①`tsconfig.json` 删 `baseUrl`（TS6 报 TS5101 弃用，`paths` 改 `./src/*`）、`types` 增 `node`（测试用 `node:fs`）；②`vite.config.ts` 增 `testTimeout: 15_000`——重型组件用例（50 行 DataTable 全量渲染）在并发 worker 下从 ~1.5s 升到 5–6s，逼近默认 5s；③`site-restore-export.spec.ts` 的 `flushPromises` 改 `vi.waitFor`——**happy-dom 21 新增 `crypto.subtle`**，指纹计算由「同步回落 null」变真异步；④`http.spec.ts` / `sourcesPickerJump.spec.ts` 适配 vitest 5 的 `Mock` 类型与 TS6 的 TS2869；⑤`api_schemas.py` 的 `Page` / `CursorPage` 加 `# noqa: UP046`——ruff 建议的 PEP 695 写法会改变 pydantic 泛型注册名 → **OpenAPI 契约漂移**，明确不采纳。
+- **门禁（全部实跑）**：后端 `pytest` **1744 passed** · `ruff check app tests` **All checks passed**（0.17.5，仅 6 条新告警：4 条自动修 + 2 条 noqa）· 前端 `vitest` **81 files / 763 tests passed**（连跑 3 轮全绿）· `vue-tsc --noEmit` **0 error** · `vite build` 成功 · 契约重生 `paths 83 / schemas 129 / ops 94` **零 diff** · `verify_redlines.sh` **20/20**。
+- **Docker 构建实测**：`docker build` 成功 **2 分 31 秒**，镜像 **817MB**；容器内 `restic 0.19.1` / `rclone v1.75.2-DEV` / `fastapi 0.164.0` / `starlette 1.10.0` / `pydantic 2.14.3`；SPA **57 个 chunk**；`/api/health` 与 `/` 与 `/assets/index-o6-EAFrp.js` 均 **200**，uvicorn + APScheduler 正常启动。**构建产物 hash 与 Node 22 下逐字节一致**（`index-o6-EAFrp.js`），证明构建结果与 Node 大版本无关。
+- **环境事实（记入项目记忆，避免复踩）**：①vitest 5 把 worker 启动超时**硬编码 60s** 且不可配置，WSL `/mnt/d` 上每 worker 启动约 48s → 必然偶发 `Timeout waiting for worker to respond`，**前端须复制到 WSL 原生盘跑测试**（33s vs 13 分钟）；②WSL（Debian 13）缺 `libatomic.so.1`，官方 Node 26 tarball 需 `apt-get install libatomic1`；③本机 Docker Hub 直连拉 `node:26` 31 分钟未完成，改 `docker.m.daocloud.io/library/node:26` 秒级成功。
+- **契约基线**：本轮重生确认 **schemas = 129**（非 128）——11-18 的 E5 已把 `RepoType` 纳入 OpenAPI，旧数字作废。
+
 **未发布 · 架构评审候选全项目扫描归档（2026-11-18，owner 裁决「Q1选项1 / Q2选项1」）**
 
 > `/improve-codebase-architecture` 全项目扫描清单 30 项候选全部闭环（17 实施 + 13 否决/搁置），结论就地留痕、全量回归通过；按 `docs/文档管理规范.md` §3 归档（owner 确认）。归档是**移动不是删除**（`git mv` 入 `docs/archive/`，保留完整历史）。
