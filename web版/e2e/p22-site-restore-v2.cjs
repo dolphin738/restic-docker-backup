@@ -7,7 +7,7 @@
  * 断言（全部为可观察事实）：
  * ① 设置页 siteBackup 分区渲染 v2 容器（#sec-siteBackup + 三个 panel 都在）；
  * ② R-028-11 安全文案常驻五句（信封两句 / 暂存 / DEK 窗口 / 追溯上限）；
- * ③ 导出区口令 <10 位时按钮禁用、填够后可用；
+ * ③ 导出区口令 <10 位时按钮禁用、填够但未二次确认仍禁用、双口令一致后可用；
  * ④ 选到旧版本包（version=2）→ 三段式指路文案、不发上传请求；
  * ⑤ 预检区：未上传暂存时「开始预检」禁用；
  * ⑥ 恢复点区：空列表给明确空态、回滚边界三句逐字在屏上；
@@ -87,13 +87,19 @@ function check(name, ok, detail) {
   const exportBtn = page.locator('[data-testid="panel-export"] button', { hasText: '导出' }).first();
   const disabledBefore = await exportBtn.isDisabled();
   check('③口令为空时「导出」禁用', disabledBefore === true);
-  const pwd = page.locator('[data-testid="panel-export"] input[type="password"]').first();
+  const pwd = page.locator('[data-testid="pack-password"] input[type="password"]').first();
   await pwd.fill('short');
   await page.waitForTimeout(200);
   check('③口令不足 10 位仍禁用', (await exportBtn.isDisabled()) === true);
   await pwd.fill('LongEnoughPass2026');
   await page.waitForTimeout(200);
-  check('③口令足够后「导出」可用', (await exportBtn.isDisabled()) === false);
+  // 2026-11-12 owner 定「二次确认口令」：PanelExport 的启用条件是双口令一致
+  // （password.length>=10 && confirmPassword===password），只填主口令仍禁用——补填确认框。
+  check('③口令足够但未二次确认仍禁用', (await exportBtn.isDisabled()) === true);
+  const pwdConfirm = page.locator('[data-testid="pack-password-confirm"] input[type="password"]').first();
+  await pwdConfirm.fill('LongEnoughPass2026');
+  await page.waitForTimeout(200);
+  check('③口令足够且二次确认一致后「导出」可用', (await exportBtn.isDisabled()) === false);
 
   // ④ 旧版本包 → 三段式指路、不请求上传
   let uploadCalls = 0;

@@ -134,8 +134,10 @@ const STUBS = baseStubs({
     page.on('pageerror', (e) => errors.push(`${width}px ${page.url()} ${e.message}`));
 
     for (const [name, route] of PAGES) {
-      const path = typeof route === 'function' ? route() : route;
-      await page.goto(BASE + path, { waitUntil: 'domcontentloaded' });
+      // 局部变量不得命名 path——会遮蔽文件顶部 const path = require('node:path')，
+      // 导致下方截图 path.join(...) 抛 "path.join is not a function"（2026-11-19 修）。
+      const routePath = typeof route === 'function' ? route() : route;
+      await page.goto(BASE + routePath, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(1200);
       const o = await page.evaluate(() => ({
         sw: document.documentElement.scrollWidth,
