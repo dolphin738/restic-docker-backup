@@ -1,18 +1,18 @@
-# 发布说明 · v1.0.0
+# 发布说明 · v1.1.0
 
 > 面向使用者的一页说明：这次升级要做什么、要注意什么、出问题怎么退。
 > 完整变更记录见 [`CHANGELOG.md`](./CHANGELOG.md)，部署与回滚细节见 [`docs/部署指南.md`](./docs/部署指南.md)。
 
 ## 本版是什么
 
-**v1.0.0 · restic 0.19.1 · rclone 1.75.2** —— 单容器 Web 备份管理端（FastAPI + Vue 3），
+**v1.1.0 · restic 0.19.1 · rclone 1.75.2** —— 单容器 Web 备份管理端（FastAPI + Vue 3），
 浏览器内完成仓库配置、备份源选择、手动备份（SSE 实时进度）、快照浏览与恢复到时间戳子目录。
 
 ## 升级要点
 
 - **前后端依赖与构建 Node 全部升到当前最新稳定版**：前端 14 个包、后端 9 个包、构建阶段 Node 22 → 26（LTS）。
 - **前端 5 个 major 升级零业务代码改动**（vue-router 5 / pinia 4 / vue-i18n 11 / vueuse 15 / vite 8），全量回归通过。
-- **镜像版本标签补全**：`docker inspect` 现可直接读到 `1.0.0-restic0.19.1`（此前只有 restic 版本）。
+- **镜像版本标签补全**：`docker inspect` 现可直接读到 `1.1.0-restic0.19.1`（此前只有 restic 版本）。
 - **CI 与镜像构建的 Node 版本对齐**到 26，避免两处产物行为不一致。
 - **compose 增加日志轮转上限**（单容器 20MB × 5 份），防止长期运行写满宿主磁盘。
 
@@ -30,7 +30,7 @@
 # ① 备份（data 与 repos 分开存到异地）
 cp -a data repos /path/to/backup/
 
-# ② 改 compose 的 image 标签到 1.0.0-restic0.19.1 后重建
+# ② 改 compose 的 image 标签到 1.1.0-restic0.19.1 后重建
 docker compose pull && docker compose up -d
 
 # ③ 确认健康

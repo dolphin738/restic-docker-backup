@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "restic-web"
-version = "1.0.0"
+version = "1.1.0"
 description = "restic-docker-backup Web 版后端（FastAPI + aiosqlite + restic 静态二进制编排）"
 requires-python = ">=3.13"
 # SPDX 许可证标识；完整条款见仓库根 LICENSE（GNU AGPL v3.0）

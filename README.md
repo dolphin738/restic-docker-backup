@@ -6,7 +6,7 @@
 | 形态 | 目录 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | Shell 版 | `shell版本/` | ✅ 已交付 | `backup.env` + cron 驱动的纯脚本方案（详见其自带 README） |
-| Web 版 | `web版/` | ✅ P1 已交付（v1.0.0） | FastAPI + Vue 3.5 管理端，浏览器完成仓库/备份源/备份/恢复全流程 |
+| Web 版 | `web版/` | ✅ 已交付（v1.1.0） | FastAPI + Vue 3.5 管理端，浏览器完成仓库/备份源/备份/恢复全流程 |
 
 > Web 版 P1（核心闭环）已完成：鉴权与首启改密、仓库配置、备份源选择、手动备份（SSE 实时进度）、
 > 快照浏览、**恢复到时间戳子目录**。P2（调度器、多策略、原位恢复覆盖比对、通知、dump、审计等）见文末路线图。
@@ -38,7 +38,7 @@ docker run -d --name restic-web \
   -v "$PWD/cache:/cache/restic" \
   -v "$PWD/secrets/restic-pass:/run/secrets/restic-pass:ro" \
   --restart unless-stopped \
-  dolphin738/restic-web:1.0.0-restic0.19.1
+  dolphin738/restic-web:1.1.0-restic0.19.1
 ```
 
 更推荐直接用仓库内模板（含注释与两种挂载模式切换说明）：
@@ -112,7 +112,7 @@ docker run -d --name restic-web \
 
 | 版本线 | 事实来源 | 当前值 |
 | --- | --- | --- |
-| 应用 | `web版/backend/pyproject.toml` / `frontend/package.json` | `1.0.0` |
+| 应用 | `web版/backend/pyproject.toml` / `frontend/package.json` | `1.1.0` |
 | restic | `web版/docker/Dockerfile` 的 `ARG RESTIC_VERSION` | `0.19.1` |
 | 基础镜像 | Dockerfile `FROM python:3.13-alpine3.24` | alpine3.24 |
 
@@ -122,7 +122,7 @@ docker run -d --name restic-web \
 - Docker Hub：`dolphin738/restic-web`
 
 标签规则：**`latest` + commit 短 sha（每次构建）**，若该 commit 恰好打了 git tag 则**追加双版本标签**
-`<应用版本>-restic<restic版本>`（如 `1.0.0-restic0.19.1`）。
+`<应用版本>-restic<restic版本>`（如 `1.1.0-restic0.19.1`）。
 
 ---
 

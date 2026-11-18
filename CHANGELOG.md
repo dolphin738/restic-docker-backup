@@ -4,6 +4,23 @@
 版本采用语义化版本（SemVer）。仓库同时包含 `shell版本/` 与 `web版/` 两套实现，
 下方版本记录以 **Web 版**为主。
 
+## [1.1.0] — 2026-11-19（全站恢复能力 v2 + 依赖全量升级 + 发布收尾）
+
+承接 v1.0.4 的正式发布版。本轮完成 v2 全站恢复重写、前后端依赖与构建 Node 全量升级到最新稳定版，并完成发布前收尾审查的全部必须项。
+
+### 新增 / 变更
+
+- **应用版本 1.0.0 → 1.1.0**（package.json / pyproject.toml / Dockerfile / compose 镜像 tag 四处同源）；此前 10 月已发布 v1.0.0–v1.0.4，本版承接其后。
+- 前后端依赖与构建 Node 全量升级：前端 5 个 major（vue-router 5 / pinia 4 / vue-i18n 11 / vueuse 15 / vite 8）零业务代码改动；Node 22 → 26；TypeScript 因 volar peer 限制停在 6.0.3。
+- CI 与镜像构建的 Node 版本对齐到 26，弃用已不随发行版分发的 Corepack，改用 npm 安装 pnpm 12.21.0。
+- 镜像 LABEL 补全应用版本（`1.1.0-restic0.19.1`），compose 增加日志轮转上限（20MB × 5）。
+- 新增面向使用者的 `web版/RELEASE_NOTES.md` 与 `docs/compose配置说明.md`（compose 模板精简至生效项，逐项说明移入独立文档）。
+
+### 质量
+
+- 后端 pytest 1744 passed、前端 vitest 763 passed（连跑 3 轮）、vue-tsc 0 error、契约重生零 diff、红线门禁 20/20。
+- 生产镜像容器真机端到端验收 9 探针全 PASS，真实 API 主链路（bootstrap → 改密 → 建仓 → init → test → backup → 快照）全通。
+
 ## [1.0.3] — 2026-10-20（Web 版仓库页「目标位置」模块复刻）
 
 按《UI全量改造方案》v1.7 §4.4 落地（对齐 Duplicati `destination.component`）；除一处后端防护外**零业务改动**，API 契约不变。
