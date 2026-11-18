@@ -38,11 +38,15 @@
 
     - name: frontend-verify
       docker:
-        image: node:22
+        # 与 docker/Dockerfile 的 frontend-build 段保持同一 Node 大版本（node:26 LTS），
+        # 避免 musl 下原生依赖（esbuild 等）行为差异，也保证 CI 与镜像构建可复现同一产物。
+        # 2026-11-19：node:22 → node:26；Node 25 起 Corepack 不再随发行版分发，
+        # 故 corepack enable 改为 npm 固定安装 pnpm@12.21.0（与 Dockerfile 同版本）。
+        image: node:26
       stages:
         - name: install
           script:
-            - corepack enable
+            - npm install -g pnpm@12.21.0
             - cd web版/frontend && pnpm install --frozen-lockfile
         - name: typecheck
           script: cd web版/frontend && pnpm run typecheck

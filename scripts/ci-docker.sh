@@ -18,6 +18,9 @@ set -euo pipefail
 
 ACTION="${1:?usage: ci-docker.sh all}"
 RESTIC_VERSION="${RESTIC_VERSION:-0.19.1}"
+# 应用版本默认取 frontend/package.json（与 pyproject.toml、compose tag 三处同源），
+# HEAD 打了 git tag 时由 resolve_tags 用 tag 值覆盖，保证镜像 LABEL 与发布 tag 一致。
+APP_VERSION="$(grep -m1 '"version"' "$(cd "$(dirname "$0")/.." && pwd)/web版/frontend/package.json" | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
 CNB_IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
 HUB_IMG="${DOCKERHUB_NAMESPACE:-}/restic-web"
 CTX="$(cd "$(dirname "$0")/.." && pwd)/web版"   # 构建上下文 = web版/（AGENTS.md 约定）
@@ -38,6 +41,7 @@ resolve_tags() {
   git fetch --tags origin 2>/dev/null || true   # CI 检出可能不带 tags，补拉（失败不阻断）
   if app_version=$(git describe --tags --exact-match HEAD 2>/dev/null); then
     app_version="${app_version#v}"
+    APP_VERSION="${app_version}"   # 打 tag 构建时镜像 LABEL 用 tag 版本
     vtag="${app_version}-restic${RESTIC_VERSION}"
     printf '%s\n' "${CNB_IMG}:${vtag}" >> "$TAG_FILE"
     if [ -n "${DOCKERHUB_NAMESPACE:-}" ]; then
@@ -56,6 +60,7 @@ do_build() {
   done < "$TAG_FILE"
   docker build -f "${CTX}/docker/Dockerfile" \
     --build-arg "RESTIC_VERSION=${RESTIC_VERSION}" \
+    --build-arg "APP_VERSION=${APP_VERSION}" \
     "${args[@]}" \
     "$CTX"
 }

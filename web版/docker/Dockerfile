@@ -3,6 +3,9 @@
 # 说明：本镜像为单容器方案（方案 §2），restic 静态二进制随镜像固定版本（§4 D1）。
 
 ARG RESTIC_VERSION=0.19.1
+# 应用版本（与 frontend/package.json / backend/pyproject.toml / compose 镜像 tag 三处一致）。
+# 发布打 tag 时由 ci-docker.sh 透传；本地直接构建取默认 1.0.0。
+ARG APP_VERSION=1.0.0
 
 FROM restic/restic:${RESTIC_VERSION} AS restic-src
 
@@ -25,6 +28,7 @@ FROM python:3.13-alpine3.24
 
 # restic 版本与（可选）校验位数：RESTIC_SHA256 非空时执行 sha256sum -c 校验
 ARG RESTIC_VERSION=0.19.1
+ARG APP_VERSION=1.0.0
 ARG RESTIC_SHA256=""
 # rclone 版本钉死：apk 默认不锁版本，同一份 Dockerfile 会在不同时间构建出不同 rclone 行为。
 # 实测 alpine3.24 community 源现为 1.75.2-r0（此前 compose 注释记的 v1.60.1 已失真）。
@@ -32,7 +36,7 @@ ARG RCLONE_VERSION=1.75.2-r0
 
 LABEL org.opencontainers.image.title="restic-web" \
       org.opencontainers.image.description="restic-docker-backup Web 管理端（FastAPI + restic 静态二进制）" \
-      org.opencontainers.image.version="restic-${RESTIC_VERSION}" \
+      org.opencontainers.image.version="${APP_VERSION}-restic${RESTIC_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.source="https://cnb.cool/dolphin738/restic-docker-backup"
 

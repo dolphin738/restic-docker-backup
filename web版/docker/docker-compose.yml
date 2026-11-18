@@ -123,3 +123,10 @@ services:
     ports:
       - "8000:8000"
     restart: unless-stopped
+    # 日志轮转：默认 json-file 无上限，长期运行会吃满宿主 /var/lib/docker，
+    # 进而导致 SQLite 写失败。每个容器日志上限 20MB × 5 份（约 100MB 封顶）。
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
