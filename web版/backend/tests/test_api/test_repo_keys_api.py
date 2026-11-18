@@ -98,8 +98,10 @@ async def test_repo_keys_neutralized_exposes_display_fields_only(app_client):
         "current",
         "neutral",
     }
-    # created 是 restic 按子进程 TZ 渲染的无时区字符串 → 必须带 TZ 标注
-    assert key["created_tz"] == "UTC"
+    # created 是 restic 按子进程 TZ 渲染的无时区字符串 → 必须带 TZ 标注。
+    # 标注值取 restic.tz（config.timezone → settings.tz，CI 容器为 Asia/Shanghai），
+    # 不可写死 UTC（本地默认 UTC 时会掩盖 TZ 敏感回归，CI 非 UTC 即失败）。
+    assert key["created_tz"] == ns.app.state.restic.tz
     # argv 契约：key list 且带 --json（缺 --json 会退化成人类表格 → 解析空表）
     assert recorder.calls and recorder.calls[0][-1] == "list"
     assert "--json" in recorder.calls[0]
