@@ -131,6 +131,7 @@ docker run -d --name restic-web \
 | 文档 | 内容 |
 | --- | --- |
 | `web版/docs/部署指南.md` | 部署全流程、挂载模式、反代、TLS、升级、故障排查 |
+| `web版/docs/compose配置说明.md` | compose 逐项说明（生效项/可选覆盖/默认值/配错后果）+ 上线前核对清单 |
 | `web版/docs/Web版PRD.md` | 需求与验收标准（P0/P1/P2 需求优先级） |
 | `web版/docs/Web版改造方案.md` | 设计方案 v2.3.x（路径映射、能力四象限、状态机、SSE） |
 | `web版/docs/架构设计文档.md` | 实现层架构（v1.2，端点/服务/数据模型） |
