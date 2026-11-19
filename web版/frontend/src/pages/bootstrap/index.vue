@@ -20,6 +20,7 @@ import { hasCode, isAppError } from '@/api/http'
 import { IconChevronRight, IconCopy, IconLock, IconUser } from '@/components/icons/icons'
 import WizardStepper from '@/components/WizardStepper.vue'
 import { useUiStore } from '@/stores/ui'
+import { copyText } from '@/utils/clipboard'
 import { countCharClasses } from '@/utils/passwordStrength'
 
 const { t } = useI18n()
@@ -78,15 +79,15 @@ onMounted(async () => {
 })
 
 async function copyPassword(): Promise<void> {
-  if (!revealedPassword.value) {
+  const password = revealedPassword.value
+  if (!password) {
     return
   }
-  try {
-    await navigator.clipboard.writeText(revealedPassword.value)
-    ui.notify('success', t('common.copied'))
-  } catch {
-    // 剪贴板不可用时静默：密码本身仍可见，可手动复制
-  }
+  // 统一走全站剪贴板实现：非安全上下文（http://LAN-IP）自动降级 execCommand。
+  // 成败都给可见反馈——旧实现空 catch 静默，用户以为按钮没绑定事件。
+  // S3：提示文案只含 i18n key 对应的静态文本，绝不把密码拼进提示或日志。
+  const copied = await copyText(password)
+  ui.notify(copied ? 'success' : 'error', copied ? t('common.copied') : t('common.copyFailed'))
 }
 
 function goChangePassword(): void {
