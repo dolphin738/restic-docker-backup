@@ -109,7 +109,11 @@ async def test_e24_passthrough_channel_results(app_client):
     await finish_bootstrap(ns)
 
     class StubNotifier:
-        async def send_test(self):
+        def __init__(self) -> None:
+            self.received: list[list[str] | None] = []
+
+        async def send_test(self, channels=None):
+            self.received.append(channels)
             return (
                 False,
                 42,
@@ -117,7 +121,8 @@ async def test_e24_passthrough_channel_results(app_client):
                 "meow: MeoW 限流（429）",
             )
 
-    ns.app.state.notifier = StubNotifier()
+    stub = StubNotifier()
+    ns.app.state.notifier = stub
     resp = await ns.client.post("/api/notify/test", json={}, headers=ORIGIN)
     assert resp.status_code == 200
     body = resp.json()
@@ -125,6 +130,36 @@ async def test_e24_passthrough_channel_results(app_client):
     assert body["latency_ms"] == 42
     assert body["channels"][0]["channel"] == "meow"
     assert body["channels"][0]["reason"] == "MeoW 限流（429）"
+    assert stub.received == [None]  # 未指定 channel → 透传 None（测全部）
+
+
+async def test_e24_single_channel_passthrough(app_client):
+    """E24 指定 channel：后端把它收敛成单元素列表透传给 Notifier（只测该渠道）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+
+    class StubNotifier:
+        def __init__(self) -> None:
+            self.received: list[list[str] | None] = []
+
+        async def send_test(self, channels=None):
+            self.received.append(channels)
+            return (True, 5, [ChannelResult(channel="webhook", ok=True)], None)
+
+    stub = StubNotifier()
+    ns.app.state.notifier = stub
+    resp = await ns.client.post("/api/notify/test", json={"channel": "webhook"}, headers=ORIGIN)
+    assert resp.status_code == 200
+    assert stub.received == [["webhook"]]
+    assert resp.json()["channels"][0]["channel"] == "webhook"
+
+
+async def test_e24_invalid_channel_rejected(app_client):
+    """E24 非法 channel 白名单外 → 422（不把未知渠道透传到 notifier）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+    resp = await ns.client.post("/api/notify/test", json={"channel": "carrier-pigeon"}, headers=ORIGIN)
+    assert resp.status_code == 422
 
 
 async def test_e23_e24_require_session(app_client):

@@ -458,6 +458,42 @@ async def test_send_test_reports_per_channel(tmp_path, monkeypatch):
     await db.close()
 
 
+async def test_send_test_single_channel_only(tmp_path, monkeypatch):
+    """指定单渠道：只向该渠道发送，其余已配置渠道零调用（多渠道时知道测的是哪个）。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    await config.set("notify.healthchecks_url", "https://hc.example/uuid")
+    await config.set("notify.webhook.url", "https://hook.example/x")
+    await config.set("notify.meow.nickname", "nas")
+
+    # 只测 webhook：唯一一次调用打到 webhook，healthchecks / MeoW 不参与
+    ok, _, results, _ = await notifier.send_test(["webhook"])
+    assert ok is True
+    assert [item.channel for item in results] == ["webhook"]
+    assert [url for _, url, _ in fake.calls] == ["https://hook.example/x"]
+
+    # 只测 meow：结果里也只有 meow（限流器已由 autouse 夹具 reset）
+    fake.calls.clear()
+    ok2, _, results2, _ = await notifier.send_test(["meow"])
+    assert ok2 is True
+    assert [item.channel for item in results2] == ["meow"]
+    assert [url for _, url, _ in fake.calls] == ["https://api.chuckfang.com/nas"]
+    await db.close()
+
+
+async def test_send_test_single_channel_unconfigured(tmp_path, monkeypatch):
+    """所选渠道未配置：ok=False + 原因里点名该渠道，且零网络调用（不误发其他渠道）。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    await config.set("notify.healthchecks_url", "https://hc.example/uuid")  # 只配了 healthchecks
+
+    ok, _, results, reason = await notifier.send_test(["meow"])
+    assert ok is False and results == []
+    assert "meow" in reason and "尚未配置" in reason
+    assert fake.calls == []  # 没因为健康检查有配置就误发出去
+    await db.close()
+
+
 async def test_notification_never_raises(tmp_path, monkeypatch):
     """网络异常一律吞掉：on_start/on_finish 正常返回（通知绝不影响任务链路）。"""
     notifier, config, db = await make_notifier(tmp_path, monkeypatch)

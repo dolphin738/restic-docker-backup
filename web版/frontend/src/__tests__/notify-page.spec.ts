@@ -20,6 +20,7 @@ import { mountPageWithProviders } from '@/test-utils/mount'
 const mocks = vi.hoisted(() => ({
   notify: null as Record<string, unknown> | null,
   patches: [] as Array<Record<string, unknown>>,
+  testCalls: [] as Array<string | undefined>,
 }))
 
 vi.mock('@/api/notify', () => ({
@@ -28,7 +29,15 @@ vi.mock('@/api/notify', () => ({
     mocks.patches.push(patch)
     return { ok: true }
   }),
-  testNotify: vi.fn(async () => ({ ok: true, latency_ms: 8, channels: [], reason: null })),
+  testNotify: vi.fn(async (channel?: string) => {
+    mocks.testCalls.push(channel)
+    return {
+      ok: true,
+      latency_ms: 8,
+      channels: [{ channel: channel ?? 'webhook', ok: true, reason: null }],
+      reason: null,
+    }
+  }),
 }))
 
 const BASE_CONFIG = {
@@ -64,6 +73,7 @@ beforeEach(() => {
   i18n.global.locale.value = 'zh-CN'
   mocks.notify = { ...BASE_CONFIG }
   mocks.patches = []
+  mocks.testCalls = []
 })
 
 describe('通知设置页：渠道类型下拉', () => {
@@ -82,7 +92,14 @@ describe('通知设置页：渠道类型下拉', () => {
     await flushPromises()
 
     expect(w.find('input[placeholder="自建 webhook 完整 URL"]').exists()).toBe(true)
-    expect(w.find('textarea[placeholder*="占位"]').exists()).toBe(true)
+    expect(w.find('textarea[placeholder*="默认格式"]').exists()).toBe(true)
+    // 占位清单是常驻可见文本（不是 placeholder）：曾被 vue-i18n 当成命名插值渲染成空串，
+    // 用户看到「支持 ////等占位」。此处断言花括号字面量真的出现，且 {instance} 在列。
+    // w.element 在 VTU 类型里是 unknown：先断言成 HTMLElement 再查询（组件挂的是脱离文档的 div）
+    const root = w.element as HTMLElement
+    const codes = Array.from(root.querySelectorAll('.notify__code')).map((el) => (el.textContent ?? '').trim())
+    expect(codes).toContain('{task_name}')
+    expect(codes).toContain('{instance}')
     // 其它渠道字段不得出现
     expect(w.find('input[placeholder="https://hc-ping.com/<uuid>"]').exists()).toBe(false)
     expect(w.find('input[placeholder="MeoW App 中的设备昵称"]').exists()).toBe(false)
@@ -141,8 +158,71 @@ describe('通知设置页：已保存渠道列表', () => {
     const w = mountPage()
     await flushPromises()
     expect(w.text()).toContain('尚未配置任何通知渠道')
-    const testBtn = w.findAll('button').find((b) => b.text() === '发送测试消息')
+    const testBtn = w.findAll('button').find((b) => b.text() === '测试全部渠道')
     expect(testBtn?.attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+})
+
+describe('通知设置页：按渠道测试（多渠道时分得清测的是哪个）', () => {
+  const TWO_CHANNELS = {
+    ...BASE_CONFIG,
+    healthchecks_url_set: true,
+    webhook_url_set: true,
+  }
+
+  it('每个已配置渠道行都有独立「测试」按钮，未配置渠道的按钮禁用', async () => {
+    mocks.notify = { ...TWO_CHANNELS }
+    const w = mountPage()
+    await flushPromises()
+
+    const testButtons = w.findAll('button').filter((b) => b.text() === '测试')
+    // healthchecks + webhook 两个已配置渠道各一个测试按钮；meow/mail 未配置也各有一个但禁用
+    expect(testButtons).toHaveLength(4)
+    expect(testButtons.every((b) => b.attributes('disabled') === undefined)).toBe(false) // 至少两个禁用
+    w.unmount()
+  })
+
+  it('点某渠道行的「测试」只把该 channel 传给后端', async () => {
+    mocks.notify = { ...TWO_CHANNELS }
+    const w = mountPage()
+    await flushPromises()
+
+    const rows = w.findAll('.notify__row')
+    const webhookRow = rows.find((r) => r.text().includes('Webhook'))
+    expect(webhookRow).toBeDefined()
+    await webhookRow?.findAll('button').find((b) => b.text() === '测试')?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.testCalls).toEqual(['webhook'])
+    w.unmount()
+  })
+
+  it('底部「测试全部渠道」不传 channel（后端测全部）', async () => {
+    mocks.notify = { ...TWO_CHANNELS }
+    const w = mountPage()
+    await flushPromises()
+
+    await w.findAll('button').find((b) => b.text() === '测试全部渠道')?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.testCalls).toEqual([undefined])
+    w.unmount()
+  })
+
+  it('结果区明示本次测试范围渠道名（用渠道显示名而非英文 key）', async () => {
+    mocks.notify = { ...TWO_CHANNELS }
+    const w = mountPage()
+    await flushPromises()
+
+    const rows = w.findAll('.notify__row')
+    const hcRow = rows.find((r) => r.text().includes('Healthchecks'))
+    await hcRow?.findAll('button').find((b) => b.text() === '测试')?.trigger('click')
+    await flushPromises()
+
+    const text = w.text()
+    expect(text).toContain('本次测试范围')
+    expect(text).toContain('Healthchecks（心跳监控）')
     w.unmount()
   })
 })

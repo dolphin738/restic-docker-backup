@@ -770,7 +770,9 @@ export interface paths {
         put?: never;
         /**
          * E24 测试消息
-         * @description 向全部已配置渠道发测试消息，逐渠道回结果（失败必须带原因，禁止静默）。
+         * @description 向指定渠道（缺省 = 全部已配置）发测试消息，逐渠道回结果（失败必带原因）。
+         *
+         *     ``channel`` 非法值由 pydantic 白名单 422 拒绝；审计只记渠道名（非凭据）。
          */
         post: operations["test_notify_api_notify_test_post"];
         delete?: never;
@@ -3241,6 +3243,19 @@ export interface components {
             ok: boolean;
             /** Reason */
             reason?: string | null;
+        };
+        /**
+         * NotifyTestRequest
+         * @description E24 测试消息请求：channel 省略/null = 测全部已配置渠道（兼容原行为）。
+         *
+         *     指定渠道时必须通过 :data:`NotifyChannel` 白名单，非法值由 pydantic 直接 422。
+         */
+        NotifyTestRequest: {
+            /**
+             * Channel
+             * @description 只测该渠道；省略 = 全部
+             */
+            channel?: ("healthchecks" | "webhook" | "meow" | "mail") | null;
         };
         /**
          * NotifyTestResponse
@@ -6154,7 +6169,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["NotifyTestRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6163,6 +6182,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotifyTestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

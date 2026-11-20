@@ -2455,6 +2455,32 @@
         "title": "NotifyTestChannel",
         "type": "object"
       },
+      "NotifyTestRequest": {
+        "additionalProperties": false,
+        "description": "E24 测试消息请求：channel 省略/null = 测全部已配置渠道（兼容原行为）。\n\n指定渠道时必须通过 :data:`NotifyChannel` 白名单，非法值由 pydantic 直接 422。",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "healthchecks",
+                  "webhook",
+                  "meow",
+                  "mail"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只测该渠道；省略 = 全部",
+            "title": "Channel"
+          }
+        },
+        "title": "NotifyTestRequest",
+        "type": "object"
+      },
       "NotifyTestResponse": {
         "additionalProperties": false,
         "description": "E24 测试消息响应：整体 ok + 逐渠道结果；未配置任何渠道时 ok=False + reason。",
@@ -7675,8 +7701,25 @@
     },
     "/api/notify/test": {
       "post": {
-        "description": "向全部已配置渠道发测试消息，逐渠道回结果（失败必须带原因，禁止静默）。",
+        "description": "向指定渠道（缺省 = 全部已配置）发测试消息，逐渠道回结果（失败必带原因）。\n\n``channel`` 非法值由 pydantic 白名单 422 拒绝；审计只记渠道名（非凭据）。",
         "operationId": "test_notify_api_notify_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/NotifyTestRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -7687,6 +7730,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "E24 测试消息",
