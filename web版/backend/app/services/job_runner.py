@@ -506,8 +506,16 @@ class JobRunner:
                 aggregate = phase.aggregate
                 snapshot_id = phase.snapshot_id
                 status = "success" if exit_code == 0 else "failed"
-                # C3 记账：重试次数进摘要（UI 一眼看到「这次是重试后成的」）
-                retry_note = f"；重试 {phase.attempt - 1} 次后成功" if phase.attempt > 1 else ""
+                # C3 记账：重试次数进摘要（UI 一眼看到「这次是重试后成的」）；
+                # 失败时必须写「仍失败」——旧实现只看 attempt>1，终态 failed 也谎称成功。
+                if phase.attempt > 1:
+                    retry_note = (
+                        f"；重试 {phase.attempt - 1} 次后成功"
+                        if status == "success"
+                        else f"；重试 {phase.attempt - 1} 次后仍失败"
+                    )
+                else:
+                    retry_note = ""
                 # C4 多目的地：镜像阶段在**主备份成功后**才跑（主仓失败就没有新快照
                 # 可复制，跑 copy 只会把上一次的旧快照再传一遍）；
                 # 镜像失败不翻转 status——主仓数据已落好，标 failed 是谎报。

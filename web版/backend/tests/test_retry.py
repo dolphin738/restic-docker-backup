@@ -187,6 +187,8 @@ async def test_retry_exhausted_keeps_failed(tmp_path, monkeypatch) -> None:
     assert final is not None
     assert final.status == "failed"
     assert fake.spawn_count == 3
+    # 终态 failed 时摘要必须写「仍失败」，不能谎称「成功」（真机截图取证）
+    assert "重试 2 次后仍失败" in (final.summary or "")
     await db.close()
 
 
