@@ -17,12 +17,19 @@ restic 的 ``keys/<id>`` 是**明文 JSON**（唯一不加密的仓库文件）�
   用户透明（原密码照常开库）；
 - ``remove`` 必须带 ``--key-hint <新 key>``：restic ``deleteKey`` 拒绝删「当前 key」，
   而新旧 key 同口令时 restic 先解哪个不确定，需强制当前 key 指向新 key；
+- **残留自愈**：若上次中性化在 ``add`` 后、``remove`` 前失败，仓库会留下
+  「1 个中性 key + 1 个暴露 key」。再次进入本函数时直接复用已存在的中性 key
+  删除暴露 key（不再 ``add``，避免越积越多），使状态收敛到「单一中性 key」；
+- ``current`` 不是仓库的持久属性：restic ``key list`` 的该字段只表示**本次列表进程**
+  用哪个 key 解开仓库（``id == repo.KeyID()``）。远端多 key 同口令时先后次序不稳定，
+  所以「暴露 key 带当前徽标」不构成「无法删除」的证据，也不是删除的判据；
 - 任何一步失败只记日志并返回 ``False``，**不抛异常**——中性化是加固步骤，不能让已成功
   的 init 反转成失败。失败时仓库仍至少有可用 key（旧 key 未删）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -38,6 +45,12 @@ NEUTRAL_KEY_HOST = "repo"
 
 # 展示用短 id 长度：与 ``restic key list`` 表格列一致（8 位是 restic 的缩略口径）
 KEY_ID_SHORT_LEN = 8
+
+# 远端（rclone/对象存储）读己写与锁释放有短时窗口：key list / key remove 各给少量重试，
+# 只对「已经发出的读」和「幂等的删」重试，绝不重试 key add（会造出重复中性 key）。
+KEY_LIST_RETRY_COUNT = 3
+KEY_REMOVE_RETRY_COUNT = 2
+KEY_RETRY_DELAY_SECONDS = 1.0
 
 # 仓库密钥身份的整体判定（只读密钥可见性端点用；也是 UI 四态的唯一依据）
 KEY_OVERALL_NEUTRALIZED = "neutralized"  # 全部 key 均为中性身份
@@ -126,6 +139,37 @@ def parse_key_list(lines: list[str]) -> list[dict[str, object]]:
     return [item for item in payload if isinstance(item, dict)]
 
 
+def _plan_neutralization(
+    keys: list[dict[str, object]],
+) -> tuple[dict[str, object], dict[str, object] | None] | None:
+    """给出要删除的暴露 key 与可复用的中性 key（``None`` = 新加）。
+
+    只接管两种可控形态：
+
+    1. 唯一 key 且非中性 —— 常规 init 直出；
+    2. 恰好「1 中性 + 1 暴露」，且中性 key 创建时间**不早于**暴露 key ——
+       上次中性化在 ``add`` 后、``remove`` 前中断的残留（时间戳同为 restic 按
+       同一 TZ 渲染的 ``YYYY-MM-DD HH:MM:SS``，字典序即时间序）。
+
+    其余多 key 形态（多个中性 / 多个暴露 / 中性 key 先于暴露 key）一律不碰——
+    那才是其它工具接入的场景，擅自删 key 会破坏别人的访问。
+    """
+    if len(keys) == 1:
+        only = keys[0]
+        return None if is_neutral_key(only) else (only, None)
+    if len(keys) == 2:
+        neutral = [item for item in keys if is_neutral_key(item)]
+        exposing = [item for item in keys if not is_neutral_key(item)]
+        if len(neutral) == 1 and len(exposing) == 1:
+            new_key, old = neutral[0], exposing[0]
+            new_created = str(new_key.get("created") or "")
+            old_created = str(old.get("created") or "")
+            # 时间戳缺失时无法证明「中性 key 是本流程后加的」→ 不碰，交人工判断。
+            if new_created and old_created and new_created >= old_created:
+                return old, new_key
+    return None
+
+
 async def neutralize_repo_key(
     restic: ResticCmd,
     *,
@@ -133,7 +177,7 @@ async def neutralize_repo_key(
     env: dict[str, str],
     password_file: str | Path,
 ) -> bool:
-    """把仓库**唯一** key 的明文身份元数据中性化（幂等）。
+    """把仓库的明文身份 key 中性化，并清理上次中断留下的残留（幂等、不抛）。
 
     Args:
         restic: 命令器（build 白名单 + 受控执行）。
@@ -143,70 +187,126 @@ async def neutralize_repo_key(
             保证新 key 与旧 key 同口令。
 
     Returns:
-        ``True`` = 实际完成「加中性 key + 删旧 key」；``False`` = 跳过（已中性化 /
-        多 key / 失败，均已记日志）。调用方无需分支处理，失败不阻塞 init 成功。
+        ``True`` = 确认仓库只剩中性 key；``False`` = 跳过 / 失败（均已记日志）。
+        调用方无需分支处理，失败不阻塞 init 成功。
     """
     password_file = str(password_file)
 
-    # 1) 读取现有 key：仅处理「唯一 key」的 init 场景，多 key 仓库不擅自删。
+    # 1) 读取现有 key；只处理「唯一暴露 key」或「上次中性化中断的 1+1 残留」。
     keys = await _list_keys(restic, env=env)
-    if len(keys) != 1:
-        logger.info("仓库 %s 有 %d 个 key，跳过中性化（仅处理唯一 key）", repo_id, len(keys))
+    plan = _plan_neutralization(keys)
+    if plan is None:
+        logger.info(
+            "仓库 %s 有 %d 个 key，跳过中性化（只处理唯一 key 或 1 中性+1 暴露的残留）",
+            repo_id,
+            len(keys),
+        )
         return False
-
-    old = keys[0]
+    old, existing_new = plan
     old_id = str(old.get("id") or "")
-    old_user = str(old.get("userName") or "")
-    old_host = str(old.get("hostName") or "")
-    if old_user == NEUTRAL_KEY_USER and old_host == NEUTRAL_KEY_HOST:
-        logger.info("仓库 %s 的密钥身份已是中性值，跳过", repo_id)
-        return False
     if not old_id:
-        logger.warning("仓库 %s 的 key 列表缺少 id，跳过中性化", repo_id)
+        logger.warning("仓库 %s 的待删除 key 缺少 id，跳过中性化", repo_id)
         return False
 
-    # 2) 添加中性 key（同口令：复用现有密码文件）
-    add_argv = restic.build(
-        "key",
-        args=WhitelistArgs(
-            json_output=False,
-            key_target="add",
-            key_user=NEUTRAL_KEY_USER,
-            key_host=NEUTRAL_KEY_HOST,
-            new_password_file=password_file,
-        ),
-    )
-    added = await restic.run_json(add_argv, env=env, timeout_seconds=KEY_OPERATION_TIMEOUT_SECONDS)
-    if added.exit_code != 0:
+    if existing_new is not None:
+        # 残留自愈：中性 key 已存在，绝不重复 add（否则每失败一次多一个 key）。
+        logger.info("仓库 %s 检测到上次中性化残留的中性 key，直接清理旧 key", repo_id)
+        new_key = existing_new
+    else:
+        # 2) 添加中性 key（同口令：复用现有密码文件）
+        add_argv = restic.build(
+            "key",
+            args=WhitelistArgs(
+                json_output=False,
+                key_target="add",
+                key_user=NEUTRAL_KEY_USER,
+                key_host=NEUTRAL_KEY_HOST,
+                new_password_file=password_file,
+            ),
+        )
+        added = await restic.run_json(add_argv, env=env, timeout_seconds=KEY_OPERATION_TIMEOUT_SECONDS)
+        if added.exit_code != 0:
+            logger.warning(
+                "仓库 %s 添加中性 key 失败（exit=%s）：%s",
+                repo_id,
+                added.exit_code,
+                _tail(added),
+            )
+            return False
+
+        # 3) 定位新 key（按中性 userName/hostName 匹配）；远端读己写允许短暂不可见。
+        new_key = await _find_new_key(restic, env=env)
+        if new_key is None:
+            logger.warning(
+                "仓库 %s 已添加中性 key，但重试 %d 次仍未在 key list 中定位到"
+                "（旧 key 保留，下次进入本函数会按残留形态自愈）",
+                repo_id,
+                KEY_LIST_RETRY_COUNT,
+            )
+            return False
+    new_id = str(new_key.get("id") or "")
+    if not new_id:
+        logger.warning("仓库 %s 的中性 key 缺少 id，跳过删旧 key", repo_id)
+        return False
+
+    # 4) 删旧 key：--key-hint 强制以新 key 为本次会话 key，否则 restic 拒绝删当前 key。
+    #    restic 自带保护：提示 key 解不开时不会删成，仓库仍可由其余 key 打开。
+    if not await _remove_old_key(restic, env=env, repo_id=repo_id, old_id=old_id, new_id=new_id):
+        return False
+
+    # 5) 复查：退出码 0 也确认旧 key 已从列表消失（远端一致性 / 并发写入兜底）。
+    #    读不到任何 key（列表失败/空表）与「旧 key 仍在」同样按未完成处理——
+    #    不能为了报成功而把读不到当成已删除；调用方忽略返回值，故绝不翻转 init 终态。
+    verify = await _list_keys(restic, env=env)
+    if not verify or any(str(item.get("id") or "") == old_id for item in verify):
+        reason = (
+            "复查 key list 失败或读不到任何 key"
+            if not verify
+            else f"复查仍能看到 {old_id[:KEY_ID_SHORT_LEN]}"
+        )
         logger.warning(
-            "仓库 %s 添加中性 key 失败（exit=%s）：%s",
+            "仓库 %s 删除旧 key 后复查未完成（%s），本次按未完成处理（仓库可读性不受影响）",
             repo_id,
-            added.exit_code,
-            _tail(added),
+            reason,
         )
         return False
 
-    # 3) 定位新 key（按中性 userName/hostName 匹配）
-    fresh = await _list_keys(restic, env=env)
-    new_key = next(
-        (
-            item
-            for item in fresh
-            if str(item.get("userName") or "") == NEUTRAL_KEY_USER
-            and str(item.get("hostName") or "") == NEUTRAL_KEY_HOST
-            and str(item.get("id") or "")
-        ),
-        None,
+    logger.info(
+        "仓库 %s 的密钥身份已中性化（user=%s host=%s）", repo_id, NEUTRAL_KEY_USER, NEUTRAL_KEY_HOST
     )
-    if new_key is None:
-        logger.warning(
-            "仓库 %s 已添加中性 key，但在 key list 中未定位到（旧 key 保留，功能不受影响）",
-            repo_id,
-        )
-        return False
-    new_id = str(new_key["id"])
+    return True
 
-    # 4) 删旧 key：--key-hint 强制以新 key 为「当前 key」，否则 restic 拒绝删当前 key。
+
+async def _find_new_key(
+    restic: ResticCmd, *, env: dict[str, str]
+) -> dict[str, object] | None:
+    """按中性身份定位新 key；远端读己写窗口内重试（只读命令，重试无副作用）。"""
+    for attempt in range(KEY_LIST_RETRY_COUNT):
+        fresh = await _list_keys(restic, env=env)
+        found = next(
+            (
+                item
+                for item in fresh
+                if is_neutral_key(item) and str(item.get("id") or "")
+            ),
+            None,
+        )
+        if found is not None:
+            return found
+        if attempt + 1 < KEY_LIST_RETRY_COUNT:
+            await asyncio.sleep(KEY_RETRY_DELAY_SECONDS)
+    return None
+
+
+async def _remove_old_key(
+    restic: ResticCmd,
+    *,
+    env: dict[str, str],
+    repo_id: str,
+    old_id: str,
+    new_id: str,
+) -> bool:
+    """带 ``--key-hint`` 删除旧 key，瞬时失败重试一次；任何失败都保留旧 key。"""
     remove_argv = restic.build(
         "key",
         args=WhitelistArgs(
@@ -216,22 +316,23 @@ async def neutralize_repo_key(
             key_hint=new_id,
         ),
     )
-    removed = await restic.run_json(
-        remove_argv, env=env, timeout_seconds=KEY_OPERATION_TIMEOUT_SECONDS
-    )
-    if removed.exit_code != 0:
+    for attempt in range(KEY_REMOVE_RETRY_COUNT):
+        removed = await restic.run_json(
+            remove_argv, env=env, timeout_seconds=KEY_OPERATION_TIMEOUT_SECONDS
+        )
+        if removed.exit_code == 0:
+            return True
         logger.warning(
-            "仓库 %s 删除旧 key 失败（exit=%s，旧 key 保留、中性 key 已生效）：%s",
+            "仓库 %s 删除旧 key 失败（第 %d/%d 次，exit=%s，旧 key 保留）：%s",
             repo_id,
+            attempt + 1,
+            KEY_REMOVE_RETRY_COUNT,
             removed.exit_code,
             _tail(removed),
         )
-        return False
-
-    logger.info(
-        "仓库 %s 的密钥身份已中性化（user=%s host=%s）", repo_id, NEUTRAL_KEY_USER, NEUTRAL_KEY_HOST
-    )
-    return True
+        if attempt + 1 < KEY_REMOVE_RETRY_COUNT:
+            await asyncio.sleep(KEY_RETRY_DELAY_SECONDS)
+    return False
 
 
 async def _list_keys(restic: ResticCmd, *, env: dict[str, str]) -> list[dict[str, object]]:

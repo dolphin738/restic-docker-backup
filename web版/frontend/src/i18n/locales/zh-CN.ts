@@ -976,7 +976,7 @@ export default {
     keysHintNeutralized: '该仓库的密钥身份不暴露真实机器名与账号（云端仅见此中性标注）。',
     keysHintExposing:
       '该身份随密钥文件明文存放于仓库，云端可见；建议重建仓库或按安全基线补齐中性化。',
-    keysHintMixed: '中性化只处理唯一密钥；多密钥仓库会被跳过，避免破坏其它工具的访问。',
+    keysHintMixed: '上次中性化中断留下的「1 中性 + 1 暴露」会在再次初始化或重建时自动清理；其它多密钥形态会被跳过，避免破坏其它工具的访问。',
     keysProbeFailed: '密钥信息读取失败：{reason}',
     colCreated: '创建时间',
     setCurrent: '设为当前',

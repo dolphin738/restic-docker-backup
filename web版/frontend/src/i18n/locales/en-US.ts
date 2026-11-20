@@ -939,7 +939,7 @@ export default {
     keysHintExposing:
       'The identity is stored in plaintext in the repository key file and is visible to cloud storage. Rebuild the repository or apply key neutralization.',
     keysHintMixed:
-      'Neutralization only handles a single key; repositories with multiple keys are skipped to avoid breaking other tools.',
+      'An interrupted neutralization leaving one neutral and one exposed key is cleaned up on the next init or rebuild. Other multi-key layouts are left untouched to avoid breaking other tools.',
     keysProbeFailed: 'Failed to read key info: {reason}',
     save: 'Save config',
     saved: 'Config saved',

@@ -108,7 +108,7 @@ describe('KeyIdentity', () => {
     wrapper.unmount()
   })
 
-  it('多密钥（混合）：两条都列出，并说明多密钥会跳过中性化', async () => {
+  it('多密钥（混合）：两条都列出，并说明残留可自愈、其它多密钥会跳过', async () => {
     mocks.payload = makePayload('mixed', [NEUTRAL_KEY, REAL_KEY])
     const wrapper = await mountKeys()
 
@@ -116,7 +116,8 @@ describe('KeyIdentity', () => {
     expect(text).toContain('混合（2 个密钥）')
     expect(text).toContain('svc-backup @ repo')
     expect(text).toContain('root @ Wien-laptop')
-    expect(text).toContain('多密钥仓库会被跳过')
+    expect(text).toContain('自动清理')
+    expect(text).toContain('其它多密钥形态会被跳过')
 
     wrapper.unmount()
   })
