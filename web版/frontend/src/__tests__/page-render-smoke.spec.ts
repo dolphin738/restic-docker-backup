@@ -435,7 +435,11 @@ describe('仓库页「目标位置」列表（对齐 Duplicati）', () => {
     w.unmount()
   })
 
-  it('编辑态：管理 s3 仓库 → 渲染该类型字段（服务器地址 + Bucket + 文件夹路径）且 URL 解析回填、凭据组为该类型', async () => {
+  // 2026-11-20 CI（cnb-1is-1k7s3nl1j）84 worker 并发争用：本用例与下方方言回归用例
+  // 同时撞 15s 上限超时；同一 commit 在 cnb-h4t/cnb-o5n 两轮（415–564ms worker 启动）
+  // 全绿，故障轮 worker 启动 2.31s、该文件 92s（单跑 7.5s）。属环境争用而非渲染回归，
+  // 故只给这两条重型用例单独放宽超时，不改 vite.config.ts 全局 testTimeout、不删断言。
+  it('编辑态：管理 s3 仓库 → 渲染该类型字段（服务器地址 + Bucket + 文件夹路径）且 URL 解析回填、凭据组为该类型', { timeout: 30_000 }, async () => {
     const w = mountPage(RepoPage)
     await flushPromises()
 
@@ -463,9 +467,10 @@ describe('仓库页「目标位置」列表（对齐 Duplicati）', () => {
     w.unmount()
   })
 
-  // 单跑约 2.5s；全量并行时排到 5.4s 撞默认 5s 上限（2026-11-12 连续两轮全量复现），
-  // 与业务无关的渲染量导致的超时，故给这一条单独放宽。
-  it('s3 URL 方言回归：restic 斜杠各形态解析回填；canonical 形态组译往返非脏', { timeout: 15000 }, async () => {
+  // 单跑约 1.1–1.2s；全量并行时受 worker 资源争用拖慢（2026-11-12 撞默认 5s、
+  // 2026-11-20 cnb-1is-1k7s3nl1j 撞 15s，同一 commit 另两轮全绿）。与业务无关的
+  // 渲染/定时器耗时，故只给这一条单独放宽超时，不改全局 testTimeout、不删断言。
+  it('s3 URL 方言回归：restic 斜杠各形态解析回填；canonical 形态组译往返非脏', { timeout: 30_000 }, async () => {
     // 形态逐一核验自 restic 0.19.1 s3 ParseConfig（2026-10-19）：
     //   s3:host[:port]/bucket[/prefix] 裸 endpoint（https）
     //   s3://host/bucket[/prefix]      与上一行同代码路径，语义等价
