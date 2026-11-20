@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+**未发布 · 新增「契约计数 ↔ 测试断言」CI 门禁（2026-11-21，源于 schemas 128→130 漏网事故）**
+
+> 事故链：并发改动把契约 `schemas` 从 128 增到 130（`NotifyTestRequest`），而 `test_site_restore_v2_api.py` 里写死的 `== 129` 没跟改；提交前只跑了 ruff / 红线 / 契约重生，**没重跑 pytest**，于是这条红一路漏到推送之后，靠补丁 `f9776c7` 才修。pytest 本可捕获，但它在全量末尾（~8 min）才报，且**断言被整段删掉时反而全绿**——「删断言修红」无人拦。
+
+- **新脚本** `web版/scripts/check_contract_counts.py`：读代码真值（`create_app().openapi()` / `constants.ERROR_STATUS` / `repo_type.REPO_URL_PREFIXES`），正则扫 `backend/tests/**/*.py` 里的 `assert len(...) == N`，逐项比对并直接给 file:line 与修法。四项：`openapi.paths`(83) / `openapi.schemas`(130) / `constants.ERROR_STATUS`(34) / `repo_type.REPO_URL_PREFIXES`(7)，当前 **11 处断言全一致**。反向护栏：某类断言一条都找不到即失败（判「断言缺失」），正则锚 `^\s*assert` 以免被 `#` 注释掉的断言蒙混。
+- **CI**：`.cnb.yml` backend-verify 在 `ruff` 与 `pytest` 之间插 `contract-counts` 阶段（`uv run --no-sync python ../scripts/check_contract_counts.py`），秒级失败，省一轮全量。
+- **不做的事**：不提供 `--fix` 自动改数字——数字必须人改，避免「用脚本把断言刷绿」。
+- **定位**：不替代 pytest（管语义/行为）与 `test_api_contract_sync.py`（管 committed `openapi.json` 是否落后于代码），只管「计数数字 ↔ 断言」这一种漂移。
+- **验证**：正常态 exit 0（4 项 / 11 处断言）；临时把 schemas 断言改成 129 + 注释掉 paths 断言 → exit 1 且分别报「不一致（含行号）」与「断言缺失」；还原后 exit 0。文档同步：架构 §10.2 + 版本 v1.31、`AGENTS.md` 命令段。
+
 **未发布 · 通知补「来源实例标签」+ 修 Webhook 占位清单被 i18n 吃掉（2026-11-20，owner 真机反馈「收到通知分不清是哪台主机」）**
 
 > 多台机器共用一个 webhook / MeoW / SMTP 渠道时，通知本身没有来源信息。本批补实例标签（R-018 增补，**不新增需求编号**），并顺带修掉一个长期存在、此前没人报的文案 bug：模板占位清单在页面上其实一直是空的。
