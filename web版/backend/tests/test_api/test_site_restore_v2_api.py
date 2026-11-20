@@ -66,7 +66,8 @@ def test_openapi_contains_only_v2_paths():
     paths = spec["paths"]
     assert len(paths) == 83  # 2026-11-14：E36b / E72 整体下架（M3 基线 85 → 83）
     # 删 3 个 Config* 模型（131 → 128）；A2/E5 Q5：RepoType 进契约（128 → 129）
-    assert len(spec["components"]["schemas"]) == 129
+    # 2026-11-21：notify/test 单渠道测试新增请求模型 NotifyTestRequest（129 → 130）
+    assert len(spec["components"]["schemas"]) == 130
     assert all(path in paths for path in _V2_PATHS)
     # 旧 A 级端点随 W8 下线（代码上不存在第二条恢复路径）
     assert "/api/site-backup/inspect" not in paths
