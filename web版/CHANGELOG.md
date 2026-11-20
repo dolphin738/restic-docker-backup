@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+**未发布 · 通知补「来源实例标签」+ 修 Webhook 占位清单被 i18n 吃掉（2026-11-20，owner 真机反馈「收到通知分不清是哪台主机」）**
+
+> 多台机器共用一个 webhook / MeoW / SMTP 渠道时，通知本身没有来源信息。本批补实例标签（R-018 增补，**不新增需求编号**），并顺带修掉一个长期存在、此前没人报的文案 bug：模板占位清单在页面上其实一直是空的。
+
+- **后端**：`notify.instance_name` 走既有 E23（三态：空串=清除）+ 新增 `resolve_instance_name()` 回退链 **界面 → env `NOTIFY_INSTANCE_NAME` → `socket.gethostname()`**（`constants.py:375-379`、`notifier.py:129-153`）；`_render()` 标题改 `restic-web[{instance}]：{类型}任务成功/失败`、正文加「来源：{instance}」行、**测试消息同口径**；`instance` 进 `_SAFE_VARIABLES`——它不是凭据，`redact=true` 时仍发真实值（其余敏感变量照旧清空）。
+- **前端**：通知页「全局告警规则」增「实例名称」输入（hint 写明三段回退链 + 标题会带 `[实例名]`）；Webhook 模板字段下**新增常驻占位清单**（`n-input` 下方 `n-text` + 7 个 `<code>`）。
+- **顺带修复（真 bug，非本次引入）**：原 `templatePlaceholder` 把 `{task_name}` 等直接写进 i18n 消息，vue-i18n 把它们当**命名插值**、未传参时渲染成空串——实测 `t('notify.templatePlaceholder')` 返回 `"支持 / 等占位"`，用户看到的是「支持 ////等占位」。现改为**模板字面量渲染**（不经 i18n 消息编译），并在 `notify-page.spec.ts` 加回归：断言渲染出的 `.notify__code` 文本含 `{task_name}` 与 `{instance}`。
+- **文档（本次补齐的正是「设置方法放在哪」）**：架构 §5.1 E23 / §5.4 配置键表 / 设置页说明三处 2026-11-20 已同步；本批补**用户侧落点**——《部署指南》§7.2 新增「通知来源实例名（多台机器共用一个渠道时必配）」、《compose配置说明》新增 **§2.5**（`NOTIFY_INSTANCE_NAME`，并写清与 §2.1 的相反优先级：这里界面优先、env 只兜底）、`Web版PRD.md` R-018 行与版本 **v1.21 → v1.22**、`RELEASE_NOTES.md` 升级要点增一条。
+- **验证**：`pytest tests/test_notifier.py tests/test_api/test_notify.py` **40 passed**；`vitest src/__tests__/notify-page.spec.ts` **14 passed**；`vue-tsc --noEmit` **0 error**。契约零改动（仍 paths 83 / schemas 129 / ops 94，`instance_name` 早在上一批已进契约）。
+
 **未发布 · 依赖全量升级至最新稳定版 + 构建阶段 Node 22 → 26（2026-11-19，owner 指令「都用最新稳定版发布」）**
 
 > 前端 14 个包 / 后端 9 个包 / 构建镜像 Node 全部升到当前最新稳定版。**唯一例外 TypeScript 停在 6.0.3**：TS 7 是编译器原生重写版，移除了 `./lib/tsc` 导出，`vue-tsc@3.3.14` 依赖的 `@volar/typescript@2.4.31`（当前最新）peer 仍硬写 `typescript <7`——上游生态未跟上，不是配置问题。前端 5 个 major（vue-router 5 / pinia 4 / vue-i18n 11 / vueuse 15 / vite 8）**零业务代码改动**通过全量回归。

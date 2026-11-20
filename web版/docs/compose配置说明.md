@@ -90,6 +90,18 @@
 | `- /mnt/backup/restic-repo:/repo` | 不开 | **仅"本地路径仓库"需要**：restic 跑在容器内只认容器路径，UI 仓库地址填 `/repo`（或子目录），首次先跑 init。对象存储后端可整行不加 |
 | `- ./ssh/id_ed25519:/root/.ssh/id_ed25519:ro`<br>`- ./ssh/known_hosts:/root/.ssh/known_hosts:ro` | 不开 | **仅 sftp 后端需要**：私钥 0600 且属主匹配运行用户（root 档挂 `/root/.ssh`，nonRoot 档 `/home/backup/.ssh`）；known_hosts 预先 `ssh-keyscan` 生成，否则首次 host key 确认非交互失败 |
 
+### 2.5 通知来源实例名（多台机器共用一个渠道时必配，2026-11-20）
+
+| env 名 | 默认 | 作用 / 何时加 |
+| --- | --- | --- |
+| `NOTIFY_INSTANCE_NAME` | 空（回落到主机名） | 通知标题与正文里的来源标识，如 `nas-01`。多台机器推同一个 webhook / 同一部手机 / 同一个收件箱时，不设就分不清是哪台发的 |
+
+- **优先级：界面 > env > 主机名**。界面「通知设置-全局告警规则-实例名称」（config 键 `notify.instance_name`）优先；界面留空才读 `NOTIFY_INSTANCE_NAME`；两者都空回落到容器主机名（通常是容器 ID，**重建会变**，别当长期标识）。
+- 与 §2.1 的区别：那里 env **覆盖**界面并置灰输入；这里**界面优先**、env 只兜底（`resolve_instance_name()` 的固定顺序，暂不支持 env 反压界面）。
+- **自建 webhook 模板**可用占位 `{instance}`，例：`{"text": "[{instance}] {status}：{file_count} 文件"}`。该标签不是凭据，`redact` 开启时仍发真实值（其余敏感变量照旧清空）。
+- 验证：通知页点「发送测试」，标题应形如 `restic-web[nas-01]：备份任务成功`。详见《部署指南.md》§7.2。
+- 依据：`backend/app/constants.py:375-379`、`backend/app/services/notifier.py:129-153`、架构 §5.1 E23。
+
 ---
 
 ## 3. 上线前配置核对清单（对应发布审查报告 §1.4）
