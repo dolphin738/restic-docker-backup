@@ -27,6 +27,12 @@ pnpm run build                     # 类型检查 + 构建
 # 红线机器校验（规范 §3.1 的可执行断言：各红线 grep + 双文档编号锚点一致性）
 bash scripts/verify_redlines.sh
 
+# 契约计数 ↔ 测试断言一致性（CI 同款；秒级失败，别等 8 分钟全量 pytest）
+# 比对 openapi.paths / openapi.schemas / ERROR_STATUS / REPO_URL_PREFIXES 的真值与测试里写死的数字；
+# 断言被整段删除也会红（防「删断言修红」）
+backend/.venv/Scripts/python.exe scripts/check_contract_counts.py   # Windows
+backend/.venv-linux/bin/python  scripts/check_contract_counts.py    # WSL
+
 # 本机开发启动（Windows 关键纪律，见架构文档 §7.10）
 pwsh dev-scripts/dev.ps1            # 菜单式；restart backend 已内置 --loop none
 # 裸命令等价写法（缺 --loop none 即踩坑）：

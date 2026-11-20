@@ -33,6 +33,12 @@
           script: cd web版/backend && uv sync --frozen --extra dev
         - name: ruff
           script: cd web版/backend && uv run --no-sync ruff check app tests
+        # 契约计数 ↔ 测试硬编码断言一致性（scripts/check_contract_counts.py）：
+        # 2026-11-21 事故——并发改动把 schemas 128→130 而断言仍写 129，提交前只跑
+        # ruff/契约重生没重跑 pytest，一路漏到推送后。此处在 pytest 之前失败：省一轮
+        # 全量（~8 min），并额外拦「删断言修红」——某类断言一条都没有即视为违规。
+        - name: contract-counts
+          script: cd web版/backend && uv run --no-sync python ../scripts/check_contract_counts.py
         - name: pytest
           script: cd web版/backend && uv run --no-sync pytest -q
 
