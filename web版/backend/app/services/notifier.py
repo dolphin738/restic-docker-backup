@@ -475,14 +475,28 @@ class Notifier:
         except Exception:  # noqa: BLE001 - 通知绝不影响任务链路
             logger.warning("任务终态通知失败（job=%s）", getattr(job, "id", "?"), exc_info=True)
 
-    async def send_test(self) -> tuple[bool, int, list[ChannelResult], str | None]:
-        """E24 测试消息：向全部已配置渠道各发一条，逐渠道回结果。
+    async def send_test(
+        self, channels: list[str] | None = None
+    ) -> tuple[bool, int, list[ChannelResult], str | None]:
+        """E24 测试消息：向指定渠道（缺省 = 全部已配置）各发一条，逐渠道回结果。
+
+        Args:
+            channels: 渠道名白名单子集（healthchecks / webhook / meow / mail）；
+                None / 空列表 = 向全部已配置渠道发送（兼容旧调用与「测试全部」入口）。
+                单渠道测试由 API 层白名单校验后传入，未知渠道名在此只会导致无匹配结果。
 
         Returns:
-            (整体 ok, 耗时 ms, 逐渠道结果, 整体失败原因)；未配置任何渠道 → ok=False + 原因。
+            (整体 ok, 耗时 ms, 逐渠道结果, 整体失败原因)；所选渠道一个都未配置时
+            ok=False + 可操作原因（含所选渠道名，避免用户不知道测的是哪个）。
         """
         started = time.monotonic()
         results: list[ChannelResult] = []
+        selected: set[str] | None = set(channels) if channels else None
+
+        def want(name: str) -> bool:
+            """本次测试是否包含该渠道（selected=None = 全部，与前端「测试全部」同口径）。"""
+            return selected is None or name in selected
+
         instance = resolve_instance_name(await self._config.get_value(KEY_INSTANCE_NAME))
         title = f"restic-web[{instance}] 通知测试"
         # 正文保留既有首行（测试消息本意），追加来源行——收件人一眼看出是哪台主机发的
@@ -496,13 +510,13 @@ class Notifier:
         meow_nickname = ((await self._config.get_value(KEY_MEOW_NICKNAME)) or "").strip()
         mail = await self._load_mail()
 
-        if healthchecks_url:
+        if healthchecks_url and want("healthchecks"):
             try:
                 await self._ping(healthchecks_url.rstrip("/"))
                 results.append(ChannelResult(channel="healthchecks", ok=True))
             except Exception as exc:  # noqa: BLE001 - 逐渠道明示失败
                 results.append(ChannelResult(channel="healthchecks", ok=False, reason=str(exc)[:200]))
-        if webhook_url:
+        if webhook_url and want("webhook"):
             try:
                 await self._send_webhook(
                     url=webhook_url, title=title, content=content, redact=True,
@@ -511,7 +525,7 @@ class Notifier:
                 results.append(ChannelResult(channel="webhook", ok=True))
             except Exception as exc:  # noqa: BLE001
                 results.append(ChannelResult(channel="webhook", ok=False, reason=str(exc)[:200]))
-        if meow_nickname:
+        if meow_nickname and want("meow"):
             style = await self._load_meow_style()
             try:
                 await self._send_meow(
@@ -522,7 +536,7 @@ class Notifier:
                 results.append(ChannelResult(channel="meow", ok=True))
             except Exception as exc:  # noqa: BLE001
                 results.append(ChannelResult(channel="meow", ok=False, reason=str(exc)[:200]))
-        if mail is not None:
+        if mail is not None and want("mail"):
             # 逐渠道显式：邮件失败（服务器拒收/认证失败）必须带着原因回到 UI，禁止静默
             try:
                 await self._send_mail(mail, title=title, content=content)
@@ -532,12 +546,11 @@ class Notifier:
 
         latency_ms = int((time.monotonic() - started) * 1000)
         if not results:
-            return (
-                False,
-                latency_ms,
-                results,
-                "未配置任何通知渠道（请先填写 healthchecks / webhook / MeoW / 邮件任一）",
-            )
+            if selected is None:
+                reason = "未配置任何通知渠道（请先填写 healthchecks / webhook / MeoW / 邮件任一）"
+            else:
+                reason = f"所选渠道（{', '.join(sorted(selected))}）尚未配置：请先在上方填写并保存该渠道"
+            return False, latency_ms, results, reason
         ok = all(item.ok for item in results)
         reason = None if ok else "；".join(
             f"{item.channel}: {item.reason}" for item in results if not item.ok

@@ -79,6 +79,7 @@ from app.schemas.api_schemas import (
     NotifyConfigPatch,
     NotifyConfigResponse,
     NotifyTestChannel,
+    NotifyTestRequest,
     NotifyTestResponse,
     OkResponse,
     PrunePreviewResponse,
@@ -964,16 +965,21 @@ async def put_notify(
 )
 async def test_notify(
     request: Request,
+    payload: NotifyTestRequest | None = None,
     session: SessionContext = Depends(require_session),
 ) -> NotifyTestResponse:
-    """向全部已配置渠道发测试消息，逐渠道回结果（失败必须带原因，禁止静默）。"""
+    """向指定渠道（缺省 = 全部已配置）发测试消息，逐渠道回结果（失败必带原因）。
+
+    ``channel`` 非法值由 pydantic 白名单 422 拒绝；审计只记渠道名（非凭据）。
+    """
     del session
     notifier: Notifier = request.app.state.notifier
-    ok, latency_ms, results, reason = await notifier.send_test()
+    channel = payload.channel if payload else None
+    ok, latency_ms, results, reason = await notifier.send_test([channel] if channel else None)
     await request.app.state.audit.record(
         AUDIT_NOTIFY_TEST,
         target="notify",
-        detail={"ok": ok, "channels": [item.channel for item in results]},
+        detail={"ok": ok, "channels": [item.channel for item in results], "channel": channel},
         result="ok" if ok else "failed",
     )
     return NotifyTestResponse(

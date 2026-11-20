@@ -43,6 +43,9 @@ T = TypeVar("T")
 MailSecurity = Literal["none", "starttls", "tls"]
 # MeoW 消息显示类型（字面量白名单，与 constants.MEOW_MSG_TYPES 同源）
 MeowMsgType = Literal["text", "html"]
+# E24 测试消息渠道白名单（与 Notifier 四渠道同口径；非法值由 pydantic 直接 422，
+# 不把未知渠道名透传到 notifier）
+NotifyChannel = Literal["healthchecks", "webhook", "meow", "mail"]
 # MeoW 套餐等级（决定本地限流档位：free 守 API §5.8 限频，premium/lifetime 只守日总量）
 MeowPlan = Literal["free", "premium", "lifetime"]
 
@@ -815,6 +818,15 @@ class NotifyConfigPatch(_Base):
     mail_to: str | None = Field(default=None, max_length=2000)
     mail_security: MailSecurity | None = None
     mail_redact: bool | None = None
+
+
+class NotifyTestRequest(_Base):
+    """E24 测试消息请求：channel 省略/null = 测全部已配置渠道（兼容原行为）。
+
+    指定渠道时必须通过 :data:`NotifyChannel` 白名单，非法值由 pydantic 直接 422。
+    """
+
+    channel: NotifyChannel | None = Field(default=None, description="只测该渠道；省略 = 全部")
 
 
 class NotifyTestChannel(_Base):
