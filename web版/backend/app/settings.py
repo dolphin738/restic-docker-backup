@@ -17,6 +17,7 @@ from app.constants import (
     DEFAULT_RESTORE_ROOT,
     DEFAULT_SOURCES_ROOT,
     DEPLOY_MODE_AUTO,
+    SITE_BACKUP_OUTPUT_DIRNAME,
     SITE_PACK_BLOCK_MAX_BYTES,
     SITE_PACK_MAX_BYTES,
     SITE_PACK_STAGE_TTL_SECONDS,
@@ -107,6 +108,8 @@ class Settings(BaseSettings):
     # 单包与单块体积上限（字节）；块明文超限按 seq 切分。
     site_pack_max_bytes: int = SITE_PACK_MAX_BYTES
     site_pack_block_max_bytes: int = SITE_PACK_BLOCK_MAX_BYTES
+    # 全站备份包落盘目录；留空 = <data_dir>/site-backups（S1：路径字面量唯一出处）
+    site_backup_output_dir: str | None = None
 
     # ---- 派生属性 ----
     @property
@@ -134,6 +137,13 @@ class Settings(BaseSettings):
         """审计归档目录（/data/audit/archive，R-020 裁决3：压缩归档落盘处；
         S1：路径字面量唯一出处）。DB 配置键 ``retention.audit_archive_dir`` 可覆盖。"""
         return Path(self.data_dir) / "audit" / "archive"
+
+    @property
+    def site_backup_output_path(self) -> Path:
+        """全站备份包落盘目录（可选 env 覆盖，缺省 <data_dir>/site-backups）。"""
+        return Path(self.site_backup_output_dir) if self.site_backup_output_dir else (
+            Path(self.data_dir) / SITE_BACKUP_OUTPUT_DIRNAME
+        )
 
     @property
     def browse_root(self) -> str:

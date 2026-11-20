@@ -608,3 +608,8 @@ SITE_PLAN_TTL_SECONDS = 900               # plan 有效期 = DEK 驻内存生命
 SITE_PACK_MAX_BYTES = 64 * 1024 * 1024   # 64 MiB：单包硬上限
 SITE_PACK_BLOCK_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB：单块明文切分阈值
 SITE_PLAN_WARN_REMAINING_SECONDS = 120   # plan 剩余多少秒起「即将过期」预警
+
+# ADR 0005：全站备份包落盘目录名（相对 <data_dir>；env SITE_BACKUP_OUTPUT_DIR 可整体覆盖）
+SITE_BACKUP_OUTPUT_DIRNAME = "site-backups"
+# 第二轮 Q1-B：DB 配置键覆盖落盘目录（空 = 回落 settings/env）；写侧按 S1 白名单校验
+SITE_BACKUP_OUTPUT_DIR_KEY = "site.backup_output_dir"

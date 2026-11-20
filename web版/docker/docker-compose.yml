@@ -16,6 +16,7 @@ services:
       SSE_HEARTBEAT_SECONDS: "15"
       RCLONE_CONFIG: /etc/rclone/rclone.conf
       PASSFILE_ROOT: /repos
+      SITE_BACKUP_OUTPUT_DIR: /data/site-backups  # v1.32 全站「备份」包落盘目录（只留最新一份）
     volumes:
       - ${SOURCES_DIR:-./sources}:/sources:rw
       - /restore:/restore

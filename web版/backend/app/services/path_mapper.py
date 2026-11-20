@@ -6,7 +6,9 @@ UI 全程展示**剥掉前缀**的原路径（`/etc/nginx`），存储层恒带�
 
 from __future__ import annotations
 
+import os
 import posixpath
+from pathlib import Path
 
 from app.errors import PathOutOfPrefixError
 from app.services.deploy_mode import host_deny_prefixes
@@ -228,6 +230,61 @@ def inplace_restore_allowed_prefixes(settings: Settings | None = None) -> tuple[
 def browse_allowed_prefixes(settings: Settings | None = None) -> tuple[str, ...]:
     """E05/E33 浏览允许的前缀：与备份源同源（见 :func:`source_allowed_prefixes`）。"""
     return source_allowed_prefixes(settings)
+
+
+# ---------------------------------------------------------------- Q1-B 备份输出目录
+
+
+def backup_output_allowed_prefixes(settings: Settings | None = None) -> tuple[str, ...]:
+    """第二轮 Q1-B：全站备份输出目录白名单前缀（由部署形态派生，S1 单一事实源）。
+
+    docker -> (settings.data_dir,)：容器内只有数据卷可持久挂载，备份包必须落其中；
+    host   -> (settings.browse_root,) = ("/",)：进程可见主机整棵文件系统，
+             安全边界由 host_deny_prefixes 承担（仓库/应用数据/密码文件目录
+             不可作为输出，与备份源同一口径）。
+
+    本函数不出现任何路径字面量——全部从 settings / deploy_mode 派生。
+    """
+    resolved = settings or get_settings()
+    if resolved.browse_root == "/":
+        return (resolved.browse_root,)
+    return (resolved.data_dir,)
+
+
+def validate_backup_output_dir(raw: str, settings: Settings | None = None) -> str:
+    """校验 E07 写入的 site.backup_output_dir，返回规范化绝对路径。
+
+    规范化用平台原生 os.path（Windows 开发机上 data_dir 可能是盘符路径，
+    posixpath 会把 C:\... 误判为相对路径）；前缀与 deny 全派生，无字面量。
+
+    Raises:
+        PathValidationError: 空值 / 越出白名单 / 落在 host deny 前缀内。
+    """
+    resolved = settings or get_settings()
+    if not raw or not raw.strip():
+        raise PathValidationError("备份输出目录不能为空")
+    candidate = Path(os.path.abspath(os.path.normpath(os.path.expanduser(raw.strip()))))
+    prefixes = backup_output_allowed_prefixes(resolved)
+    matched: str | None = None
+    for prefix in prefixes:
+        root = Path(os.path.normpath(prefix))
+        if candidate == root or root in candidate.parents:
+            matched = prefix
+            break
+    if matched is None:
+        raise PathValidationError(
+            f"备份输出目录 {raw!r} 不在允许的前缀范围内（{', '.join(prefixes)}）",
+            data={"path": raw, "allowed_prefixes": list(prefixes)},
+        )
+    if matched == resolved.browse_root:
+        for deny in host_deny_prefixes(resolved):
+            deny_path = Path(os.path.normpath(deny))
+            if candidate == deny_path or deny_path in candidate.parents:
+                raise PathValidationError(
+                    f"备份输出目录 {raw!r} 落在受保护区域内（{deny}）",
+                    data={"path": raw, "denied_prefix": deny},
+                )
+    return str(candidate)
 
 
 def to_container_path(

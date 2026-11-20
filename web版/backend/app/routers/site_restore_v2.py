@@ -1,9 +1,12 @@
-"""全站备份 / 恢复 v2 路由（W8，E69 / E73–E81；设计 §10.9.5 / ADR 0004）。
+"""全站备份 / 恢复 v2 路由（W8，E69 / E73–E87；设计 §10.9.5 / ADR 0004）。
 
-十一端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
+十四端点，全部 _PROTECTED（require_session + require_bootstrap_done），写方法由
 main.CSRFOriginMiddleware 统一做 Origin 同源校验：
 
 - E69 POST /api/site-backup/export            导出 v3 包（附件下载）
+- E85 POST /api/site-backup/backup            备份：导出并落盘到服务端目录（只留最新一份）
+- E86 GET  /api/site-backup/exports/{name}/download  下载落盘备份包（附件）
+- E87 GET  /api/site-backup/last-backup             最近一次备份回执（只读，刷新后恢复下载按钮）
 - E73 POST /api/site-backup/packs             上传暂存（不输口令；先判旧包）
 - E74 POST /api/site-backup/plan              同步只读预检
 - E75 POST /api/site-backup/apply             异步执行（后台任务 + run 记录）
@@ -29,18 +32,25 @@ import asyncio
 import contextlib
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.constants import AUDIT_SITE_EXPORT, AUDIT_SITE_IMPORT, REPO_PROBE_TIMEOUT_SECONDS
+from app.constants import (
+    AUDIT_SITE_EXPORT,
+    AUDIT_SITE_IMPORT,
+    REPO_PROBE_TIMEOUT_SECONDS,
+    SITE_BACKUP_OUTPUT_DIR_KEY,
+)
 from app.db.repositories.restore_repo import RUN_TERMINAL, RestoreRepo
 from app.errors import JobConflictError, NotFoundError, SitePackLegacyError, ValidationError
 from app.routers.repos_shared import PROTECTED
 from app.schemas.api_schemas import (
     SiteApplyReport,
     SiteApplyRequest,
+    SiteBackupReceipt,
     SiteEvictRequest,
     SitePackClearReport,
     SitePackExportRequest,
@@ -62,8 +72,17 @@ from app.services import (
 )
 from app.services.pack_v3 import detect_legacy
 from app.services.restic import ResticCmd
+from app.services.site_restore import ExportReport
 
 logger = logging.getLogger(__name__)
+
+
+async def _export_for_payload(app: Any, payload: SitePackExportRequest) -> ExportReport:
+    """E69 / E85 共用的导出入口：同一 payload → 同一 ExportReport（短码与审计同值）。"""
+    return await site_restore.export_site_pack(
+        app, payload.password, units=payload.units,
+        include_rclone=payload.include_rclone,
+    )
 
 router = APIRouter(prefix="/api", tags=["site-backup"])
 _PROTECTED = PROTECTED
@@ -139,10 +158,7 @@ def _assert_confirm(payload: SiteApplyRequest, entry: Any) -> None:
 )
 async def export_v3_pack(payload: SitePackExportRequest, request: Request) -> Response:
     """导出 v3 包（R-028-01/03）：短码与审计同一值；附件下载。"""
-    report = await site_restore.export_site_pack(
-        request.app, payload.password, units=payload.units,
-        include_rclone=payload.include_rclone,
-    )
+    report = await _export_for_payload(request.app, payload)
     await request.app.state.audit.record(
         AUDIT_SITE_EXPORT,
         target="site",
@@ -166,6 +182,82 @@ async def export_v3_pack(payload: SitePackExportRequest, request: Request) -> Re
             )
         },
     )
+
+
+# ---------------------------------------------------------------- 备份落盘 / 下载（ADR 0005）
+
+
+async def _resolve_backup_output(request: Request) -> Path:
+    """解析备份输出目录：Q1-B config 键优先（已写侧校验），空则回 settings/env。
+
+    仿 retention._resolve_archive_dir 的异步范式：DB 键读走单写连接，不阻塞事件循环。
+    """
+    raw = await request.app.state.config_repo.get_value(SITE_BACKUP_OUTPUT_DIR_KEY)
+    if raw and str(raw).strip():
+        return Path(str(raw).strip())
+    return request.app.state.settings.site_backup_output_path
+
+
+@router.post(
+    "/site-backup/backup",
+    response_model=SiteBackupReceipt,
+    summary="E85 全站备份：导出 v3 包并落盘（只留最新一份）",
+    dependencies=_PROTECTED,
+)
+async def backup_site(payload: SitePackExportRequest, request: Request) -> SiteBackupReceipt:
+    """导出 + 写盘 + 清理上一份；审计口径与 E69 相同（site.export）。"""
+    report = await _export_for_payload(request.app, payload)
+    out = await _resolve_backup_output(request)
+    name = await asyncio.to_thread(site_restore.write_backup, request.app.state.settings, report, out)
+    await request.app.state.audit.record(
+        AUDIT_SITE_EXPORT,
+        target="site",
+        detail={
+            "manifest_short": report.manifest_short,
+            "units": len(report.units),
+            "blocks": report.block_count,
+        },
+        result="ok",
+    )
+    logger.info("v3 全站备份已落盘：units=%s blocks=%s", len(report.units), report.block_count)
+    return SiteBackupReceipt(
+        backup_filename=name,
+        manifest_short=report.manifest_short,
+        units=len(report.units),
+        blocks=report.block_count,
+    )
+
+
+@router.get(
+    "/site-backup/exports/{name}/download",
+    response_class=Response,
+    summary="E86 下载服务端落盘的全站备份包",
+    dependencies=_PROTECTED,
+)
+async def download_site_backup(name: str, request: Request) -> Response:
+    """按服务端生成的基线文件名取包；非该形态一律 404（挡路径穿越）。"""
+    out = await _resolve_backup_output(request)
+    content = await asyncio.to_thread(site_restore.read_backup, request.app.state.settings, name, out)
+    if content is None:
+        raise NotFoundError("备份包不存在")
+    return Response(
+        content=content,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get(
+    "/site-backup/last-backup",
+    response_model=SiteBackupReceipt | None,
+    summary="E87 最近一次备份回执（只读，刷新后恢复下载按钮）",
+    dependencies=_PROTECTED,
+)
+async def get_last_backup(request: Request) -> SiteBackupReceipt | None:
+    """Q2-B：读回执 sidecar；无备份 / 损坏回 None（不凭空造下载按钮）。"""
+    out = await _resolve_backup_output(request)
+    receipt = await asyncio.to_thread(site_restore.read_last_receipt, request.app.state.settings, out)
+    return SiteBackupReceipt(**receipt) if receipt else None
 
 
 @router.get(

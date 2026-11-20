@@ -38,6 +38,8 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
+import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -983,6 +985,132 @@ async def export_site_pack(
         block_count=len(pack["blocks"]),
         raw=raw,
     )
+
+
+# ---------------------------------------------------------------- 备份落盘（ADR 0005）
+
+
+_BACKUP_NAME_RE = re.compile(r"^restic-web-site-v3-[0-9a-f]{12}\.json$")
+# Q2-B：回执 sidecar（与备份包同目录，刷新后仍在；只记文件名/短码/计数，零凭据零路径）
+BACKUP_RECEIPT_FILENAME = "receipt.json"
+
+
+def _is_backup_artifact(name: str) -> bool:
+    """仅认本模块生成的备份文件与写盘临时文件，避免误删目录里的其他文件。"""
+    if _BACKUP_NAME_RE.fullmatch(name):
+        return True
+    return name.startswith('.') and name.endswith('.tmp') and bool(
+        _BACKUP_NAME_RE.fullmatch(name[1:-4])
+    )
+
+
+def backup_filename(manifest_short: str) -> str:
+    """服务端备份文件名：与 E69 附件下载文件名同口径（清单短码 12 位）。"""
+    return f"restic-web-site-v3-{manifest_short}.json"
+
+
+def write_backup(settings: Any, report: ExportReport, out: Path | None = None) -> str:
+    """把 report.raw 原子写到备份目录，并清掉上一份（只留最新一份）。
+
+    S1：目录路径由路由解析后传入（config 键优先，回退 settings），本函数不拼路径字面量。
+    旧文件是生成物而非用户数据（ADR 0005 Q3），清理不新增审计动作。
+    Q2-B：同步写一份 receipt.json（sidecar），供 E87 刷新后恢复下载按钮。
+    """
+    target = out if out is not None else settings.site_backup_output_path
+    target.mkdir(parents=True, exist_ok=True)
+    name = backup_filename(report.manifest_short)
+    tmp = target / f".{name}.tmp"
+    tmp.write_bytes(report.raw)
+    tmp.replace(target / name)
+    for path in target.iterdir():
+        if path.is_file() and path.name != name and _is_backup_artifact(path.name):
+            path.unlink()
+    # 回执只记计数与短码：S3 零口令、零包体、零目录路径
+    receipt = {
+        "backup_filename": name,
+        "manifest_short": report.manifest_short,
+        "units": len(report.units),
+        "blocks": report.block_count,
+    }
+    receipt_tmp = target / f".{BACKUP_RECEIPT_FILENAME}.tmp"
+    receipt_tmp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    receipt_tmp.replace(target / BACKUP_RECEIPT_FILENAME)
+    return name
+
+
+def read_backup(settings: Any, name: str, out: Path | None = None) -> bytes | None:
+    """按服务端生成的基线文件名读备份；拒绝一切非该形态的名字（含路径穿越）。"""
+    if not _BACKUP_NAME_RE.fullmatch(name):
+        return None
+    target = out if out is not None else settings.site_backup_output_path
+    try:
+        return (target / name).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def read_last_receipt(settings: Any, out: Path | None = None) -> dict[str, Any] | None:
+    """读 Q2-B 回执 sidecar；未备份过或文件损坏时返回 None（不凭空造下载按钮）。"""
+    target = out if out is not None else settings.site_backup_output_path
+    try:
+        data = json.loads((target / BACKUP_RECEIPT_FILENAME).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    # 兼容旧版落盘的 "name" key（v1.34 前）：字段名改 backup_filename 后仍能恢复下载按钮。
+    if not isinstance(data, dict):
+        return None
+    filename = data.get("backup_filename", data.get("name", ""))
+    if not _BACKUP_NAME_RE.fullmatch(str(filename)):
+        return None
+    data["backup_filename"] = filename
+    data.pop("name", None)  # 旧 key 必须去掉：SiteBackupReceipt 是 extra_forbidden，残留会 500
+    # 字段齐全且类型正确才算有效回执；缺字段/错类型一律回 None，
+    # 避免路由 SiteBackupReceipt(**receipt) 抛 500（Q2-B 健壮性）。
+    if not isinstance(data.get("manifest_short"), str):
+        return None
+    for key in ("units", "blocks"):
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+    # 多余 key 必须剔除：SiteBackupReceipt 是 extra_forbidden，未知键残留会 500。
+    allowed = {"backup_filename", "manifest_short", "units", "blocks"}
+    return {key: value for key, value in data.items() if key in allowed}
+
+
+def move_backup_artifacts(src: Path, dst: Path) -> int:
+    """把旧备份目录里的生成物（备份包 + 临时文件 + 回执）迁到新目录。
+
+    仅认 :func:`_is_backup_artifact` 与回执文件名；目录里的其他文件一律不动，
+    目标目录里同名文件先删再移动（移动而非复制，旧目录只剩无关文件）。
+    迁移后目标目录严格只留一份包：刚迁来的包是当前备份，目标目录里其他指纹
+    的旧包是残留生成物，直接清掉（沿用 Q3「只留最新一份」口径）。
+    供 E07 保存 ``site.backup_output_dir`` 后热生效调用（best-effort，失败不推翻配置保存）。
+    S1：新旧路径均由调用方经写侧白名单 / settings 派生，本函数不拼路径字面量。
+    """
+    if src.resolve() == dst.resolve() or not src.is_dir():
+        return 0
+    dst.mkdir(parents=True, exist_ok=True)
+    moved = 0
+    moved_packs: list[str] = []
+    for path in list(src.iterdir()):
+        if not (path.is_file() and (_is_backup_artifact(path.name) or path.name == BACKUP_RECEIPT_FILENAME)):
+            continue
+        target = dst / path.name
+        if target.exists():
+            target.unlink()
+        # shutil.move 兼容跨挂载点（host 模式可切到另一块盘），同盘走 rename。
+        shutil.move(str(path), str(target))
+        moved += 1
+        if _BACKUP_NAME_RE.fullmatch(path.name):
+            moved_packs.append(path.name)
+    # 目标目录里非「刚迁来的当前备份」的旧包一律清掉，保证任何时刻只留一份。
+    if moved_packs:
+        survivor = moved_packs[-1]
+        for path in dst.iterdir():
+            if (path.is_file() and _BACKUP_NAME_RE.fullmatch(path.name)
+                    and path.name != survivor):
+                path.unlink()
+    return moved
 
 
 # ---------------------------------------------------------------- 上传暂存

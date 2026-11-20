@@ -1499,6 +1499,15 @@ class SitePackExportRequest(_Base):
     include_rclone: bool = True
 
 
+class SiteBackupReceipt(_Base):
+    """E85 备份落盘回执：只有服务端生成的文件名 / 短码 / 计数（S3：零凭据零路径）。"""
+
+    backup_filename: str
+    manifest_short: str
+    units: int
+    blocks: int
+
+
 class SiteUnitGraphOut(_Base):
     """E81 导出侧依赖图（批次 4 `S1-4`）：owner 口径、零 ``unit_id`` 泄漏。
 

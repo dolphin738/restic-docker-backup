@@ -9,8 +9,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
@@ -46,6 +49,7 @@ from app.constants import (
     RETENTION_SITE_RESTORE_KEEP_COUNT_MAX,
     RETENTION_SITE_RESTORE_POINTS_DAYS_KEY,
     RETENTION_SITE_RESTORE_RUNS_DAYS_KEY,
+    SITE_BACKUP_OUTPUT_DIR_KEY,
 )
 from app.db.repositories.config_repo import ConfigRepo
 from app.errors import CredentialKeyUnavailableError, ValidationError
@@ -56,10 +60,12 @@ from app.schemas.api_schemas import (
     ConfigResponse,
     OkResponse,
 )
+from app.services import site_restore
 from app.services.config_hot_reload import apply_on_save as _apply_on_save  # A6 钩子编排单一出口
 from app.services.crypto import EncryptionState
 from app.services.env_sync import passfile_status
 from app.services.metrics import hash_metrics_token
+from app.services.path_mapper import PathValidationError, validate_backup_output_dir
 from app.services.scheduler import TIMEZONE_KEY
 from app.services.time_sync import NTP_BACKUP_KEY, NTP_PRIMARY_KEY, validate_ntp_server
 from app.utils.time import is_valid_timezone
@@ -144,7 +150,7 @@ async def put_config(
 
     # 键级校验钩子：behavior.* 值域前置 422——坏值落库会让 check 域在
     # 运行期静默降级，必须在写入侧拒绝（与 repo.type 只读键同一机制位）。
-    _validate_patch_values(payload.patch)
+    _validate_patch_values(payload.patch, request.app.state.settings)
 
     repo = request.app.state.config_repo
     encryption: EncryptionState = request.app.state.encryption
@@ -172,12 +178,41 @@ async def put_config(
     ):
         raise CredentialKeyUnavailableError(str(encryption.crypto.passfile()))
 
+    # 切换备份输出目录时迁移旧目录生成物：旧值必须在覆写前读出。
+    # 新值已由 _validate_patch_values 做过 S1 白名单校验；路径解析口径与
+    # site_restore_v2._resolve_backup_output 一致（非空用配置值，空回落 settings）。
+    backup_dir_changed = SITE_BACKUP_OUTPUT_DIR_KEY in patch
+    settings = request.app.state.settings
+    old_backup_dir: Path | None = None
+    if backup_dir_changed:
+        old_raw = await repo.get_value(SITE_BACKUP_OUTPUT_DIR_KEY)
+        old_backup_dir = (
+            Path(str(old_raw).strip())
+            if old_raw and str(old_raw).strip()
+            else settings.site_backup_output_path
+        )
+
     # set_many 的 env 覆盖整体拒绝必须先于开关落键/迁移，否则拒绝时开关已改写（半写）
-    await repo.set_many(patch)
     await repo.set_many(patch)
     # 保存即热生效（A6：钩子编排已收敛到 services/config_hot_reload；
     # 422 校验仍在本路由写入前，不下沉）。失败由模块内逐钩子独立记录，不推翻已落库写入。
     await _apply_on_save(request.app.state, patch)
+
+    # 备份目录切换后把旧目录里的生成物迁到新目录：best-effort，失败只记日志，
+    # 不推翻已落库的配置保存（与热生效钩子同口径）。
+    if backup_dir_changed and old_backup_dir is not None:
+        new_raw = patch.get(SITE_BACKUP_OUTPUT_DIR_KEY)
+        new_backup_dir = (
+            Path(str(new_raw).strip())
+            if new_raw and str(new_raw).strip()
+            else settings.site_backup_output_path
+        )
+        try:
+            await asyncio.to_thread(
+                site_restore.move_backup_artifacts, old_backup_dir, new_backup_dir
+            )
+        except Exception:  # noqa: BLE001 - 迁移失败不影响配置保存
+            logger.exception("备份输出目录切换后迁移旧文件失败")
 
     cred_migrated = 0
     if flag_in_patch:
@@ -239,7 +274,7 @@ def _is_safe_path(value: str) -> bool:
     return "\x00" not in value and "\n" not in value and "\r" not in value
 
 
-def _validate_patch_values(patch: dict[str, str | None]) -> None:
+def _validate_patch_values(patch: dict[str, str | None], settings: Any | None = None) -> None:
     """E07 键级校验钩子：behavior.* 的值域前置校验。
 
     值为 ``None``（清除语义）一律放行。
@@ -337,5 +372,14 @@ def _validate_patch_values(patch: dict[str, str | None]) -> None:
                 f"{key} 须为目录路径（不含空字节/换行等控制字符，长度 <= 4096）",
                 data={"key": key, "value": raw[:200]},
             )
+        elif key == SITE_BACKUP_OUTPUT_DIR_KEY and value:
+            # Q1-B 备份输出目录：非空须过 S1 白名单（docker 限 data_dir 子树；
+            # host 放开但 deny 仓库/应用数据/密码文件目录），空 = 回落 settings/env。
+            try:
+                validate_backup_output_dir(value, settings)
+            except PathValidationError as exc:
+                raise ValidationError(
+                    f"{key} 路径越界：{exc}", data={"key": key, "value": raw[:200]}
+                ) from exc
         # RETENTION_AUDIT_ARCHIVE_COLD_TARGET_KEY：冷存目标纯占位/提示，应用不消费，放行
 

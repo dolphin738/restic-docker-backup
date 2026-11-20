@@ -1,10 +1,10 @@
 """W8 v2 全站备份 / 恢复 API 集成（E69 / E73–E80）。
 
 守护口径（ADR 0004 波次表 W8 验证门）：
-1. **S4/S5/S8**：十一端点未登录一律 401（M1 增 `evict-request`）；写方法跨站 Origin 403 CSRF_ORIGIN；
+1. **S4/S5/S8**：十四端点未登录一律 401（E87 `last-backup` 增）；写方法跨站 Origin 403 CSRF_ORIGIN；
 2. **E73 旧包拒绝**：不输口令即按明文外层结构 422 SITE_PACK_LEGACY（三段式 data）；
 3. **错误码 35**：+SITE_PACK_LEGACY / +SITE_PLAN_STALE / −SITE_TARGET_NOT_EMPTY；
-4. **契约**：paths=85 / schemas=131（M1 增 E82 + `SiteEvictRequest`，M3 增 E83/E84 + 5 模型，旧端点零 diff）；
+4. **契约**：paths=86 / schemas=131（备份/下载/末次回执三端点 + SiteBackupReceipt；M1 增 E82，M3 增 E83/E84）；
    旧 E70/E71 不在 openapi.json；
 5. **E80**：清除暂存 + 引用该 pack_id 的 plan 立即失效；
 6. **E78/E79**：恢复点列表只回显示名 / 状态；回滚留新代；
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 
 import pytest
@@ -30,6 +31,9 @@ LEGACY_PACK = {
 
 _V2_PATHS = [
     "/api/site-backup/export",
+    "/api/site-backup/backup",
+    "/api/site-backup/exports/{name}/download",
+    "/api/site-backup/last-backup",
     "/api/site-backup/packs",
     "/api/site-backup/packs/{pack_id}",
     "/api/site-backup/plan",
@@ -64,10 +68,10 @@ def test_openapi_contains_only_v2_paths():
     spec_path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "openapi.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     paths = spec["paths"]
-    assert len(paths) == 83  # 2026-11-14：E36b / E72 整体下架（M3 基线 85 → 83）
+    assert len(paths) == 86  # 2026-11-21：备份落盘 + 下载 + 末次回执端点（83 → 86）
     # 删 3 个 Config* 模型（131 → 128）；A2/E5 Q5：RepoType 进契约（128 → 129）
     # 2026-11-21：notify/test 单渠道测试新增请求模型 NotifyTestRequest（129 → 130）
-    assert len(spec["components"]["schemas"]) == 130
+    assert len(spec["components"]["schemas"]) == 131  # 2026-11-21：+SiteBackupReceipt
     assert all(path in paths for path in _V2_PATHS)
     # 旧 A 级端点随 W8 下线（代码上不存在第二条恢复路径）
     assert "/api/site-backup/inspect" not in paths
@@ -83,11 +87,14 @@ def test_openapi_contains_only_v2_paths():
 
 @pytest.mark.asyncio
 async def test_all_endpoints_require_session(app_client):
-    """十一端点未登录一律 401（S4：新端点必须挂 require_session；M1 增 `evict-request`）。"""
+    """十四端点未登录一律 401（S4：新端点必须挂 require_session；E87 增 `last-backup`）。"""
     ns = app_client
     calls = [
         ("get", "/api/site-backup/unit-graph", None),
         ("post", "/api/site-backup/export", {"password": PASSWORD}),
+        ("post", "/api/site-backup/backup", {"password": PASSWORD}),
+        ("get", "/api/site-backup/exports/x/download", None),
+        ("get", "/api/site-backup/last-backup", None),
         ("post", "/api/site-backup/packs", {"pack": LEGACY_PACK}),
         ("delete", "/api/site-backup/packs/abc", None),
         ("post", "/api/site-backup/plan", {"pack_id": "abc", "password": PASSWORD}),
@@ -126,6 +133,14 @@ async def test_write_endpoint_rejects_cross_site_origin(site_app):
     )
     assert toggle.status_code == 403
     assert toggle.json()["code"] == "CSRF_ORIGIN"
+    # 本次新增的备份写端点同样过同源校验
+    backup = await ns.client.post(
+        "/api/site-backup/backup",
+        json={"password": PASSWORD},
+        headers={"Origin": "http://evil.example"},
+    )
+    assert backup.status_code == 403
+    assert backup.json()["code"] == "CSRF_ORIGIN"
 
 
 # ---------------------------------------------------------------- 3 旧包拒绝 / E80
@@ -169,6 +184,277 @@ async def test_upload_and_clear_staging(site_app):
     )
     assert clear.status_code == 200
     assert clear.json()["cleared"] is True
+
+
+# ---------------------------------------------------------------- 备份落盘 / 下载（ADR 0005）
+
+
+@pytest.mark.asyncio
+async def test_backup_writes_pack_to_server_dir_and_audits(site_app):
+    """备份：包写服务端目录，响应只回文件名/短码/计数，且写一条 site.export。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    resp = await ns.client.post(
+        "/api/site-backup/backup", json={"password": PASSWORD}, headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert re.fullmatch(r"restic-web-site-v3-[0-9a-f]{12}\.json", data["backup_filename"])
+    assert re.fullmatch(r"[0-9a-f]{12}", data["manifest_short"])
+    assert data["backup_filename"].split("-")[-1].removesuffix(".json") == data["manifest_short"]
+    assert data["units"] > 0 and data["blocks"] > 0
+    assert PASSWORD not in resp.text and "/data" not in resp.text
+    # 文件真实落盘在 site_backup_output_dir（测试默认 <data_dir>/site-backups）
+    out = ns.app.state.settings.site_backup_output_path
+    files = [p for p in out.iterdir() if p.is_file() and p.name != "receipt.json"]
+    assert [p.name for p in files] == [data["backup_filename"]]
+    assert files[0].read_bytes() == (
+        await ns.client.get(f"/api/site-backup/exports/{data['backup_filename']}/download", headers=ORIGIN)
+    ).content
+    # S3：回执文件只记文件名/短码/计数，不含包体口令、不含目录路径
+    receipt = json.loads((out / 'receipt.json').read_text(encoding='utf-8'))
+    assert receipt == {
+        'backup_filename': data['backup_filename'], 'manifest_short': data['manifest_short'],
+        'units': data['units'], 'blocks': data['blocks'],
+    }
+    # E87 刷新后仍可取回执（下载按钮不因刷新消失）
+    last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert last.status_code == 200 and last.json() == receipt
+    rows = await ns.app.state.db.fetch_all(
+        "SELECT target, detail FROM audit_logs WHERE action = ?", ("site.export",)
+    )
+    assert len(rows) >= 1
+    detail = json.loads(rows[-1]["detail"]) if isinstance(rows[-1]["detail"], str) else rows[-1]["detail"]
+    assert detail["manifest_short"] == data["manifest_short"]
+    assert detail["units"] == data["units"] and detail["blocks"] == data["blocks"]
+
+
+@pytest.mark.asyncio
+async def test_backup_keeps_only_latest_pack(site_app):
+    """Q3：第二次备份成功后目录只剩最新一份，旧文件被删除。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    first = await ns.client.post(
+        "/api/site-backup/backup", json={"password": PASSWORD}, headers=ORIGIN,
+    )
+    assert first.status_code == 200, first.text
+    name1 = first.json()["backup_filename"]
+    out = ns.app.state.settings.site_backup_output_path
+    assert (out / name1).exists()
+    # 两次导出 created_at 不同 → 短码不同 → 文件名不同（确保是「替换」而非「覆盖同名」）
+    second = await ns.client.post(
+        "/api/site-backup/backup", json={"password": PASSWORD}, headers=ORIGIN,
+    )
+    assert second.status_code == 200, second.text
+    name2 = second.json()["backup_filename"]
+    assert name2 != name1
+    assert not (out / name1).exists()
+    assert [p.name for p in out.iterdir() if p.is_file() and p.name != "receipt.json"] == [name2]
+
+
+@pytest.mark.asyncio
+async def test_last_backup_reflects_latest_receipt_and_empty_when_no_backup(site_app):
+    """E87：刷新后只读回执仍可取；从未备份时回 null，不凭空造下载按钮。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    empty = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert empty.status_code == 200 and empty.json() is None
+    first = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert first.status_code == 200
+    second = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert second.status_code == 200
+    last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert last.status_code == 200
+    assert last.json()['backup_filename'] == second.json()['backup_filename']
+    assert last.json()['backup_filename'] != first.json()['backup_filename']
+
+
+@pytest.mark.asyncio
+async def test_last_backup_malformed_receipt_returns_null(site_app):
+    """E87 健壮性：回执 JSON 字段缺失/错类型时回 null，不因 SiteBackupReceipt 抛 500。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    from pathlib import Path
+    out = Path(ns.app.state.settings.data_dir) / "site-backups"
+    out.mkdir(parents=True, exist_ok=True)
+    good_name = "restic-web-site-v3-abcdef123456.json"
+    # name 合法但缺 units / blocks：旧实现会 500
+    bad_receipt = json.dumps({"backup_filename": good_name, "manifest_short": "abcdef123456"})
+    (out / "receipt.json").write_text(bad_receipt, encoding="utf-8")
+    resp = await ns.client.get("/api/site-backup/last-backup", headers=ORIGIN)
+    assert resp.status_code == 200 and resp.json() is None
+
+
+
+@pytest.mark.asyncio
+async def test_last_backup_legacy_receipt_name_key_compatible(site_app):
+    """v1.34 前落盘的回执用 "name" key：读取时兼容映射为 backup_filename（下载按钮不丢）。"""
+    from pathlib import Path
+    ns = site_app
+    await finish_bootstrap(ns)
+    out = Path(ns.app.state.settings.data_dir) / "site-backups"
+    out.mkdir(parents=True, exist_ok=True)
+    legacy_name = "restic-web-site-v3-abcdef123456.json"
+    legacy = json.dumps({"name": legacy_name, "manifest_short": "abcdef123456", "units": 2, "blocks": 4})
+    (out / "receipt.json").write_text(legacy, encoding="utf-8")
+    resp = await ns.client.get("/api/site-backup/last-backup", headers=ORIGIN)
+    assert resp.status_code == 200
+    assert resp.json()["backup_filename"] == legacy_name
+
+
+@pytest.mark.asyncio
+async def test_last_backup_receipt_unknown_key_stripped(site_app):
+    """E87 健壮性：回执含未知 key 时剔除后返回，不因 extra_forbidden 抛 500（ADR 0005）。"""
+    from pathlib import Path
+    ns = site_app
+    await finish_bootstrap(ns)
+    out = Path(ns.app.state.settings.data_dir) / "site-backups"
+    out.mkdir(parents=True, exist_ok=True)
+    receipt = json.dumps({
+        "backup_filename": "restic-web-site-v3-abcdef123456.json",
+        "manifest_short": "abcdef123456",
+        "units": 2,
+        "blocks": 4,
+        "unexpected_key": "should be stripped",
+    })
+    (out / "receipt.json").write_text(receipt, encoding="utf-8")
+    resp = await ns.client.get("/api/site-backup/last-backup", headers=ORIGIN)
+    assert resp.status_code == 200
+    assert resp.json()["backup_filename"] == "restic-web-site-v3-abcdef123456.json"
+    assert "unexpected_key" not in resp.json()
+
+
+@pytest.mark.asyncio
+async def test_backup_output_dir_config_validates_and_relocates_output(site_app):
+    """Q1-B：config 键 site.backup_output_dir 写侧 S1 校验，落盘目录按配置走。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    from pathlib import Path
+    settings = ns.app.state.settings
+    good = str(Path(settings.data_dir) / 'custom-backups')
+    # 写侧接受 data_dir 子树；不接受数据目录之外的路径（docker 契约）
+    bad = '/etc/elsewhere'
+    resp_bad = await ns.client.put('/api/config', json={'patch': {'site.backup_output_dir': bad}}, headers=ORIGIN)
+    assert resp_bad.status_code == 422, resp_bad.text
+    resp_good = await ns.client.put('/api/config', json={'patch': {'site.backup_output_dir': good}}, headers=ORIGIN)
+    assert resp_good.status_code == 200, resp_good.text
+    post = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert post.status_code == 200, post.text
+    assert (Path(settings.data_dir) / 'custom-backups' / post.json()['backup_filename']).exists()
+    last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert last.json()['backup_filename'] == post.json()['backup_filename']
+
+
+@pytest.mark.asyncio
+async def test_switch_backup_dir_moves_pack_and_receipt(site_app):
+    """切换 site.backup_output_dir：旧目录的生成物移动到新目录，下载/回执继续可用。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    from pathlib import Path
+    settings = ns.app.state.settings
+    old_dir = settings.site_backup_output_path
+    new_dir = Path(settings.data_dir) / 'moved-backups'
+    first = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert first.status_code == 200, first.text
+    name = first.json()['backup_filename']
+    pack_bytes = (old_dir / name).read_bytes()
+    assert (old_dir / 'receipt.json').exists()
+    # 无关文件须留在旧目录（迁移只搬生成物）
+    (old_dir / 'notes.txt').write_bytes(b'keep')
+
+    resp = await ns.client.put(
+        '/api/config', json={'patch': {'site.backup_output_dir': str(new_dir)}}, headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text
+    # 旧目录：包与回执被移走，无关文件保留
+    assert not (old_dir / name).exists()
+    assert not (old_dir / 'receipt.json').exists()
+    assert (old_dir / 'notes.txt').read_bytes() == b'keep'
+    # 新目录：包内容不变、回执在、下载与 last-backup 都指向新目录
+    assert (new_dir / name).read_bytes() == pack_bytes
+    last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert last.status_code == 200 and last.json()['backup_filename'] == name
+    dl = await ns.client.get(f'/api/site-backup/exports/{name}/download', headers=ORIGIN)
+    assert dl.status_code == 200 and dl.content == pack_bytes
+
+
+@pytest.mark.asyncio
+async def test_switch_backup_dir_prunes_stale_pack_in_target(site_app):
+    """切目录迁移后目标目录严格只留一份包：清掉目标里已有的不同指纹旧包。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    from pathlib import Path
+    settings = ns.app.state.settings
+    new_dir = Path(settings.data_dir) / 'prune-target-backups'
+    # 目标目录先放一份旧指纹的包与它自己的回执（模拟此前已备份过）
+    new_dir.mkdir(parents=True, exist_ok=True)
+    stale_name = 'restic-web-site-v3-' + 'a' * 12 + '.json'
+    (new_dir / stale_name).write_bytes(b'stale-pack')
+    (new_dir / 'receipt.json').write_text(
+        json.dumps({'backup_filename': stale_name, 'manifest_short': 'a' * 12,
+                    'units': 0, 'blocks': 0}), encoding='utf-8',
+    )
+    # 旧目录生成当前备份
+    first = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert first.status_code == 200, first.text
+    name = first.json()['backup_filename']
+    assert name != stale_name
+
+    resp = await ns.client.put(
+        '/api/config', json={'patch': {'site.backup_output_dir': str(new_dir)}}, headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text
+    packs = [p.name for p in new_dir.iterdir()
+             if p.is_file() and re.fullmatch(r'restic-web-site-v3-[0-9a-f]{12}\.json', p.name)]
+    assert packs == [name], packs
+    # 回执指向迁来的当前备份，下载可用
+    last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
+    assert last.status_code == 200 and last.json()['backup_filename'] == name
+
+
+@pytest.mark.asyncio
+async def test_switch_backup_dir_same_path_is_noop(site_app):
+    """配置成与当前目录相同的路径时迁移幂等：文件不动、不报错。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    settings = ns.app.state.settings
+    default_dir = settings.site_backup_output_path
+    first = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    name = first.json()['backup_filename']
+    pack_bytes = (default_dir / name).read_bytes()
+    resp = await ns.client.put(
+        '/api/config', json={'patch': {'site.backup_output_dir': str(default_dir)}}, headers=ORIGIN,
+    )
+    assert resp.status_code == 200, resp.text
+    assert (default_dir / name).read_bytes() == pack_bytes
+
+
+@pytest.mark.asyncio
+async def test_backup_cleanup_leaves_unrelated_files(site_app):
+    """清理只针对本模块生成物与临时文件，目录里的其他文件不动。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    out = ns.app.state.settings.site_backup_output_path
+    out.mkdir(parents=True, exist_ok=True)
+    keep = out / 'notes.txt'
+    keep.write_bytes(b'keep')
+    await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert keep.exists()
+
+
+@pytest.mark.asyncio
+async def test_download_requires_session_and_rejects_path_traversal(site_app):
+    """下载端点挂鉴权；文件名只认服务端生成的基线名，拒绝 ../ 穿越。"""
+    ns = site_app
+    await finish_bootstrap(ns)
+    resp = await ns.client.get(
+        "/api/site-backup/exports/..%2F..%2Frestic.db/download", headers=ORIGIN,
+    )
+    assert resp.status_code in (404, 422)
+    bad = await ns.client.get(
+        "/api/site-backup/exports/not-a-backup.json/download", headers=ORIGIN,
+    )
+    assert bad.status_code == 404
 
 
 # ---------------------------------------------------------------- 4 E78 / E76
