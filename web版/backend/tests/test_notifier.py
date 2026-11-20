@@ -200,6 +200,7 @@ async def test_meow_payload_uses_msg_field(tmp_path, monkeypatch):
     notifier, config, db = await make_notifier(tmp_path, monkeypatch)
     fake = install_fake_client(monkeypatch)
     await config.set("notify.meow.nickname", "nas")
+    await config.set("notify.instance_name", "nas-01")
 
     ok, _, results, _ = await notifier.send_test()
 
@@ -207,7 +208,8 @@ async def test_meow_payload_uses_msg_field(tmp_path, monkeypatch):
     body = fake.calls[0][2]
     assert "content" not in body                       # 反向断言：错字段名不得复活
     assert body["msg"] and body["msg"].startswith("这是一条测试消息")
-    assert body["title"] == "restic-web 通知测试"
+    assert "来源：nas-01" in body["msg"]                # 测试消息同样带实例标识
+    assert body["title"] == "restic-web[nas-01] 通知测试"
     assert fake.calls[0][1] == "https://api.chuckfang.com/nas"
     assert fake.params[0] == {"msgType": "text"}       # 纯文本态不夹带 htmlHeight
     await db.close()
@@ -589,4 +591,98 @@ async def test_on_finish_manual_job_shows_repo_name(tmp_path, monkeypatch):
     assert "仓库：r1" not in body["msg"]
     assert "类型：初始化" in body["msg"]
     assert "未关联任务" not in body["msg"]
+    await db.close()
+
+
+# ---------------------------------------------------------------- 通知来源实例标识（R-018）
+
+
+def test_resolve_instance_name_precedence(monkeypatch):
+    """回退链：配置 → env NOTIFY_INSTANCE_NAME → socket.gethostname()（均可 monkeypatch）。"""
+    monkeypatch.delenv("NOTIFY_INSTANCE_NAME", raising=False)
+    monkeypatch.setattr(notifier_module.socket, "gethostname", lambda: "host-a")
+
+    # 配置优先（含首尾空白归一）
+    assert notifier_module.resolve_instance_name("  nas-01  ") == "nas-01"
+    # 配置空白 → 环境变量；环境变量空白继续回退主机名
+    assert notifier_module.resolve_instance_name("   ") == "host-a"
+    monkeypatch.setenv("NOTIFY_INSTANCE_NAME", "  env-host  ")
+    assert notifier_module.resolve_instance_name("   ") == "env-host"
+    # 有配置时环境变量不覆盖
+    assert notifier_module.resolve_instance_name("cfg-host") == "cfg-host"
+
+
+async def test_configured_instance_in_title_and_body(tmp_path, monkeypatch):
+    """配置实例名：终态通知的标题与正文（webhook + MeoW）都带来源标识。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    await config.set("notify.webhook.url", "https://hook.example/x")
+    await config.set("notify.meow.nickname", "nas")
+    await config.set("notify.instance_name", "nas-01")
+
+    await notifier.on_finish(FakeJob(), status="failed", task_name="每日全量")
+
+    by_url = {url: body for _, url, body in fake.calls}
+    webhook_body = by_url["https://hook.example/x"]
+    meow_body = by_url["https://api.chuckfang.com/nas"]
+    for body in (webhook_body, meow_body):
+        content = body.get("content", body.get("msg"))
+        assert "来源：nas-01" in content
+        assert "任务：每日全量" in content              # 既有行为不得弱化
+    assert "restic-web[nas-01]" in webhook_body["title"]
+    assert "备份任务失败" in webhook_body["title"]
+    assert "restic-web[nas-01]" in meow_body["title"]
+    await db.close()
+
+
+async def test_instance_falls_back_to_hostname(tmp_path, monkeypatch):
+    """未配置实例名（配置/env 均空）：回退 socket.gethostname()，且标题正文均带该值。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    monkeypatch.delenv("NOTIFY_INSTANCE_NAME", raising=False)
+    monkeypatch.setattr(notifier_module.socket, "gethostname", lambda: "fallback-host")
+    await config.set("notify.webhook.url", "https://hook.example/x")
+
+    await notifier.on_finish(FakeJob(), status="failed", task_name="每日全量")
+
+    body = fake.calls[0][2]
+    assert "restic-web[fallback-host]" in body["title"]
+    assert "来源：fallback-host" in body["content"]
+    await db.close()
+
+
+async def test_instance_env_fallback_when_config_empty(tmp_path, monkeypatch):
+    """配置留空但 env 已设：终态通知使用 env 实例名（docker 部署常用形态）。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    monkeypatch.setenv("NOTIFY_INSTANCE_NAME", "env-host")
+    await config.set("notify.webhook.url", "https://hook.example/x")
+
+    await notifier.on_finish(FakeJob(), status="failed", task_name="每日全量")
+
+    body = fake.calls[0][2]
+    assert "restic-web[env-host]" in body["title"]
+    assert "来源：env-host" in body["content"]
+    await db.close()
+
+
+async def test_webhook_template_instance_kept_when_redacted(tmp_path, monkeypatch):
+    """webhook 模板 {instance} 是安全变量：redact=true 时仍为真实值，敏感变量照旧剔除。"""
+    notifier, config, db = await make_notifier(tmp_path, monkeypatch)
+    fake = install_fake_client(monkeypatch)
+    await config.set("notify.webhook.url", "https://hook.example/x")
+    await config.set("notify.instance_name", "nas-01")
+    await config.set(
+        "notify.webhook.template",
+        "instance={instance} detail={error_detail} repo={repo} task={task_name}",
+    )
+    await config.set("notify.webhook.redact", "1")
+
+    await notifier.on_finish(FakeJob(summary="执行失败：Boom"), status="failed", task_name="每日全量")
+
+    content = fake.calls[0][2]["content"]
+    assert "instance=nas-01" in content                 # 实例标签不脱敏
+    assert "detail= repo=" in content                   # 敏感变量仍剔除（既有行为不弱化）
+    assert "执行失败：Boom" not in content
+    assert "task=每日全量" in content                    # 非敏感摘要照旧保留
     await db.close()

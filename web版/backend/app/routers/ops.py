@@ -93,6 +93,7 @@ from app.services.notifier import (
     DEFAULT_MEOW_REDACT,
     DEFAULT_WEBHOOK_REDACT,
     KEY_HEALTHCHECKS_URL,
+    KEY_INSTANCE_NAME,
     KEY_MAIL_FROM,
     KEY_MAIL_HOST,
     KEY_MAIL_PASSWORD,
@@ -868,6 +869,8 @@ async def get_notify(
         skipped_threshold=_parse_threshold(await config.get_value(KEY_SKIPPED_THRESHOLD)),
         webhook_redact=_parse_bool(await config.get_value(KEY_WEBHOOK_REDACT), default=DEFAULT_WEBHOOK_REDACT),
         meow_redact=_parse_bool(await config.get_value(KEY_MEOW_REDACT), default=DEFAULT_MEOW_REDACT),
+        # 来源实例标签只回「已配置的值」；未配置回空串（UI 提示留空将使用主机名）
+        instance_name=((await config.get_value(KEY_INSTANCE_NAME)) or "").strip(),
         # C2 SMTP（密码只回 mail_password_set；端口/加密方式回退解析后的合法值）
         mail_host=((await config.get_value(KEY_MAIL_HOST)) or "").strip(),
         mail_port=_parse_mail_port(await config.get_value(KEY_MAIL_PORT)),
@@ -922,6 +925,9 @@ async def put_notify(
         patch[KEY_WEBHOOK_REDACT] = _bool_value(payload.webhook_redact)
     if payload.meow_redact is not None:
         patch[KEY_MEOW_REDACT] = _bool_value(payload.meow_redact)
+    if payload.instance_name is not None:
+        # 空串 = 清除该键（运行期回落 env/主机名），与前端「留空使用主机名」同口径
+        patch[KEY_INSTANCE_NAME] = payload.instance_name.strip()
     # C2 SMTP（password 三态：None=不变 / ""=清除 / 非空=设置；敏感键不回读）
     if payload.mail_host is not None:
         patch[KEY_MAIL_HOST] = payload.mail_host.strip()

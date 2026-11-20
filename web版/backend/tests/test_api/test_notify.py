@@ -51,6 +51,22 @@ async def test_e23_defaults_and_roundtrip(app_client):
     assert body["meow_redact"] is False
 
 
+async def test_e23_instance_name_roundtrip(app_client):
+    """来源实例标签：缺省空串 → 写入（trim）→ 回读 → 空串清除（回落主机名）。"""
+    ns = app_client
+    await finish_bootstrap(ns)
+
+    assert (await ns.client.get("/api/notify")).json()["instance_name"] == ""
+
+    resp = await ns.client.put("/api/notify", json={"instance_name": "  nas-01  "}, headers=ORIGIN)
+    assert resp.status_code == 200
+    assert (await ns.client.get("/api/notify")).json()["instance_name"] == "nas-01"
+
+    resp = await ns.client.put("/api/notify", json={"instance_name": ""}, headers=ORIGIN)
+    assert resp.status_code == 200
+    assert (await ns.client.get("/api/notify")).json()["instance_name"] == ""
+
+
 async def test_e23_url_three_state_semantics(app_client):
     """敏感 URL 三态：不传 = 不变；空串 = 清除；非空 = 设置。"""
     ns = app_client

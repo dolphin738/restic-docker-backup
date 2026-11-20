@@ -372,6 +372,11 @@ MAIL_PORT_DEFAULT = 587                 # 提交端口缺省（STARTTLS 提交�
 MAIL_SECURITY_MODES: tuple[str, ...] = ("none", "starttls", "tls")  # 加密方式白名单
 NOTIFY_SKIPPED_THRESHOLD_DEFAULT = 100  # skipped 告警阈值缺省（Q4 裁决：0=只要有 skipped 即告警）
 NOTIFY_SKIPPED_THRESHOLD_MAX = 1_000_000  # 阈值写爆兜底
+# 通知来源实例标识（多主机共用一个渠道时区分是哪台机器发的）：回退优先级
+#   config[notify.instance_name] → env[NOTIFY_INSTANCE_NAME] → socket.gethostname()
+# 它是用户可读标签、不是凭据（redact=true 时照样保留真实值），故不进敏感键集。
+NOTIFY_INSTANCE_NAME_KEY = "notify.instance_name"
+NOTIFY_INSTANCE_NAME_ENV = "NOTIFY_INSTANCE_NAME"
 # MeoW 消息形态（API 文档 §3.2：msgType/htmlHeight 是查询参数，不属于 JSON Body）
 MEOW_MSG_TYPES: tuple[str, ...] = ("text", "html")  # 消息显示类型白名单
 MEOW_MSG_TYPE_DEFAULT = "text"          # 缺省纯文本（默认模板渲染的是多行纯文本）

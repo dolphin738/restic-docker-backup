@@ -769,6 +769,8 @@ class NotifyConfigResponse(_Base):
     skipped_threshold: int = 100
     webhook_redact: bool = False
     meow_redact: bool = True
+    # 通知来源实例标签（多主机共用一个渠道时区分来源；空串 = 未配置，运行期回退主机名）
+    instance_name: str = ""
     # C2 SMTP 邮件（密码只回 mail_password_set）
     mail_host: str = ""
     mail_port: int = MAIL_PORT_DEFAULT
@@ -802,6 +804,8 @@ class NotifyConfigPatch(_Base):
     skipped_threshold: int | None = Field(default=None, ge=0, le=1_000_000)
     webhook_redact: bool | None = None
     meow_redact: bool | None = None
+    # 来源实例标签：None=不变 / ''=清除（回落主机名）/ 非空=设置
+    instance_name: str | None = Field(default=None, max_length=128)
     # C2 SMTP 邮件
     mail_host: str | None = Field(default=None, max_length=255)
     mail_port: int | None = Field(default=None, ge=1, le=65535)

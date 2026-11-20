@@ -25,6 +25,9 @@
 （像素，仅 html 生效）、``notify.meow.url``、``notify.meow.img_url``（可选增强）、
 ``notify.on_success``、``notify.skipped_threshold``、``notify.webhook.redact``、
 ``notify.meow.redact``、
+``notify.instance_name``（来源实例标签；缺省回退 env ``NOTIFY_INSTANCE_NAME`` →
+``socket.gethostname()``；出现在标题 ``restic-web[{instance}]`` 与正文「来源：」行，
+webhook 模板安全变量 ``{instance}``，redact=true 时同样保留）、
 C2 新增 ``notify.mail.host/port/username/password/from/to/security/redact``
 （``password`` 入 :data:`~app.db.repositories.config_repo.SENSITIVE_EXACT_KEYS`：
 只回 ``mail_password_set``、库内随 R-025 加密）。
@@ -35,7 +38,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import smtplib
+import socket
 import ssl
 import time
 from asyncio import to_thread
@@ -61,6 +66,8 @@ from app.constants import (
     MEOW_PLAN_LIMITS,
     MEOW_PLANS,
     NOTIFY_HTTP_TIMEOUT_SECONDS,
+    NOTIFY_INSTANCE_NAME_ENV,
+    NOTIFY_INSTANCE_NAME_KEY,
     NOTIFY_MAIL_TIMEOUT_SECONDS,
     NOTIFY_SKIPPED_THRESHOLD_DEFAULT,
     NOTIFY_SKIPPED_THRESHOLD_MAX,
@@ -77,6 +84,8 @@ KEY_WEBHOOK_TEMPLATE = "notify.webhook.template"
 KEY_MEOW_NICKNAME = "notify.meow.nickname"
 KEY_ON_SUCCESS = "notify.on_success"
 KEY_SKIPPED_THRESHOLD = "notify.skipped_threshold"
+# 通知来源实例标识（常量单一真源在 app.constants，E23 读写与本处运行期读取共用）
+KEY_INSTANCE_NAME = NOTIFY_INSTANCE_NAME_KEY
 KEY_WEBHOOK_REDACT = "notify.webhook.redact"
 KEY_MEOW_REDACT = "notify.meow.redact"
 # 消息形态（API §3.2：msgType / htmlHeight 属查询参数，不是 JSON Body 字段）
@@ -120,7 +129,27 @@ _SAFE_VARIABLES: tuple[str, ...] = (
     "skipped_count",
     "started_at",
     "finished_at",
+    # instance = 用户配置的来源标签（不是凭据），redact=true 时同样保留真实值
+    "instance",
 )
+
+
+def resolve_instance_name(raw: str | None) -> str:
+    """解析通知来源实例名（回退链：配置 → 环境变量 → 主机名）。
+
+    Args:
+        raw: ``notify.instance_name`` 的原值（未配置传 None）。
+
+    Returns:
+        非空实例名。配置/环境变量的空白串视为未配置，继续向下回退；
+        最终回退 ``socket.gethostname()``（稳定，且测试可 monkeypatch）。
+    """
+    if raw and str(raw).strip():
+        return str(raw).strip()
+    env_name = os.environ.get(NOTIFY_INSTANCE_NAME_ENV, "")
+    if env_name.strip():
+        return env_name.strip()
+    return socket.gethostname() or "unknown-host"
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -454,8 +483,13 @@ class Notifier:
         """
         started = time.monotonic()
         results: list[ChannelResult] = []
-        title = "restic-web 通知测试"
-        content = "这是一条测试消息：如果你看到它，说明该通知渠道工作正常。"
+        instance = resolve_instance_name(await self._config.get_value(KEY_INSTANCE_NAME))
+        title = f"restic-web[{instance}] 通知测试"
+        # 正文保留既有首行（测试消息本意），追加来源行——收件人一眼看出是哪台主机发的
+        content = (
+            "这是一条测试消息：如果你看到它，说明该通知渠道工作正常。\n"
+            f"来源：{instance}"
+        )
 
         healthchecks_url = ((await self._config.get_value(KEY_HEALTHCHECKS_URL)) or "").strip()
         webhook_url = ((await self._config.get_value(KEY_WEBHOOK_URL)) or "").strip()
@@ -470,7 +504,10 @@ class Notifier:
                 results.append(ChannelResult(channel="healthchecks", ok=False, reason=str(exc)[:200]))
         if webhook_url:
             try:
-                await self._send_webhook(url=webhook_url, title=title, content=content, redact=True)
+                await self._send_webhook(
+                    url=webhook_url, title=title, content=content, redact=True,
+                    variables={"instance": instance},
+                )
                 results.append(ChannelResult(channel="webhook", ok=True))
             except Exception as exc:  # noqa: BLE001
                 results.append(ChannelResult(channel="webhook", ok=False, reason=str(exc)[:200]))
@@ -562,6 +599,7 @@ class Notifier:
         超阈值走 ``/fail``。webhook/MeoW 是消息推送，受 on_success 开关控制。
         """
         job_type = str(getattr(job, "type", "backup"))
+        instance = resolve_instance_name(await self._config.get_value(KEY_INSTANCE_NAME))
         threshold = _parse_threshold(await self._config.get_value(KEY_SKIPPED_THRESHOLD))
         skipped_alert = skipped_count > 0 and skipped_count >= threshold  # 阈值 0 → 任何 skipped 即告警
         on_success = _parse_bool(await self._config.get_value(KEY_ON_SUCCESS), default=False)
@@ -592,7 +630,7 @@ class Notifier:
                                       started_at=getattr(job, "started_at", None),
                                       finished_at=getattr(job, "finished_at", None),
                                       summary=getattr(job, "summary", None),
-                                      include_summary=False,
+                                      include_summary=False, instance=instance,
                                       repo_name=await self._repo_display_name(job))
         summary = str(getattr(job, "summary", None) or "")
         webhook_redact = _parse_bool(
@@ -619,6 +657,8 @@ class Notifier:
                         "started_at": str(getattr(job, "started_at", None) or ""),
                         "finished_at": str(getattr(job, "finished_at", None) or ""),
                         "error_detail": str(getattr(job, "summary", None) or ""),
+                        # 来源标签不是凭据：redact=true 时也保留真实实例名
+                        "instance": instance,
                     },
                 )
             except Exception:  # noqa: BLE001
@@ -682,8 +722,13 @@ class Notifier:
         summary: str | None,
         include_summary: bool,
         repo_name: str | None = None,
+        instance: str | None = None,
     ) -> tuple[str, str]:
-        """渲染标题与正文（``include_summary=False`` = 该渠道脱敏，错误摘要整体剔除不出占位符）。"""
+        """渲染标题与正文（``include_summary=False`` = 该渠道脱敏，错误摘要整体剔除不出占位符）。
+
+        ``instance`` 缺省时走回退链（配置未读场景，如纯函数单测），保证任何调用路径
+        都不会发出「无主机标识」的通知。
+        """
         type_label = {
             "backup": "备份",
             "restore": "恢复",
@@ -695,7 +740,12 @@ class Notifier:
             "recover": "恢复数据",
             "prune": "回收空间",
         }.get(job_type, job_type)
-        title = f"restic-web：{type_label}任务成功" if status == "success" else f"restic-web：{type_label}任务失败"
+        instance = resolve_instance_name(instance)
+        title = (
+            f"restic-web[{instance}]：{type_label}任务成功"
+            if status == "success"
+            else f"restic-web[{instance}]：{type_label}任务失败"
+        )
         # 任务名缺失（手动操作）→ 显示仓库名 → 再无则「来源：手动操作」；
         # 绝不出现「（未关联任务）」这类零信息量占位（用户看不到是哪个仓库的操作）
         subject = f"任务：{task_name}" if task_name else (
@@ -704,6 +754,7 @@ class Notifier:
         skipped_note = f"\nskipped：{skipped_count}（超过阈值，请检查任务日志）" if skipped_count > 0 else ""
         content = (
             f"{subject}\n"
+            f"来源：{instance}\n"
             f"类型：{type_label}（job {job_id}）\n"
             f"状态：{'成功' if status == 'success' else '失败'}\n"
             f"文件数：{file_count}　字节：{bytes_done}{skipped_note}"
@@ -737,8 +788,9 @@ class Notifier:
         模板（``notify.webhook.template``，可选）：``{var}`` 占位的渲染文本，发送体
         变为 ``{"title","content": <渲染文本>}``。变量分级（方案 §5）：
 
-        - 非敏感摘要（job_id/task_name/type/status/file_count/bytes/skipped/时间）：
-          ``variables`` 提供的真实值；
+        - 非敏感摘要（job_id/task_name/type/status/file_count/bytes/skipped/时间/instance）：
+          ``variables`` 提供的真实值；``instance`` 是用户配置的来源标签而非凭据，
+          ``redact=true`` 时仍保留真实值；
         - 敏感变量（repo/host/paths/error_detail/db_names）：``redact=true`` 渲染为
           空串（直接剔除、不出占位符）；``redact=false``（自建）时 ``error_detail``
           允许携带真实摘要，其余无值变量仍为空串。
