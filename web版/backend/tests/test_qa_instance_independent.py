@@ -13,7 +13,6 @@ from app.services import notifier as nm
 from app.services.notifier import Notifier
 from tests.test_notifier import FakeJob, install_fake_client, make_notifier  # noqa: F401
 
-
 # ---------------------------------------------------------------- 回退链边界
 
 
@@ -95,7 +94,7 @@ async def test_qa_send_test_template_redact_keeps_instance_clears_all_sensitive(
     body = fake.calls[0][2]
     assert body["title"] == "restic-web[env-sendtest] 通知测试"
     assert "来源：env-sendtest" not in body["content"]  # 模板路径内容完全由模板决定
-    assert "i=env-sendtest|r=|h=|p=|e=|d=" == body["content"]
+    assert body["content"] == "i=env-sendtest|r=|h=|p=|e=|d="
     await db.close()
 
 
