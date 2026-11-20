@@ -30,7 +30,7 @@ import PasswordInput from '@/components/PasswordInput.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getNotifyConfig, testNotify, updateNotifyConfig } from '@/api/notify'
-import type { NotifyConfigPatch, NotifyConfigResponse, NotifyTestResponse } from '@/api/types'
+import type { NotifyChannel, NotifyConfigPatch, NotifyConfigResponse, NotifyTestResponse } from '@/api/types'
 import { IconBell, IconCheckCircle } from '@/components/icons/icons'
 import ConfirmGate from '@/components/ConfirmGate.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -42,16 +42,15 @@ const configQuery = useQuery({ queryKey: ['notify'], queryFn: getNotifyConfig })
 
 // ---------------------------------------------------------------- 渠道类型（A 方案：每种渠道一套配置键）
 
-type ChannelKey = 'healthchecks' | 'webhook' | 'meow' | 'mail'
+// 渠道 key 单一真源在 @/api/types 的 NotifyChannel（与后端白名单同口径），此处只定义遍历用数组。
+const CHANNEL_KEYS: NotifyChannel[] = ['healthchecks', 'webhook', 'meow', 'mail']
 
-const CHANNEL_KEYS: ChannelKey[] = ['healthchecks', 'webhook', 'meow', 'mail']
-
-const channelType = ref<ChannelKey | ''>('')
+const channelType = ref<NotifyChannel | ''>('')
 
 const channelOptions = computed(() => CHANNEL_KEYS.map((key) => ({ label: t(`notify.channel.${key}`), value: key })))
 
 /** 渠道是否已配置（与 Notifier 运行期启用判定同口径：对应键有值）。 */
-function isConfigured(key: ChannelKey, data: NotifyConfigResponse | undefined): boolean {
+function isConfigured(key: NotifyChannel, data: NotifyConfigResponse | undefined): boolean {
   if (!data) {
     return false
   }
@@ -80,7 +79,7 @@ const planDesc = computed(() => {
 })
 
 /** 列表行摘要（脱敏口径：URL/密码一律不回显，只给状态性描述）。 */
-function channelSummary(key: ChannelKey): string {
+function channelSummary(key: NotifyChannel): string {
   const data = configQuery.data.value
   if (!data) {
     return t('notify.list.summaryEmpty')
@@ -141,7 +140,7 @@ const clear = reactive({
 })
 
 /** 把某类渠道的已存值装进表单（敏感 URL 不回显：输入框留空 + placeholder 提示已配置）。 */
-function loadChannel(key: ChannelKey): void {
+function loadChannel(key: NotifyChannel): void {
   channelType.value = key
   const data = configQuery.data.value
   if (!data) {
@@ -269,16 +268,16 @@ async function saveChannel(): Promise<void> {
 // ---------------------------------------------------------------- 清除渠道（确认门；patch 逐键置空）
 
 const clearGateShow = ref(false)
-const clearTarget = ref<ChannelKey | null>(null)
+const clearTarget = ref<NotifyChannel | null>(null)
 const clearing = ref(false)
 
-function onClearClick(key: ChannelKey): void {
+function onClearClick(key: NotifyChannel): void {
   clearTarget.value = key
   clearGateShow.value = true
 }
 
 /** 清除 patch：身份类键置空（端口/加密/脱敏属缺省形态，不动即不变）。 */
-function clearPatchFor(key: ChannelKey): NotifyConfigPatch {
+function clearPatchFor(key: NotifyChannel): NotifyConfigPatch {
   if (key === 'healthchecks') {
     return { healthchecks_url: '' }
   }
@@ -353,13 +352,20 @@ async function saveRules(): Promise<void> {
 // ---------------------------------------------------------------- E24 测试消息（逐渠道结果，失败必须带原因）
 
 const testing = ref(false)
+/** 本次测试范围：null = 全部渠道；否则为指定渠道 key（结果区明示，避免用户不知道测的是哪个）。 */
+const testedChannel = ref<NotifyChannel | null>(null)
 const testResult = ref<NotifyTestResponse | null>(null)
 
-async function runTest(): Promise<void> {
+/** channel 省略 = 测全部；指定渠道时后端只向该渠道发送，结果也只回该渠道。 */
+async function runTest(channel?: NotifyChannel): Promise<void> {
+  if (testing.value) {
+    return
+  }
   testing.value = true
   testResult.value = null
+  testedChannel.value = channel ?? null
   try {
-    testResult.value = await testNotify()
+    testResult.value = await testNotify(channel)
   } catch {
     // AppError 已有全局提示
   } finally {
@@ -382,7 +388,7 @@ async function runTest(): Promise<void> {
               :options="channelOptions"
               :placeholder="t('notify.channel.typePlaceholder')"
               class="notify__type"
-              @update:value="(value) => value && loadChannel(value as ChannelKey)"
+              @update:value="(value) => value && loadChannel(value as NotifyChannel)"
             />
           </n-form-item>
 
@@ -428,13 +434,28 @@ async function runTest(): Promise<void> {
               </n-space>
             </n-form-item>
             <n-form-item :label="t('notify.webhookTemplate')">
-              <n-input
-                v-model:value="form.webhookTemplate"
-                type="textarea"
-                :rows="3"
-                :placeholder="t('notify.templatePlaceholder')"
-                class="notify__field"
-              />
+              <n-space vertical :size="4" class="notify__field">
+                <n-input
+                  v-model:value="form.webhookTemplate"
+                  type="textarea"
+                  :rows="3"
+                  :placeholder="t('notify.templatePlaceholder')"
+                  class="notify__field"
+                />
+                <!-- 占位清单必须以字面量渲染：写进 i18n 消息会被 vue-i18n 当成命名插值，
+                     未传参数时渲染成空串（用户实际看到的是「支持 ////等占位」）。 -->
+                <n-text depth="3" class="notify__hint">
+                  {{ t('notify.templateVarsLabel') }}
+                  <code class="notify__code">{task_name}</code>
+                  <code class="notify__code">{status}</code>
+                  <code class="notify__code">{file_count}</code>
+                  <code class="notify__code">{bytes_done}</code>
+                  <code class="notify__code">{skipped_count}</code>
+                  <code class="notify__code">{instance}</code>
+                  <code class="notify__code">{error_detail}</code>
+                  {{ t('notify.templateVarsTail') }}
+                </n-text>
+              </n-space>
             </n-form-item>
             <n-form-item :label="t('notify.webhookRedact')">
               <n-space align="center" :size="8">
@@ -628,6 +649,15 @@ async function runTest(): Promise<void> {
             <n-text class="notify__row-name">{{ t(`notify.channel.${key}`) }}</n-text>
             <n-text depth="3" class="notify__row-summary">{{ channelSummary(key) }}</n-text>
             <n-space :size="8">
+              <n-button
+                size="tiny"
+                secondary
+                :disabled="!isConfigured(key, configQuery.data.value) || testing"
+                :loading="testing && testedChannel === key"
+                @click="runTest(key)"
+              >
+                {{ t('notify.list.test') }}
+              </n-button>
               <n-button size="tiny" secondary @click="loadChannel(key)">{{ t('notify.list.edit') }}</n-button>
               <n-button
                 size="tiny"
@@ -644,26 +674,35 @@ async function runTest(): Promise<void> {
         <n-text v-else depth="3">{{ t('common.loading') }}</n-text>
 
         <n-space :size="8">
-          <n-button size="small" secondary :loading="testing" :disabled="!hasAnyChannel" @click="runTest">
+          <n-button
+            size="small"
+            secondary
+            :loading="testing && !testedChannel"
+            :disabled="!hasAnyChannel || testing"
+            @click="runTest()"
+          >
             <template #icon>
               <n-icon :size="16"><IconBell /></n-icon>
             </template>
-            {{ t('notify.test') }}
+            {{ t('notify.testAll') }}
           </n-button>
         </n-space>
 
-        <!-- E24 逐渠道结果（失败必须带原因，禁止静默） -->
+        <!-- E24 逐渠道结果（失败必须带原因，禁止静默）；顶部明示本次测试范围，避免多渠道时分不清测的是哪个 -->
         <n-space v-if="testResult" vertical :size="8">
           <n-space align="center" :size="8">
             <StatusTag
               :kind="testResult.ok ? 'success' : 'error'"
               :label="testResult.ok ? t('notify.testOk') : t('notify.testFailed')"
             />
+            <n-text depth="2" class="notify__scope">
+              {{ t('notify.testScope') }}：{{ testedChannel ? t(`notify.channel.${testedChannel}`) : t('notify.testAll') }}
+            </n-text>
             <n-text depth="3" class="notify__hint">{{ testResult.latency_ms }} ms</n-text>
           </n-space>
           <template v-for="channel in testResult.channels" :key="channel.channel">
             <n-space align="center" :size="8">
-              <StatusTag :kind="channel.ok ? 'success' : 'error'" :label="channel.channel" />
+              <StatusTag :kind="channel.ok ? 'success' : 'error'" :label="t(`notify.channel.${channel.channel}`)" />
               <n-text v-if="channel.reason" depth="2" class="notify__hint">{{ channel.reason }}</n-text>
             </n-space>
           </template>
@@ -685,6 +724,10 @@ async function runTest(): Promise<void> {
                 :disabled="configQuery.isLoading.value"
               />
               <n-text depth="3" class="notify__hint">{{ t('notify.instanceNameHint') }}</n-text>
+              <n-text depth="3" class="notify__hint">
+                {{ t('notify.instanceTemplateHint') }}
+                <code class="notify__code">{instance}</code>
+              </n-text>
             </n-space>
           </n-form-item>
           <n-form-item :label="t('notify.onSuccess')">
@@ -732,6 +775,21 @@ async function runTest(): Promise<void> {
 
 .notify__hint {
   font-size: 12px;
+}
+
+.notify__scope {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 占位码样式：用 fallback 而不是依赖主题变量，暗色/亮色都保持可读 */
+.notify__code {
+  margin: 0 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.16);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
 }
 
 .notify__num {

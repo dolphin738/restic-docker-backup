@@ -152,7 +152,11 @@ export default {
     webhookUrl: 'Webhook 地址',
     webhookPlaceholder: '自建 webhook 完整 URL',
     webhookTemplate: 'Webhook 模板（可选）',
-    templatePlaceholder: '支持 {task_name}/{status}/{file_count}/{bytes_done}/{skipped_count}/{error_detail} 等占位；留空用默认格式',
+    // 占位清单在页面模板里以字面量渲染：写进 i18n 消息会被 vue-i18n 当成命名插值，
+    // 未传参数时渲染成空串（实测「支持 ////等占位」）。这里只放不含花括号的说明文字。
+    templatePlaceholder: '留空则使用默认格式（标题 + 多行正文）',
+    templateVarsLabel: '可用占位：',
+    templateVarsTail: '；其中 instance 为实例名称（在下方「全局告警规则」里设置），脱敏开启时仍保留真实值',
     meowNickname: 'MeoW 昵称',
     meowPlaceholder: 'MeoW App 中的设备昵称',
     meowMsgType: 'MeoW 消息类型',
@@ -185,7 +189,9 @@ export default {
     // 来源实例标识（多主机共用一个渠道时区分是哪台机器发的）
     instanceName: '实例名称',
     instanceNamePlaceholder: '如 nas-01',
-    instanceNameHint: '多台主机共用一个通知渠道时用于区分来源；留空则回落到环境变量 NOTIFY_INSTANCE_NAME，再回落到主机名。',
+    instanceNameHint:
+      '多台主机共用一个通知渠道时用于区分来源：通知标题会带「[实例名]」前缀。留空则回落到环境变量 NOTIFY_INSTANCE_NAME，再回落到主机名。',
+    instanceTemplateHint: '自建 Webhook 模板可加占位',
     // C2 SMTP 邮件渠道
     mailHost: 'SMTP 服务器',
     mailHostPlaceholder: '如 smtp.example.com',
@@ -206,6 +212,8 @@ export default {
     urlClear: '清除',
     urlClearUndo: '撤销清除',
     test: '发送测试消息',
+    testAll: '测试全部渠道',
+    testScope: '本次测试范围',
     testOk: '测试成功',
     testFailed: '测试失败',
     // 渠道类型下拉（A 方案：每种渠道一套配置；选类型 → 出该类型配置项）
@@ -236,6 +244,7 @@ export default {
       summaryNickname: '设备昵称：{name}',
       summaryMail: '{host} ← {from}',
       edit: '编辑',
+      test: '测试',
       clear: '清除',
       clearTitle: '清除该渠道配置',
       clearDesc: '将清空「{name}」的全部配置字段，该渠道不再发送任何通知。此操作不可撤销。',

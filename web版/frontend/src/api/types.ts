@@ -950,9 +950,12 @@ export interface NotifyConfigPatch {
   mail_redact?: boolean
 }
 
+/** 通知渠道 key（与后端 NotifyChannel 白名单同口径，页面/API/响应三处共用）。 */
+export type NotifyChannel = 'healthchecks' | 'webhook' | 'meow' | 'mail'
+
 /** E24 单渠道测试结果（失败必须带原因）。 */
 export interface NotifyTestChannel {
-  channel: 'healthchecks' | 'webhook' | 'meow' | 'mail'
+  channel: NotifyChannel
   ok: boolean
   reason: string | null
 }

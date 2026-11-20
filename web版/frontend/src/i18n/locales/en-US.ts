@@ -161,7 +161,12 @@ export default {
     webhookUrl: 'Webhook URL',
     webhookPlaceholder: 'Full URL of your self-hosted webhook',
     webhookTemplate: 'Webhook template (optional)',
-    templatePlaceholder: 'Placeholders like {task_name}/{status}/{file_count}/{bytes_done}/{skipped_count}/{error_detail}; empty = default format',
+    // Placeholder list is rendered as literals in the page template: keeping {x} inside an
+    // i18n message makes vue-i18n treat it as a named interpolation and render an empty string.
+    templatePlaceholder: 'Empty = default format (title + multi-line body)',
+    templateVarsLabel: 'Placeholders:',
+    templateVarsTail:
+      '; instance is the label set in "Global alert rules" below and keeps its real value even when redaction is on',
     meowNickname: 'MeoW nickname',
     meowPlaceholder: 'Device nickname in the MeoW app',
     meowMsgType: 'MeoW message type',
@@ -194,7 +199,9 @@ export default {
     // Source instance label (tell which host a notification came from when channels are shared)
     instanceName: 'Instance name',
     instanceNamePlaceholder: 'e.g. nas-01',
-    instanceNameHint: 'Distinguishes the source when multiple hosts share one notification channel; if left empty, falls back to the NOTIFY_INSTANCE_NAME environment variable, then to the hostname.',
+    instanceNameHint:
+      'Distinguishes the source when multiple hosts share one notification channel: the notification title is prefixed with [instance]. If left empty, falls back to the NOTIFY_INSTANCE_NAME environment variable, then to the hostname.',
+    instanceTemplateHint: 'Custom webhook templates can include the placeholder',
     mailHost: 'SMTP server',
     mailHostPlaceholder: 'e.g. smtp.example.com',
     mailPort: 'SMTP port',
@@ -214,6 +221,8 @@ export default {
     urlClear: 'Clear',
     urlClearUndo: 'Undo clear',
     test: 'Send test message',
+    testAll: 'Test all channels',
+    testScope: 'Test scope',
     testOk: 'Test succeeded',
     testFailed: 'Test failed',
     // Channel type dropdown (plan A: one config set per channel; pick type → that type's fields)
@@ -244,6 +253,7 @@ export default {
       summaryNickname: 'Device nickname: {name}',
       summaryMail: '{host} ← {from}',
       edit: 'Edit',
+      test: 'Test',
       clear: 'Clear',
       clearTitle: 'Clear this channel',
       clearDesc: 'Clears every field of "{name}"; this channel stops sending notifications. This cannot be undone.',
