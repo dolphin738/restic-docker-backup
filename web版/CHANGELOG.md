@@ -1,5 +1,11 @@
 # 更新日志（Changelog）
 
+**未发布 · 全站备份落盘 ADR 0005 补登 + 回执健壮性收口（2026-11-21，code-review 双轴审查）**
+
+- **Standards 硬违规修复**：新增 `docs/adr/0005-全站备份导出落盘.md` 此前未进《文档管理规范》§6 决策记录层登记表（先例 v1.106/0004 建档同批登记 §6 + CHANGELOG），本批补 §6 行 + 本条目 + 规范升版 v1.143 → v1.144。
+- **Spec minor 修复**：`site_restore.read_last_receipt` 原只校验字段齐全/类型，含未知键的 `receipt.json` 会在路由 `SiteBackupReceipt(**receipt)` 因 `extra_forbidden` 抛 500，与 ADR 0005「畸形回执不抛 500」声明不符；改为只回 `backup_filename`/`manifest_short`/`units`/`blocks` 四键（多余键剔除），新增 `test_last_backup_receipt_unknown_key_stripped` 回归。
+- **边界项（owner 2026-11-21 裁决「加吧」后已修）**：`move_backup_artifacts` 迁移到「已含不同指纹旧包」的目标目录时原会短暂两份并存、须等下次备份清理；现迁移后直接清掉目标目录里非当前备份的旧包，任何时刻严格只留一份，新增 `test_switch_backup_dir_prunes_stale_pack_in_target` 回归。
+
 **未发布 · 新增「契约计数 ↔ 测试断言」CI 门禁（2026-11-21，源于 schemas 128→130 漏网事故）**
 
 > 事故链：并发改动把契约 `schemas` 从 128 增到 130（`NotifyTestRequest`），而 `test_site_restore_v2_api.py` 里写死的 `== 129` 没跟改；提交前只跑了 ruff / 红线 / 契约重生，**没重跑 pytest**，于是这条红一路漏到推送之后，靠补丁 `f9776c7` 才修。pytest 本可捕获，但它在全量末尾（~8 min）才报，且**断言被整段删掉时反而全绿**——「删断言修红」无人拦。
