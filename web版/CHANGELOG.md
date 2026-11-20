@@ -1,5 +1,12 @@
 # 更新日志（Changelog）
 
+**未发布 · 备份输出目录白名单放宽到 /sources（2026-11-21，owner 裁决）**
+
+- **需求**：真机 docker 部署填 `/data` 外的已挂载持久化卷路径报「参数校验失败」；owner 裁决走放宽方案，允许 docker 下备份输出落到 `sources_root`（默认 `/sources`，已挂载持久化卷）。
+- **实现**：`path_mapper.backup_output_allowed_prefixes` docker 分支由 `(data_dir,)` 放宽为 `(data_dir, sources_root)`（前缀从 settings 派生、无路径字面量，S1 不破）；前缀校验改 `abspath(normpath(prefix))` 与 candidate 对称。host 形态不变。写侧 422 文案同步在 message 里列出真实允许前缀。
+  - **关于 `abspath` 加固（code-review scope-creep 判断项的说明）**：这一步严格说超出「纯放宽」范围，但**是本轮放宽在 Windows/WSL 开发测试环境真正生效的必要配套**——candidate 已走 `abspath`，若前缀只 `normpath`，POSIX 前缀 `/sources` 在带盘符的工作机上会被留成盘符相对路径、与 candidate 的盘符绝对路径失配，导致本菜单例在 Windows 上假阴性；Linux/docker 生产环境无行为差异。为保持「一条逻辑改动」的可回归性，同批保留并在本条单列说明。
+- **回归**：新增 `test_backup_output_dir_accepts_sources_prefix_in_docker`（填 sources_root 本身 → 通过并真实落盘、/etc 仍 422；同时命中 `matched==browse_root` 首次激活 `host_deny_prefixes` 循环的分支，确认放宽不误伤该路径）；测试去重抽 `_put_backup_dir` / `_backup_to_dir` 私有 helper 与既有 data_dir 用例共用；v2 API 全量 30 passed。文档同步：架构 v1.36 + §4.3 配置键表、ADR 0005、compose配置说明.md §1 表 + §2 段落（审查发现 §2 旧口径漏改，已补）。
+
 **未发布 · 全站备份落盘 ADR 0005 补登 + 回执健壮性收口（2026-11-21，code-review 双轴审查）**
 
 - **Standards 硬违规修复**：新增 `docs/adr/0005-全站备份导出落盘.md` 此前未进《文档管理规范》§6 决策记录层登记表（先例 v1.106/0004 建档同批登记 §6 + CHANGELOG），本批补 §6 行 + 本条目 + 规范升版 v1.143 → v1.144。

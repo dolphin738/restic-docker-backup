@@ -238,7 +238,8 @@ def browse_allowed_prefixes(settings: Settings | None = None) -> tuple[str, ...]
 def backup_output_allowed_prefixes(settings: Settings | None = None) -> tuple[str, ...]:
     """第二轮 Q1-B：全站备份输出目录白名单前缀（由部署形态派生，S1 单一事实源）。
 
-    docker -> (settings.data_dir,)：容器内只有数据卷可持久挂载，备份包必须落其中；
+    docker -> (settings.data_dir, settings.sources_root)：数据卷 + 已挂载的备份源卷
+              （/sources，owner 2026-11-21 裁决放宽）均可作持久化输出；
     host   -> (settings.browse_root,) = ("/",)：进程可见主机整棵文件系统，
              安全边界由 host_deny_prefixes 承担（仓库/应用数据/密码文件目录
              不可作为输出，与备份源同一口径）。
@@ -248,7 +249,7 @@ def backup_output_allowed_prefixes(settings: Settings | None = None) -> tuple[st
     resolved = settings or get_settings()
     if resolved.browse_root == "/":
         return (resolved.browse_root,)
-    return (resolved.data_dir,)
+    return (resolved.data_dir, resolved.sources_root)
 
 
 def validate_backup_output_dir(raw: str, settings: Settings | None = None) -> str:
@@ -267,7 +268,9 @@ def validate_backup_output_dir(raw: str, settings: Settings | None = None) -> st
     prefixes = backup_output_allowed_prefixes(resolved)
     matched: str | None = None
     for prefix in prefixes:
-        root = Path(os.path.normpath(prefix))
+        # 与 candidate 同样经 abspath：POSIX 前缀（如 /sources）在 Windows 开发机上
+        # 才不会被 normpath 留成盘符相对路径而与 candidate 的盘符绝对路径失配。
+        root = Path(os.path.abspath(os.path.normpath(prefix)))
         if candidate == root or root in candidate.parents:
             matched = prefix
             break

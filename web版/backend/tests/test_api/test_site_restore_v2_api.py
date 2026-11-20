@@ -324,6 +324,25 @@ async def test_last_backup_receipt_unknown_key_stripped(site_app):
     assert "unexpected_key" not in resp.json()
 
 
+async def _put_backup_dir(ns, path, *, accepted: bool):
+    """PUT config 设 site.backup_output_dir 并断言写侧 S1 校验结果。"""
+    resp = await ns.client.put(
+        '/api/config', json={'patch': {'site.backup_output_dir': str(path)}}, headers=ORIGIN,
+    )
+    assert resp.status_code == (200 if accepted else 422), resp.text
+    return resp
+
+
+async def _backup_to_dir(ns, path) -> str:
+    """在 path 执行一次备份，断言回执文件真实落盘，返回备份文件名。"""
+    from pathlib import Path
+    post = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
+    assert post.status_code == 200, post.text
+    name = post.json()['backup_filename']
+    assert (Path(path) / name).exists()
+    return name
+
+
 @pytest.mark.asyncio
 async def test_backup_output_dir_config_validates_and_relocates_output(site_app):
     """Q1-B：config 键 site.backup_output_dir 写侧 S1 校验，落盘目录按配置走。"""
@@ -332,17 +351,29 @@ async def test_backup_output_dir_config_validates_and_relocates_output(site_app)
     from pathlib import Path
     settings = ns.app.state.settings
     good = str(Path(settings.data_dir) / 'custom-backups')
-    # 写侧接受 data_dir 子树；不接受数据目录之外的路径（docker 契约）
-    bad = '/etc/elsewhere'
-    resp_bad = await ns.client.put('/api/config', json={'patch': {'site.backup_output_dir': bad}}, headers=ORIGIN)
-    assert resp_bad.status_code == 422, resp_bad.text
-    resp_good = await ns.client.put('/api/config', json={'patch': {'site.backup_output_dir': good}}, headers=ORIGIN)
-    assert resp_good.status_code == 200, resp_good.text
-    post = await ns.client.post('/api/site-backup/backup', json={'password': PASSWORD}, headers=ORIGIN)
-    assert post.status_code == 200, post.text
-    assert (Path(settings.data_dir) / 'custom-backups' / post.json()['backup_filename']).exists()
+    # 写侧接受 data_dir 子树与已挂载的备份源根 /sources（docker 契约，owner 2026-11-21
+    # 裁决放宽到 /sources）；其余路径（如 /etc）仍拒绝。
+    await _put_backup_dir(ns, '/etc/elsewhere', accepted=False)
+    await _put_backup_dir(ns, good, accepted=True)
+    name = await _backup_to_dir(ns, good)
     last = await ns.client.get('/api/site-backup/last-backup', headers=ORIGIN)
-    assert last.json()['backup_filename'] == post.json()['backup_filename']
+    assert last.json()['backup_filename'] == name
+
+
+@pytest.mark.asyncio
+async def test_backup_output_dir_accepts_sources_prefix_in_docker(make_app, tmp_path):
+    """owner 2026-11-21 裁决：docker 下备份输出目录放宽到已挂载持久化卷 /sources。"""
+    from pathlib import Path
+    src_dir = Path(tmp_path) / 'sources-vol'
+    ns = await make_app({'SOURCES_ROOT': str(src_dir), 'RESTIC_BINARY': sys.executable})
+    await finish_bootstrap(ns)
+    # 填 sources_root 本身（== docker 下 browse_root）：既验证放宽生效，又正好命中
+    # matched==browse_root 首次激活 host_deny_prefixes 循环的分支（放宽前为死代码）——
+    # src_dir 不在 deny 前缀内，应放行不被误伤；随后真实落盘。
+    await _put_backup_dir(ns, src_dir, accepted=True)
+    await _backup_to_dir(ns, src_dir)
+    # 数据目录外且非 /sources 的路径仍拒绝（安全边界未整体放开）
+    await _put_backup_dir(ns, '/etc/elsewhere', accepted=False)
 
 
 @pytest.mark.asyncio

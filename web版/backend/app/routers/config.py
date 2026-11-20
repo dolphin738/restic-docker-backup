@@ -373,8 +373,8 @@ def _validate_patch_values(patch: dict[str, str | None], settings: Any | None = 
                 data={"key": key, "value": raw[:200]},
             )
         elif key == SITE_BACKUP_OUTPUT_DIR_KEY and value:
-            # Q1-B 备份输出目录：非空须过 S1 白名单（docker 限 data_dir 子树；
-            # host 放开但 deny 仓库/应用数据/密码文件目录），空 = 回落 settings/env。
+            # Q1-B 备份输出目录：非空须过 S1 白名单（docker 限 data_dir 与 sources_root
+            # 两个已挂载卷子树；host 放开但 deny 仓库/应用数据/密码文件目录），空 = 回落 settings/env。
             try:
                 validate_backup_output_dir(value, settings)
             except PathValidationError as exc:
