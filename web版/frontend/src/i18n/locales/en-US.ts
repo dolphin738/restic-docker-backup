@@ -191,6 +191,10 @@ export default {
     webhookRedact: 'Webhook redaction',
     meowRedact: 'MeoW redaction',
     redactHint: 'When on, sensitive variables (paths/host/error detail) are stripped from messages without placeholders; MeoW defaults on (third-party service)',
+    // Source instance label (tell which host a notification came from when channels are shared)
+    instanceName: 'Instance name',
+    instanceNamePlaceholder: 'e.g. nas-01',
+    instanceNameHint: 'Distinguishes the source when multiple hosts share one notification channel; if left empty, falls back to the NOTIFY_INSTANCE_NAME environment variable, then to the hostname.',
     mailHost: 'SMTP server',
     mailHostPlaceholder: 'e.g. smtp.example.com',
     mailPort: 'SMTP port',

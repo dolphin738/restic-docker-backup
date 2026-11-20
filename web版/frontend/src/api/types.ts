@@ -909,6 +909,8 @@ export interface NotifyConfigResponse {
   skipped_threshold: number
   webhook_redact: boolean
   meow_redact: boolean
+  /** 通知来源实例标签（空串 = 未配置，运行期回落主机名/env）。 */
+  instance_name: string
   /** C2 SMTP 邮件（密码只回 mail_password_set）。 */
   mail_host: string
   mail_port: number
@@ -935,6 +937,8 @@ export interface NotifyConfigPatch {
   skipped_threshold?: number
   webhook_redact?: boolean
   meow_redact?: boolean
+  /** 来源实例标签：'' = 清除（回落主机名/env），非空 = 设置。 */
+  instance_name?: string
   /** C2 SMTP 邮件；mail_password 三态（undefined=不变 / ''=清除 / 非空=设置）。 */
   mail_host?: string
   mail_port?: number

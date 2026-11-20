@@ -2025,6 +2025,18 @@
             ],
             "title": "Healthchecks Url"
           },
+          "instance_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instance Name"
+          },
           "mail_from": {
             "anyOf": [
               {
@@ -2287,6 +2299,11 @@
             "default": false,
             "title": "Healthchecks Url Set",
             "type": "boolean"
+          },
+          "instance_name": {
+            "default": "",
+            "title": "Instance Name",
+            "type": "string"
           },
           "mail_from": {
             "default": "",

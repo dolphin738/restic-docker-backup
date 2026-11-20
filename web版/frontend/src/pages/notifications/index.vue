@@ -316,6 +316,8 @@ async function confirmClear(): Promise<void> {
 
 const onSuccess = ref(false)
 const skippedThreshold = ref<number>(100)
+/** 来源实例标签（全局）：留空 = 未配置，运行期回落主机名（与后端回退链同口径）。 */
+const instanceName = ref('')
 const savingRules = ref(false)
 
 watch(configQuery.data, (data) => {
@@ -324,6 +326,7 @@ watch(configQuery.data, (data) => {
   }
   onSuccess.value = data.on_success
   skippedThreshold.value = data.skipped_threshold
+  instanceName.value = data.instance_name ?? ''
 })
 
 async function saveRules(): Promise<void> {
@@ -332,7 +335,12 @@ async function saveRules(): Promise<void> {
   }
   savingRules.value = true
   try {
-    await updateNotifyConfig({ on_success: onSuccess.value, skipped_threshold: skippedThreshold.value ?? 100 })
+    await updateNotifyConfig({
+      on_success: onSuccess.value,
+      skipped_threshold: skippedThreshold.value ?? 100,
+      // 空串 = 清除该键（回落主机名/env），与应用内提示一致
+      instance_name: instanceName.value.trim(),
+    })
     message.success(t('notify.rules.saved'))
     await configQuery.refetch()
   } catch {
@@ -669,6 +677,16 @@ async function runTest(): Promise<void> {
       <n-space vertical :size="12">
         <n-text depth="3">{{ t('notify.rules.desc') }}</n-text>
         <n-form label-placement="left" label-width="160" size="small" class="notify__form">
+          <n-form-item :label="t('notify.instanceName')">
+            <n-space vertical :size="4" class="notify__field">
+              <n-input
+                v-model:value="instanceName"
+                :placeholder="t('notify.instanceNamePlaceholder')"
+                :disabled="configQuery.isLoading.value"
+              />
+              <n-text depth="3" class="notify__hint">{{ t('notify.instanceNameHint') }}</n-text>
+            </n-space>
+          </n-form-item>
           <n-form-item :label="t('notify.onSuccess')">
             <n-space align="center" :size="8">
               <n-switch v-model:value="onSuccess" size="small" :aria-label="t('notify.onSuccessHint')" />

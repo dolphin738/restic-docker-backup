@@ -3062,6 +3062,8 @@ export interface components {
         NotifyConfigPatch: {
             /** Healthchecks Url */
             healthchecks_url?: string | null;
+            /** Instance Name */
+            instance_name?: string | null;
             /** Mail From */
             mail_from?: string | null;
             /** Mail Host */
@@ -3116,6 +3118,11 @@ export interface components {
              * @default false
              */
             healthchecks_url_set: boolean;
+            /**
+             * Instance Name
+             * @default
+             */
+            instance_name: string;
             /**
              * Mail From
              * @default

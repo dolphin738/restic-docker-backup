@@ -182,6 +182,10 @@ export default {
     webhookRedact: 'Webhook 脱敏',
     meowRedact: 'MeoW 脱敏',
     redactHint: '开启后敏感变量（路径/主机/错误详情等）从消息中直接剔除，不出占位符；MeoW 默认开启（第三方服务）',
+    // 来源实例标识（多主机共用一个渠道时区分是哪台机器发的）
+    instanceName: '实例名称',
+    instanceNamePlaceholder: '如 nas-01',
+    instanceNameHint: '多台主机共用一个通知渠道时用于区分来源；留空则回落到环境变量 NOTIFY_INSTANCE_NAME，再回落到主机名。',
     // C2 SMTP 邮件渠道
     mailHost: 'SMTP 服务器',
     mailHostPlaceholder: '如 smtp.example.com',

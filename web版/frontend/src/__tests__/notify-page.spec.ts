@@ -9,7 +9,7 @@
  */
 
 import { flushPromises } from '@vue/test-utils'
-import { NSelect } from 'naive-ui'
+import { NCard, NSelect } from 'naive-ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import NotificationsPage from '@/pages/notifications/index.vue'
@@ -45,6 +45,7 @@ const BASE_CONFIG = {
   skipped_threshold: 100,
   webhook_redact: false,
   meow_redact: true,
+  instance_name: '',
   mail_host: '',
   mail_port: 587,
   mail_username: '',
@@ -248,6 +249,54 @@ describe('通知设置页：保存与清除', () => {
 
     expect(mocks.patches).toHaveLength(1)
     expect(mocks.patches[0]).toEqual({ healthchecks_url: '' })
+    w.unmount()
+  })
+})
+
+describe('通知设置页：来源实例名称（多主机区分）', () => {
+  it('告警规则卡展示实例名称字段与说明，并随配置回填', async () => {
+    mocks.notify = { ...BASE_CONFIG, instance_name: 'nas-01' }
+    const w = mountPage()
+    await flushPromises()
+
+    const input = w.find('input[placeholder="如 nas-01"]')
+    expect(input.exists()).toBe(true)
+    expect((input.element as HTMLInputElement).value).toBe('nas-01')
+    expect(w.text()).toContain('多台主机共用一个通知渠道时用于区分来源')
+    w.unmount()
+  })
+
+  it('保存全局规则时一并提交实例名称（走既有 updateNotifyConfig，去首尾空白）', async () => {
+    const w = mountPage()
+    await flushPromises()
+    await w.find('input[placeholder="如 nas-01"]').setValue('  backup-node-1  ')
+
+    const rulesCard = w.findAllComponents(NCard).find((c) => c.props('title') === '告警规则（全局）')
+    expect(rulesCard).toBeDefined()
+    await rulesCard?.findAll('button').find((b) => b.text() === '保存')?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.patches).toHaveLength(1)
+    expect(mocks.patches[0]).toMatchObject({
+      on_success: false,
+      skipped_threshold: 100,
+      instance_name: 'backup-node-1',
+    })
+    w.unmount()
+  })
+
+  it('清空实例名称后保存提交空串（清除配置键，回落主机名）', async () => {
+    mocks.notify = { ...BASE_CONFIG, instance_name: 'nas-01' }
+    const w = mountPage()
+    await flushPromises()
+    await w.find('input[placeholder="如 nas-01"]').setValue('')
+
+    const rulesCard = w.findAllComponents(NCard).find((c) => c.props('title') === '告警规则（全局）')
+    await rulesCard?.findAll('button').find((b) => b.text() === '保存')?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.patches).toHaveLength(1)
+    expect(mocks.patches[0]).toMatchObject({ instance_name: '' })
     w.unmount()
   })
 })
