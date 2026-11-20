@@ -18,8 +18,20 @@ import { copyWithNotify } from '@/utils/clipboard'
 import { lightThemeOverrides } from '@/theme/tokens'
 
 vi.mock('@/utils/clipboard', () => ({ copyWithNotify: vi.fn(async () => {}) }))
+vi.mock('@/api/config', () => ({
+  getConfig: vi.fn(async () => ({ items: [{ key: 'site.backup_output_dir', value: '', source: 'default' }] })),
+}))
+vi.mock('@/api/settings', () => ({ saveConfigPatch: vi.fn(async () => ({})) }))
+vi.mock('@/composables/useConfigPatch', () => ({
+  useConfigPatch: vi.fn(() => ({ saving: { value: false }, save: vi.fn(async () => true) })),
+}))
+vi.mock('@tanstack/vue-query', async () => {
+  const { ref } = await import('vue')
+  return { useQuery: vi.fn(() => ({ data: ref({ items: [] }), refetch: vi.fn() })) }
+})
 
 const mocks = vi.hoisted(() => ({
+  lastBackup: null as { backup_filename: string; manifest_short: string; units: number; blocks: number } | null,
   exportCalls: [] as Array<Record<string, unknown>>,
   uploadCalls: [] as Array<Record<string, unknown>>,
   clearCalls: [] as string[],
@@ -37,10 +49,15 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/siteRestore', () => ({
-  exportSiteV3Pack: vi.fn(async (body: Record<string, unknown>) => {
+  backupSitePack: vi.fn(async (body: Record<string, unknown>) => {
     mocks.exportCalls.push(body)
-    return { format: 'restic-web-site-backup', version: 3, manifest: { created_at: '2026-11-11T00:00:00Z' } }
+    return {
+      backup_filename: 'restic-web-site-v3-abcdef123456.json',
+      manifest_short: 'abcdef123456', units: 4, blocks: 8,
+    }
   }),
+  downloadSiteBackupUrl: vi.fn((name: string) => `/api/site-backup/exports/${name}/download`),
+  getLastBackup: vi.fn(async () => mocks.lastBackup),
   uploadSitePack: vi.fn(async (body: Record<string, unknown>) => {
     mocks.uploadCalls.push(body)
     return {
@@ -127,6 +144,7 @@ beforeEach(() => {
   mocks.exportCalls.length = 0
   mocks.uploadCalls.length = 0
   mocks.clearCalls.length = 0
+  mocks.lastBackup = null
   mocks.units[1].disabled = false
   mocks.units[1].passfileConfigured = true
   mocks.graph = { units: [], edges: [], advisories: [] }
@@ -559,27 +577,69 @@ describe('PanelExport（打磨 #1/#2/#3）', () => {
     expect(button(wrapper, zhCN.settings.siteRestore.exportBtn)!.attributes('disabled')).toBeUndefined()
   })
 
-  it('#2 导出文件名含 12 位指纹，并在回执里回显', async () => {
-    const downloads: string[] = []
+  it('#2 备份后在回执里回显服务端文件名与指纹，并显示下载按钮（不再 Blob 即时下载）', async () => {
     const createObjectURL = vi.fn(() => 'blob:x')
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      downloads.push(this.download)
-    })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
     const wrapper = mountPanel()
     await flushPromises()
     await fillPassword(wrapper)
     await button(wrapper, zhCN.settings.siteRestore.exportBtn)!.trigger('click')
-    // happy-dom 21 起提供 crypto.subtle → 指纹计算变成**真异步**（此前同步回落 null），
-    // 单次 flushPromises 不再足够；用 waitFor 等下载事件，避免并发时的时序抖动。
-    await vi.waitFor(() => expect(downloads).toHaveLength(1))
-    expect(downloads[0]).toMatch(/^restic-web-site-v3-[0-9a-f]{12}\.json$/)
-    const short = downloads[0].slice('restic-web-site-v3-'.length, -'.json'.length)
-    expect(wrapper.find('[data-testid="export-receipt"]').text()).toContain(short)
+    await flushPromises()
+
+    // 不再有前端 Blob 下载
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(clickSpy).not.toHaveBeenCalled()
+    // 回执来自服务端回执（文件名 + 12 位指纹）
+    const short = 'abcdef123456'
+    const receipt = wrapper.find('[data-testid="export-receipt"]')
+    expect(receipt.exists()).toBe(true)
+    expect(receipt.text()).toContain(short)
+    expect(receipt.text()).toContain('restic-web-site-v3-abcdef123456.json')
+    // 下载按钮出现在回执后，href 指向专用端点
+    const dl = wrapper.find('[data-testid="download-btn"]')
+    expect(dl.exists()).toBe(true)
+    expect(dl.text()).toContain(zhCN.settings.siteRestore.downloadBtn)
+    expect(dl.attributes('href')).toContain('/api/site-backup/exports/restic-web-site-v3-abcdef123456.json/download')
+    expect(dl.attributes('download')).toBeDefined()
     clickSpy.mockRestore()
+  })
+
+  it('#4 刷新后从服务端回执恢复「下载」按钮（Q2-B）', async () => {
+    mocks.lastBackup = { backup_filename: 'restic-web-site-v3-123456abcdef.json', manifest_short: '123456abcdef', units: 2, blocks: 4 }
+    const wrapper = mountPanel()
+    await flushPromises()
+    const receipt = wrapper.find('[data-testid="export-receipt"]')
+    expect(receipt.exists()).toBe(true)
+    expect(receipt.text()).toContain('123456abcdef')
+    const dl = wrapper.find('[data-testid="download-btn"]')
+    expect(dl.exists()).toBe(true)
+    expect(dl.attributes('href')).toContain('/api/site-backup/exports/restic-web-site-v3-123456abcdef.json/download')
+  })
+  it('布局：保存路径输入框与「复制」按钮同排、紧邻其右侧', () => {
+    const wrapper = mountPanel()
+    const copyEl = wrapper.find('[data-testid="password-copy"]').element
+    const dirEl = wrapper.find('[data-testid="backup-dir-input"]').element
+    const copyRow = copyEl.closest('.site-restore__row')
+    expect(copyRow).not.toBeNull()
+    expect(dirEl.closest('.site-restore__row')).toBe(copyRow)
+    // 复制按钮之后紧接着就是路径标签（DOM 顺序：复制 → 路径 label → 输入框 → 保存）
+    expect(copyEl.compareDocumentPosition(dirEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('布局：「下载」按钮与「再输一次包口令」同排、在「备份」按钮下方', async () => {
+    mocks.lastBackup = { backup_filename: 'restic-web-site-v3-123456abcdef.json', manifest_short: '123456abcdef', units: 2, blocks: 4 }
+    const wrapper = mountPanel()
+    await flushPromises()
+    const confirmEl = wrapper.find('[data-testid="pack-password-confirm"]').element
+    const dlEl = wrapper.find('[data-testid="download-btn"]').element
+    const confirmRow = confirmEl.closest('.site-restore__row')
+    expect(confirmRow).not.toBeNull()
+    expect(dlEl.closest('.site-restore__row')).toBe(confirmRow)
+    // 确认口令行在「备份」按钮所在行之后（下方）
+    const backupEl = wrapper.find('[data-testid="backup-btn"]').element
+    expect(backupEl.closest('.site-restore__row')!.compareDocumentPosition(confirmRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('#3 上传区显示所选文件名与大小，上传中给不确定进度条', async () => {

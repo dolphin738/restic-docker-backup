@@ -24,15 +24,20 @@
  * 顺序纪律：先看明文清单摘要（不需口令）→ 再输口令预检（PanelPlan）→ 才看得到
  * 单元名与影响面。倒计时按服务端 ttl_seconds 起算，**不比客户端绝对时间**。
  */
+import { useQuery } from '@tanstack/vue-query'
 import { NAlert, NButton, NCard, NCheckbox, NInput, NProgress, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { getConfig } from '@/api/config'
+import { saveConfigPatch } from '@/api/settings'
 import {
   SITE_V3_PACK_FORMAT,
   SITE_V3_PACK_VERSION,
+  backupSitePack,
   clearSitePack,
-  exportSiteV3Pack,
+  downloadSiteBackupUrl,
+  getLastBackup,
   uploadSitePack,
 } from '@/api/siteRestore'
 import {
@@ -45,6 +50,7 @@ import {
 } from '@/api/siteUnits'
 import type { SitePackUploadReport } from '@/api/types'
 import { isAppError } from '@/api/http'
+import { useConfigPatch } from '@/composables/useConfigPatch'
 import PasswordInput from '@/components/PasswordInput.vue'
 import { copyWithNotify } from '@/utils/clipboard'
 import { formatBytes } from '@/utils/format'
@@ -68,8 +74,34 @@ const exporting = ref(false)
 const uploading = ref(false)
 const clearing = ref(false)
 const picked = ref<{ name: string; size: number; pack: Record<string, unknown> } | null>(null)
-/** 导出成功回执：文件名（含 12 位指纹）+ 指纹（打磨 #2）。 */
+/** 备份成功回执：服务端生成的文件名（含 12 位指纹）+ 指纹；驱动「下载」按钮。 */
 const exported = ref<{ name: string; short: string } | null>(null)
+
+// ---------------------------------------------------------- 备份保存路径（config 键 site.backup_output_dir）
+const BACKUP_OUTPUT_DIR_KEY = 'site.backup_output_dir'
+const configQuery = useQuery({ queryKey: ['config', 'settings-page'], queryFn: getConfig })
+const backupOutputDir = ref('')
+/** DB 键覆盖 settings 默认目录；本 panel 的保存链复用全站 useConfigPatch。 */
+const configPatch = useConfigPatch({
+  submit: saveConfigPatch,
+  successMessage: () => t('settings.siteRestore.backupDirSaved'),
+  notify: (text) => message.success(text),
+  refetch: () => configQuery.refetch(),
+})
+const backupOutputDirItem = computed(
+  () => configQuery.data.value?.items?.find((item) => item.key === BACKUP_OUTPUT_DIR_KEY) ?? null,
+)
+const backupOutputDirEnvLocked = computed(() => backupOutputDirItem.value?.source === 'env')
+watch(configQuery.data, (data) => {
+  backupOutputDir.value = data?.items?.find((item) => item.key === BACKUP_OUTPUT_DIR_KEY)?.value ?? ''
+})
+const backupOutputDirDirty = computed(
+  () => backupOutputDir.value !== (backupOutputDirItem.value?.value ?? ''),
+)
+async function onSaveBackupDir(): Promise<void> {
+  if (!backupOutputDirDirty.value || backupOutputDirEnvLocked.value) return
+  await configPatch.save({ [BACKUP_OUTPUT_DIR_KEY]: backupOutputDir.value })
+}
 const summary = ref<SitePackSummary | null>(null)
 const manifestShort = ref<string | null>(null)
 const cleared = ref(false)
@@ -263,6 +295,14 @@ async function loadGraph(): Promise<void> {
 onMounted(() => {
   void loadUnits()
   void loadGraph()
+  // 回执已持久化到服务端（receipt.json），刷新后恢复「下载」按钮（Q2-B）。
+  void getLastBackup()
+    .then((receipt) => {
+      if (receipt) exported.value = { name: receipt.backup_filename, short: receipt.manifest_short }
+    })
+    .catch(() => {
+      // 拉取失败不影响主流程：用户仍可重新备份得到新回执。
+    })
 })
 
 function toggleUnit(unit: SiteExportUnit, checked: unknown): void {
@@ -339,30 +379,20 @@ async function onCopyPassword(): Promise<void> {
   )
 }
 
-/** 导出：包原文经 Blob 落盘，口令不进 URL / 日志 / 存储。
- * 打磨 #2：文件名带 12 位清单指纹（与后端 `Content-Disposition` 同源同值），
- * 并在成功回执里回显「文件名 + 指纹」，免得事后靠时间猜是哪个包。 */
+/** 备份：后端生成 v3 包并写到服务端目录（只留最新一份），前端只拿回执。
+ * 口令不进 URL / 日志 / 存储；文件名与指纹由服务端派生，回执里回显供核对。
+ * 下载是独立按钮，走专用鉴权端点，不在生成时即时下载。 */
 async function onExport(): Promise<void> {
   if (!canExport.value) return
   exporting.value = true
   errorText.value = ''
   try {
-    const pack = await exportSiteV3Pack({
+    const receipt = await backupSitePack({
       password: password.value,
       units: selectedUnitsToPayload(units.value, selected.value),
       include_rclone: true,
     })
-    const blob = new Blob([JSON.stringify(pack)], { type: 'application/json' })
-    const short = await computeManifestShort(pack as unknown as Record<string, unknown>)
-    const stamp = short ?? String(pack.manifest?.created_at ?? '').slice(0, 10)
-    const name = `restic-web-site-v3-${stamp}.json`
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = name
-    link.click()
-    URL.revokeObjectURL(url)
-    exported.value = { name, short: short ?? '—' }
+    exported.value = { name: receipt.backup_filename, short: receipt.manifest_short }
     message.success(t('settings.siteRestore.exportOk'))
   } catch (err) {
     showError(err)
@@ -370,6 +400,11 @@ async function onExport(): Promise<void> {
     exporting.value = false
   }
 }
+
+/** 下载链接：指向服务端最新那份备份包；cookie 鉴权随行，文件名经 encodeURIComponent。 */
+const downloadHref = computed(() =>
+  exported.value ? downloadSiteBackupUrl(exported.value.name) : undefined,
+)
 
 /** 选文件：前端第一道形态过滤（非本系统包 / 旧版本包不发请求，R-028-08）。 */
 async function onFile(event: Event): Promise<void> {
@@ -640,13 +675,32 @@ onScopeDispose(stopTimer)
         data-testid="pack-password"
         @generate="onGenerate"
       />
-      <n-button type="primary" :loading="exporting" :disabled="!canExport" @click="onExport">
+      <n-button type="primary" :loading="exporting" :disabled="!canExport" data-testid="backup-btn" @click="onExport">
         {{ t('settings.siteRestore.exportBtn') }}
       </n-button>
       <n-button size="small" tertiary :disabled="!password" data-testid="password-copy" @click="onCopyPassword">
         {{ t('common.copy') }}
       </n-button>
+      <!-- 备份保存路径：紧挨「复制」按钮右侧（DB 键 site.backup_output_dir，留空回落服务端默认目录）。 -->
+      <n-text depth="3">{{ t('settings.siteRestore.backupDirLabel') }}</n-text>
+      <n-input
+        v-model:value="backupOutputDir"
+        size="small"
+        :placeholder="t('settings.siteRestore.backupDirPlaceholder')"
+        :disabled="backupOutputDirEnvLocked"
+        data-testid="backup-dir-input"
+      />
+      <n-button
+        size="small"
+        :disabled="!backupOutputDirDirty || backupOutputDirEnvLocked"
+        :loading="configPatch.saving.value"
+        data-testid="backup-dir-save"
+        @click="onSaveBackupDir"
+      >
+        {{ t('settings.siteRestore.backupDirSave') }}
+      </n-button>
     </n-space>
+    <n-text depth="3" class="site-restore__hint">{{ t('settings.siteRestore.backupDirHint') }}</n-text>
 
     <!-- 打磨 #1：强度条（客观特征分级，不承诺「安全」）+ 二次确认 -->
     <div v-if="password" class="site-restore__strength" data-testid="password-strength">
@@ -671,6 +725,16 @@ onScopeDispose(stopTimer)
       <n-text v-if="confirmMismatch" type="error" data-testid="password-mismatch">
         {{ t('settings.siteRestore.exportPasswordMismatch') }}
       </n-text>
+      <!-- 下载按钮挪到「备份」按钮下方、与「再输一次包口令」同一排（打磨 #2 回执回显）。 -->
+      <n-button
+        v-if="exported"
+        tag="a"
+        :href="downloadHref"
+        download
+        data-testid="download-btn"
+      >
+        {{ t('settings.siteRestore.downloadBtn') }}
+      </n-button>
     </n-space>
     <n-text depth="3" class="site-restore__hint-text" data-testid="password-save-hint">
       {{ t('settings.siteRestore.exportPasswordSaveHint') }}

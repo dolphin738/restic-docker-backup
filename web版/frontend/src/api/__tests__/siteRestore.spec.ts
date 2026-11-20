@@ -14,7 +14,10 @@ import {
   SITE_V3_PACK_FORMAT,
   SITE_V3_PACK_VERSION,
   applySiteRestore,
+  backupSitePack,
   clearSitePack,
+  downloadSiteBackupUrl,
+  getLastBackup,
   exportSiteV3Pack,
   getSiteRestoreRun,
   listSiteRestorePoints,
@@ -42,6 +45,38 @@ describe('siteRestore.ts — 9 端点出口', () => {
   it('常量：v3 format / version', () => {
     expect(SITE_V3_PACK_FORMAT).toBe('restic-web-site-backup')
     expect(SITE_V3_PACK_VERSION).toBe(3)
+  })
+
+
+  it('E85 backup → POST /api/site-backup/backup（回执不解析包体）', async () => {
+    requestMock.mockResolvedValueOnce({
+      backup_filename: 'restic-web-site-v3-abcdef123456.json',
+      manifest_short: 'abcdef123456', units: 3, blocks: 6,
+    } as never)
+    const receipt = await backupSitePack({ password: 'long-password-x', units: null, include_rclone: true })
+    const [path, options] = lastCall()
+    expect(path).toBe('/api/site-backup/backup')
+    expect(options.method).toBe('POST')
+    expect(options.body).toEqual({ password: 'long-password-x', units: null, include_rclone: true })
+    expect(receipt.manifest_short).toBe('abcdef123456')
+  })
+
+  it('E87 last-backup → GET /api/site-backup/last-backup（回执可空）', async () => {
+    requestMock.mockResolvedValueOnce(null as never)
+    const empty = await getLastBackup()
+    expect(lastCall()[0]).toBe('/api/site-backup/last-backup')
+    expect(empty).toBeNull()
+    requestMock.mockResolvedValueOnce({ backup_filename: 'restic-web-site-v3-abcdef123456.json', manifest_short: 'abcdef123456', units: 2, blocks: 4 } as never)
+    const receipt = await getLastBackup()
+    expect(lastCall()[1].method).toBeUndefined()
+    expect(receipt?.manifest_short).toBe('abcdef123456')
+  })
+
+  it('E86 download URL：文件名经 encodeURIComponent，不含口令', () => {
+    expect(downloadSiteBackupUrl('restic-web-site-v3-abcdef123456.json')).toBe(
+      '/api/site-backup/exports/restic-web-site-v3-abcdef123456.json/download',
+    )
+    expect(downloadSiteBackupUrl('a/b.json')).toBe('/api/site-backup/exports/a%2Fb.json/download')
   })
 
   it('E69 export → POST /api/site-backup/export', async () => {

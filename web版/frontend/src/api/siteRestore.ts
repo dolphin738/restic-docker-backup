@@ -36,6 +36,28 @@ export const SITE_V3_PACK_FORMAT = 'restic-web-site-backup'
 /** v3 包版本：旧版包（2 / config_v1）不读取，上传暂存步即被 422 拒绝。 */
 export const SITE_V3_PACK_VERSION = 3
 
+/** E85 备份回执：服务端生成的文件名 / 短码 / 计数（不含包体、口令或路径）。 */
+export interface SiteBackupReceipt {
+  backup_filename: string
+  manifest_short: string
+  units: number
+  blocks: number
+}
+
+export function backupSitePack(body: SitePackExportRequest): Promise<SiteBackupReceipt> {
+  return request<SiteBackupReceipt>('/api/site-backup/backup', { method: 'POST', body })
+}
+
+/** E87 末次备份回执（只读）；无备份时返回 null，供前端刷新后恢复下载按钮。 */
+export function getLastBackup(): Promise<SiteBackupReceipt | null> {
+  return request<SiteBackupReceipt | null>('/api/site-backup/last-backup')
+}
+
+/** E86 下载已落盘备份包的地址；给 <a download> 或 window.location 赋值即可触发附件下载（cookie 鉴权随行）。 */
+export function downloadSiteBackupUrl(name: string): string {
+  return `/api/site-backup/exports/${encodeURIComponent(name)}/download`
+}
+
 /** E69 POST /export：导出 v3 包。响应为 application/json 附件，request 解析成对象。 */
 export function exportSiteV3Pack(body: SitePackExportRequest): Promise<SitePackV3Pack> {
   return request<SitePackV3Pack>('/api/site-backup/export', { method: 'POST', body })

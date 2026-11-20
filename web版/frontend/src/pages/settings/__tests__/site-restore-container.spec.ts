@@ -14,7 +14,9 @@ beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
 import { lightThemeOverrides } from '@/theme/tokens'
 
 vi.mock('@/api/siteRestore', () => ({
-  exportSiteV3Pack: vi.fn(),
+  backupSitePack: vi.fn(),
+  downloadSiteBackupUrl: vi.fn((name: string) => `/api/site-backup/exports/${name}/download`),
+  getLastBackup: vi.fn(async () => null),
   uploadSitePack: vi.fn(),
   clearSitePack: vi.fn(),
   planSiteRestore: vi.fn(),
@@ -25,6 +27,16 @@ vi.mock('@/api/siteRestore', () => ({
   SITE_V3_PACK_FORMAT: 'restic-web-site-backup',
   SITE_V3_PACK_VERSION: 3,
 }))
+
+vi.mock('@/api/config', () => ({ getConfig: vi.fn(async () => ({ items: [] })) }))
+vi.mock('@/api/settings', () => ({ saveConfigPatch: vi.fn(async () => ({})) }))
+vi.mock('@/composables/useConfigPatch', () => ({
+  useConfigPatch: vi.fn(() => ({ saving: { value: false }, save: vi.fn(async () => true) })),
+}))
+vi.mock('@tanstack/vue-query', async () => {
+  const { ref } = await import('vue')
+  return { useQuery: vi.fn(() => ({ data: ref({ items: [] }), refetch: vi.fn() })) }
+})
 
 // 容器会挂载 PanelExport；隔离单元清单取数，避免测试发真实请求。
 vi.mock('@/api/siteUnits', () => ({

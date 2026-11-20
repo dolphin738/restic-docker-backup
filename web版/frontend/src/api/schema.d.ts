@@ -1590,6 +1590,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/site-backup/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E85 全站备份：导出 v3 包并落盘（只留最新一份）
+         * @description 导出 + 写盘 + 清理上一份；审计口径与 E69 相同（site.export）。
+         */
+        post: operations["backup_site_api_site_backup_backup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/site-backup/export": {
         parameters: {
             query?: never;
@@ -1604,6 +1624,46 @@ export interface paths {
          * @description 导出 v3 包（R-028-01/03）：短码与审计同一值；附件下载。
          */
         post: operations["export_v3_pack_api_site_backup_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/exports/{name}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * E86 下载服务端落盘的全站备份包
+         * @description 按服务端生成的基线文件名取包；非该形态一律 404（挡路径穿越）。
+         */
+        get: operations["download_site_backup_api_site_backup_exports__name__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/site-backup/last-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * E87 最近一次备份回执（只读，刷新后恢复下载按钮）
+         * @description Q2-B：读回执 sidecar；无备份 / 损坏回 None（不凭空造下载按钮）。
+         */
+        get: operations["get_last_backup_api_site_backup_last_backup_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4198,6 +4258,20 @@ export interface components {
             confirm_short: string;
             /** Plan Fingerprint */
             plan_fingerprint: string;
+        };
+        /**
+         * SiteBackupReceipt
+         * @description E85 备份落盘回执：只有服务端生成的文件名 / 短码 / 计数（S3：零凭据零路径）。
+         */
+        SiteBackupReceipt: {
+            /** Backup Filename */
+            backup_filename: string;
+            /** Blocks */
+            blocks: number;
+            /** Manifest Short */
+            manifest_short: string;
+            /** Units */
+            units: number;
         };
         /**
          * SiteEvictRequest
@@ -7392,6 +7466,39 @@ export interface operations {
             };
         };
     };
+    backup_site_api_site_backup_backup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SitePackExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteBackupReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_v3_pack_api_site_backup_export_post: {
         parameters: {
             query?: never;
@@ -7419,6 +7526,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_site_backup_api_site_backup_exports__name__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_last_backup_api_site_backup_last_backup_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteBackupReceipt"] | null;
                 };
             };
         };
