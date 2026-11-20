@@ -592,7 +592,7 @@ def test_collect_blockers_covers_prd_categories():
         "kdf": {"m_kib": 1024, "t": 1, "p": 1},   # 低于当前版本生产值
         "rclone": {"included": True, "conf_encrypted": True},
     }
-    fs_state = {"passfile_dir_writable": False, "conf_encrypted": False}
+    fs_state = {"passfile_dir_writable": False, "conf_exists": True, "conf_encrypted": False}
 
     blockers = site_restore_plan._collect_blockers(probe, manifest, fs_state)
 
@@ -604,6 +604,27 @@ def test_collect_blockers_covers_prd_categories():
         "CONF_ENCRYPTION_MISMATCH",
     }
     assert all(item.get("action") for item in blockers)
+
+
+def test_collect_blockers_conf_mismatch_only_when_target_has_conf():
+    """全新容器（无 rclone.conf）不因包内加密态拦恢复；已有 conf 才拦。
+
+    v2 apply 会把包内 conf + rclone.pass 一起落盘并热重建口令通道，旧 v1
+    「状态不一致远端必不可用」的前提已不成立；只有覆盖已有配置才需要人确认。
+    """
+    probe = {"active_jobs": [], "schema_version": 10}
+    manifest = {"schema_version": 10, "rclone": {"included": True, "conf_encrypted": True}}
+
+    fresh = site_restore_plan._collect_blockers(
+        probe, manifest, {"conf_exists": False, "conf_encrypted": False}
+    )
+    assert "CONF_ENCRYPTION_MISMATCH" not in {item["code"] for item in fresh}
+
+    existing = site_restore_plan._collect_blockers(
+        probe, manifest, {"conf_exists": True, "conf_encrypted": False}
+    )
+    blocker = next(item for item in existing if item["code"] == "CONF_ENCRYPTION_MISMATCH")
+    assert "已有配置" in blocker["detail"] and blocker["action"]
 
 
 def test_kdf_weaker_flags_old_packs():
@@ -655,6 +676,35 @@ async def test_plan_blocks_on_conf_encryption_mismatch(tmp_path):
     codes = {item["code"] for item in plan.blockers}
     assert "CONF_ENCRYPTION_MISMATCH" in codes
     assert all(item.get("action") for item in plan.blockers)
+
+
+@pytest.mark.asyncio
+async def test_plan_allows_fresh_target_with_encrypted_pack(tmp_path):
+    """真机场景：源机 conf 已加密、目标机全新容器无 conf → 不得阻碍恢复。
+
+    包内自带 rclone.conf + rclone.pass（导出 fail-closed 保证），apply 会写盘
+    并经热生效重建 RCLONE_PASSWORD_COMMAND，因此不存在「远端将不可用」的前提。
+    """
+    conf = tmp_path / "rclone.conf"
+    conf.write_bytes(b"# Encrypted rclone configuration File\nRCLONE_ENCRYPT_V0:\nAAAA\n")
+    pass_path = tmp_path / "repos" / "rclone.pass"
+    pass_path.parent.mkdir(parents=True, exist_ok=True)
+    pass_path.write_bytes(b"conf-encryption-pass")
+
+    app, _settings_obj, stage, pack, _db = await _export_and_stage(tmp_path)
+    assert pack["manifest"]["rclone"]["included"] is True
+    assert pack["manifest"]["rclone"]["conf_encrypted"] is True
+
+    # 全新目标容器：挂载目录为空（导出后删掉源侧文件来模拟）
+    conf.unlink()
+    pass_path.unlink()
+
+    plan = await site_restore_plan.plan_site_restore(
+        app, stage.pack_id, PASSWORD, table=site_restore_plan.PlanTable()
+    )
+
+    codes = {item["code"] for item in plan.blockers}
+    assert "CONF_ENCRYPTION_MISMATCH" not in codes, plan.blockers
 
 
 @pytest.mark.asyncio

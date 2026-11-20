@@ -921,6 +921,14 @@ def _target_conf_encrypted(settings: Any) -> bool:
         return False
 
 
+def _target_conf_exists(settings: Any) -> bool:
+    """目标机是否已有 rclone.conf（False = 全新容器，apply 会写入包内 conf/pass）。"""
+    try:
+        return Path(str(resolve_conf_path(settings))).is_file()
+    except OSError:  # pragma: no cover - 坏挂载兜底
+        return False
+
+
 def _passfile_usable(path: Path) -> bool:
     """口令文件是否可用（存在 + 非空）；与 ``crypto._derive_key_for_info`` 同口径。"""
     try:
@@ -933,6 +941,7 @@ def _fs_blocker_inputs(settings: Any) -> dict[str, bool]:
     """阻碍项需要的文件面现状（阻塞 IO：调用方必须 ``asyncio.to_thread``）。"""
     return {
         "passfile_dir_writable": _dir_writable(settings.passfile_root),
+        "conf_exists": _target_conf_exists(settings),
         "conf_encrypted": _target_conf_encrypted(settings),
         # 批次 4 S1-6：全局敏感键用 default 口令文件加封，缺它会在 apply 写入阶段
         # 抛 CredentialKeyUnavailableError（预检必须提前拦，不能让用户点了才炸）。
@@ -977,7 +986,9 @@ def _collect_blockers(
     """PRD R-028-04 ④ 的阻碍项（每条都带可操作动作，不做「有问题」这种废话文案）。
 
     六类：活跃作业 / 依赖不闭合（advisory 形态由闭包给出）/ 密码目录不可写 /
-    conf 加密态不一致 / 包版本（schema 过高）/ 包口令强度（KDF 低于当前版本）。
+    conf 加密态不一致（**仅目标机已有 conf 时**；全新容器没有旧 conf 可破坏，
+    apply 自带 conf+pass 落盘与口令通道重建，不该拦）/ 包版本（schema 过高）/
+    包口令强度（KDF 低于当前版本）。
     """
     blockers: list[dict[str, str]] = []
     if probe["active_jobs"]:
@@ -1025,16 +1036,20 @@ def _collect_blockers(
                 ),
             }
         )
+    # 仅当目标机**已有** conf 时才拦加密态不一致：全新容器没有旧配置会被覆盖，
+    # 且 apply 写包内 conf+rclone.pass 后热重建口令通道（config_hot_reload），远端可用。
     rclone = manifest.get("rclone") or {}
-    if bool(rclone.get("included")) and bool(rclone.get("conf_encrypted")) != bool(
-        fs_state.get("conf_encrypted")
+    if (
+        bool(rclone.get("included"))
+        and bool(fs_state.get("conf_exists"))
+        and bool(rclone.get("conf_encrypted")) != bool(fs_state.get("conf_encrypted"))
     ):
         blockers.append(
             {
                 "code": "CONF_ENCRYPTION_MISMATCH",
-                "detail": "包内 rclone 配置的加密态与目标机现有配置不一致",
+                "detail": "包内 rclone 配置与目标机已有配置的加密态不一致",
                 "action": (
-                    "先在目标机把 rclone.conf 调成与源机相同的加密态"
+                    "先在目标机把已有的 rclone.conf 调成与源机相同的加密态"
                     "（加密态需要 rclone.pass 与 conf 配套，否则远端不可用）"
                 ),
             }
