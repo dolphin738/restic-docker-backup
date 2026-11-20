@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from conftest import ORIGIN, finish_bootstrap
 
+# 同目录兄弟导入（与 tests/test_scheduler.py 一致）：tests/ 无 __init__.py、不是包，
+# `from tests.xxx import` 只在 `python -m pytest`（CWD 进 sys.path）下侥幸可用，
+# CI 的 pytest 控制台脚本会 ModuleNotFoundError（2026-11-21 构建 cnb-fau-1k7t3p7pi-001 实测）。
+from test_notifier import FakeJob, install_fake_client, make_notifier  # noqa: F401
+
 from app.services import notifier as nm
 from app.services.notifier import Notifier
-from tests.test_notifier import FakeJob, install_fake_client, make_notifier  # noqa: F401
 
 # ---------------------------------------------------------------- 回退链边界
 

@@ -55,6 +55,11 @@ include = ["app*"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# 把项目根（backend/）显式加入 sys.path：`pytest`（控制台脚本）与 `python -m pytest`
+# 的 sys.path 行为不同，不加这行会让「本地绿、CI 红」复现（2026-11-21 构建
+# cnb-fau-1k7t3p7pi-001：test_qa_instance_independent.py 的 `from tests.xxx import`
+# 在 CI 下 ModuleNotFoundError，本地因 `python -m pytest` 注入 CWD 而侥幸通过）。
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 120
