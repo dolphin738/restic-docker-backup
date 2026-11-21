@@ -14,6 +14,14 @@ export default defineConfig({
     // happy-dom 提供 window/setTimeout —— useJobStream 的心跳与退避计时器依赖它。
     // 注意：composable 只用定时器，不依赖真实 SSE 网络，故不需要 fetch mock 之外的环境。
     environment: 'happy-dom',
+    // 全局治理：在测试文件 import 之前把 naive-ui NMessageProvider 的 duration 默认值
+    // 改成 0，杜绝 MessageEnvironment 挂载时排下 window.setTimeout 悬空定时器。
+    // 唯一真源在 setup 文件，任何 spec 都不应再单独传 `duration: 0`。
+    setupFiles: ['./src/test-setup.ts'],
+    // 本机 24 逻辑核但内存有限；每文件一个 happy-dom worker + setup 加载 naive-ui 时，
+    // 默认并发会在 worker 启动阶段打满内存，偶发 Timeout waiting for worker to respond。
+    // 限制并发上限只影响调度，不改变任何用例隔离性或断言。
+    maxWorkers: 8,
     include: ['src/**/*.{test,spec}.ts'],
     globals: false,
     // 2026-11-18 依赖升级（vitest 2→5 / happy-dom 15→21）后实测：重型组件用例（50 行
