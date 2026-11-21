@@ -339,8 +339,9 @@ class SchedulerService:
         """
         await self._refresh_config_snapshot()
         # R-023：调度覆盖**全部仓库**的任务（task.repo_id 随 submit 落到 job；
-        # 触发器按 task.id 建，与仓库无关）
-        tasks = await self._tasks.list_all()
+        # 触发器按 task.id 建，与仓库无关）。此处**不能**用 list_all()——其缺省
+        # repo_id="default" 会静默漏掉自建仓库任务（真机 id=2 不调度根因）。
+        tasks = await self._tasks.list_all_repos()
         keep: set[str] = set()
         for task in tasks:
             job_id = self._job_id(task.id)
@@ -523,7 +524,8 @@ class SchedulerService:
         now = datetime.now(UTC)
         today_start = now.astimezone(self._tz).replace(hour=0, minute=0, second=0, microsecond=0)
 
-        for task in await self._tasks.list_all():
+        # 与 reload() 同口径：补跑同样必须覆盖全部仓库，不能只查 default。
+        for task in await self._tasks.list_all_repos():
             if not task.enabled:
                 continue
             cron = self._effective_cron(task)

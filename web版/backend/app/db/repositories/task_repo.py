@@ -160,9 +160,27 @@ class TaskRepo:
         row = await self._db.fetch_one(f"{_SELECT} WHERE tag = ?", (tag,))
         return _to_task(row) if row else None
 
-    async def list_all(self, repo_id: str = "default") -> list[Task]:
-        """返回指定仓库下的全部任务（按 id 升序）。"""
+    async def list_all(self, repo_id: str) -> list[Task]:
+        """返回指定仓库下的全部任务（按 id 升序）。
+
+        ``repo_id`` **必填**（无默认值）：防止调用方漏传时静默回落 default 仓库
+        ——调度层曾因此只挂载 default 任务（真机自建仓库备份任务到点不执行）。
+        E34 列表接口按路径仓库过滤必须用本方法并传 ``repo_id``；调度器
+        需要跨仓库覆盖时用 :meth:`list_all_repos`，不靠「缺省」区分语义。
+        """
         rows = await self._db.fetch_all(f"{_SELECT} WHERE repo_id = ? ORDER BY id ASC", (repo_id,))
+        return [_to_task(row) for row in rows]
+
+    async def list_all_repos(self) -> list[Task]:
+        """返回**全部仓库**的任务（按 id 升序，无 repo_id 过滤）。
+
+        R-023：调度层（``SchedulerService.reload`` / ``catchup_on_startup``）必须
+        覆盖所有仓库的任务——task.repo_id 随 submit 落到 job，触发器按全局自增
+        task.id 建（``backup-task-<id>``），与仓库无关。新增独立方法而非把
+        ``list_all`` 的缺省从 default 改成 None：后者会让「缺省 = default」
+        静默反转为「缺省 = 全部」，E34 列表等既有调用方一旦漏传即串仓。
+        """
+        rows = await self._db.fetch_all(f"{_SELECT} ORDER BY id ASC")
         return [_to_task(row) for row in rows]
 
     async def get_dict(self, task_id: int) -> dict[str, Any] | None:
