@@ -208,7 +208,9 @@ async def preview_inplace_restore(
     mapper: PathMapper = request.app.state.path_mapper
     compare: CompareService = request.app.state.compare_service
 
-    container_target, roots = await _enforce_inplace_lock(request, payload.snapshot_id, payload.target)
+    container_target, roots = await _enforce_inplace_lock(
+        request, payload.snapshot_id, payload.target, repo_id
+    )
     scan = compare.diff(payload.snapshot_id, container_target, repo_id=repo_id, roots=roots)
     items: list[OverwriteItem] = [item async for item in scan]
 
@@ -272,7 +274,9 @@ async def _restore_inplace(payload: RestoreRequest, request: Request, repo_id: s
     runner: JobRunner = request.app.state.job_runner
     compare: CompareService = request.app.state.compare_service
 
-    container_target, roots = await _enforce_inplace_lock(request, payload.snapshot_id, payload.target)
+    container_target, roots = await _enforce_inplace_lock(
+        request, payload.snapshot_id, payload.target, repo_id
+    )
 
     # 覆盖布尔（S7 要件③）：never/always 二选一；if-changed 是时间戳路径的服务端
     # 固定注入值，原位分支不接受（防把「仅差异覆盖」偷渡进写回路径）
@@ -328,7 +332,7 @@ async def _restore_inplace(payload: RestoreRequest, request: Request, repo_id: s
 
 
 async def _enforce_inplace_lock(
-    request: Request, snapshot_id: str, target: str
+    request: Request, snapshot_id: str, target: str, repo_id: str
 ) -> tuple[str, list[str]]:
     """原位恢复的**双重目标锁**（R-015 Q1 裁决）：返回（容器形态目标, 快照备份根）。
 
@@ -340,6 +344,8 @@ async def _enforce_inplace_lock(
         request: 当前请求（取 settings/path_mapper/compare_service）。
         snapshot_id: 快照 id。
         target: 请求体里的目标路径（容器形态）。
+        repo_id: 归属仓库（R-023）；快照 paths 必须**从该仓库**读取，否则会拿
+            default 的空结果误判 403（多仓库场景实证缺陷）。
 
     Returns:
         ``(规范化后的容器形态目标, 该快照的备份根清单)``。
@@ -375,7 +381,7 @@ async def _enforce_inplace_lock(
             data={"target": target},
         ) from exc
 
-    roots = await compare.snapshot_roots(snapshot_id)
+    roots = await compare.snapshot_roots(snapshot_id, repo_id=repo_id)
     if not in_snapshot_paths(roots, container_target):
         raise RestoreForbiddenError(
             "原位恢复目标不在该快照的备份路径范围内",

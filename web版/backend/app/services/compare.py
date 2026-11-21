@@ -158,6 +158,7 @@ class CompareService:
 
         Args:
             snapshot_id: 快照 id（restic 允许前缀，故用 startswith 匹配）。
+            repo_id: 归属仓库（R-023；仓库地址与凭据按它解析，不可回落 default）。
 
         Returns:
             快照 ``paths`` 清单（容器形态）；无匹配或无 paths 时为空列表。
@@ -188,12 +189,13 @@ class CompareService:
             snapshot_id: 快照 id。
             target: 原位恢复目标（容器形态）。
             roots: 快照备份根；None 时内部查询。
+            repo_id: 归属仓库（R-023；内部查询快照根与 ls 都按它解析）。
 
         Returns:
             ``(覆盖项清单, restic 输出是否被截断)``；目标与快照 paths 无交集时
             返回空清单（越界由路由层双重锁拦在前面，此处只做兜底）。
         """
-        resolved = roots if roots is not None else await self.snapshot_roots(snapshot_id)
+        resolved = roots if roots is not None else await self.snapshot_roots(snapshot_id, repo_id=repo_id)
         root = match_snapshot_root(resolved, target)
         if root is None:
             logger.warning(
