@@ -55,16 +55,20 @@ const systemLogLevel = ref('INFO')
 const systemBusyTimeout = ref<number | null>(5000)
 
 
-watch(configQuery.data, (data) => {
-  if (!data) {
-    return
-  }
-  const item = (key: string) => data.items.find((entry) => entry.key === key) ?? null
-  systemLogLevel.value = (item('log.level')?.value ?? 'INFO').toUpperCase()
-  const rawBusy = item('db.busy_timeout_ms')?.value
-  const parsed = Number(rawBusy)
-  systemBusyTimeout.value = rawBusy && Number.isFinite(parsed) ? parsed : 5000
-})
+// 与 PanelExport 同构：设置页 v-if 挂载 + 共享 ['config','settings-page'] 缓存，
+// 切回本分区 / 重新登录时数据往往已就位且之后不变 → 不 immediate 就永不回填，
+// 于是界面显示默认 INFO/5000 却被 systemDirty 判为 dirty，一点保存就覆盖真实配置。
+// 键查找复用上方 computed 唯一出口，与 SectionTimezone 的回填口径一致。
+watch(
+  [logLevelItem, busyTimeoutItem],
+  ([logItem, busyItem]) => {
+    systemLogLevel.value = (logItem?.value ?? 'INFO').toUpperCase()
+    const rawBusy = busyItem?.value
+    const parsed = Number(rawBusy)
+    systemBusyTimeout.value = rawBusy && Number.isFinite(parsed) ? parsed : 5000
+  },
+  { immediate: true },
+)
 
 const systemDirty = computed(
   () =>

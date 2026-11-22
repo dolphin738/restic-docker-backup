@@ -92,9 +92,16 @@ const backupOutputDirItem = computed(
   () => configQuery.data.value?.items?.find((item) => item.key === BACKUP_OUTPUT_DIR_KEY) ?? null,
 )
 const backupOutputDirEnvLocked = computed(() => backupOutputDirItem.value?.source === 'env')
-watch(configQuery.data, (data) => {
-  backupOutputDir.value = data?.items?.find((item) => item.key === BACKUP_OUTPUT_DIR_KEY)?.value ?? ''
-})
+// 设置页分区是 v-if 挂载，且 configQuery 与其他分区共享 ['config', 'settings-page']：
+// 切到本分区 / 重新登录时数据可能已在缓存里，watch 不 immediate 就不会回填 → 只剩灰色占位。
+// 回填只认 backupOutputDirItem（键查找唯一出口），与 SectionTimezone 的时区回填同口径。
+watch(
+  backupOutputDirItem,
+  (item) => {
+    backupOutputDir.value = item?.value ?? ''
+  },
+  { immediate: true },
+)
 const backupOutputDirDirty = computed(
   () => backupOutputDir.value !== (backupOutputDirItem.value?.value ?? ''),
 )
