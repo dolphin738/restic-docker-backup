@@ -26,6 +26,10 @@ services:
       - ./cache:/cache/restic
     ports:
       - "8000:8000"
+    # 容器 stop 宽限：应用内 restic 子进程收尾是 SIGTERM → 30s 宽限 → SIGKILL，
+    # 还需时间等后台任务 gather 与关库。给 60s（30s 应用宽限 + 30s 余量）；
+    # 低于 30s 会在应用删锁前强杀进程 → 仓库残留锁 → 后续任务 exit 11。
+    stop_grace_period: 60s
     restart: unless-stopped
     logging:
       driver: json-file
