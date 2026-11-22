@@ -34,6 +34,8 @@ const configQuery = useQuery({ queryKey: ['config', 'settings-page'], queryFn: g
 
 const behaviorAutoInit = ref(false)
 const behaviorAutoUnlock = ref(false)
+// 自动解锁的锁龄阈值（1–72 小时，缺省 4）：仅清「确认残留」的锁，非法值回落默认
+const behaviorAutoUnlockStaleHours = ref<number>(4)
 const behaviorCheckEnabled = ref(false)
 // 每日 n/t 滚动扫描周期天数 t（1–256；0 = 不做每日扫描，仅月度全量）
 const behaviorCheckSubsetDenominator = ref<number>(30)
@@ -48,6 +50,9 @@ watch(configQuery.data, (data) => {
   const item = (key: string) => data.items.find((entry) => entry.key === key) ?? null
   behaviorAutoInit.value = item('behavior.auto_init')?.value === '1'
   behaviorAutoUnlock.value = item('behavior.auto_unlock')?.value === '1'
+  const staleHours = Number(item('behavior.auto_unlock_stale_hours')?.value)
+  behaviorAutoUnlockStaleHours.value =
+    Number.isInteger(staleHours) && staleHours >= 1 && staleHours <= 72 ? staleHours : 4
   behaviorCheckEnabled.value = item('behavior.check_enabled')?.value === '1'
   // 新键优先；旧键 check_sample_ratio（已废弃的随机百分比）兜底按 t = round(1/ratio) 换算
   const rawDenominator = item('behavior.check_subset_denominator')?.value
@@ -75,7 +80,15 @@ const behaviorDailyPercent = computed(() => {
 const behaviorDayValid = computed(
   () => Number.isInteger(behaviorMonthlyFullDay.value) && behaviorMonthlyFullDay.value >= 1 && behaviorMonthlyFullDay.value <= 28,
 )
-const behaviorFormValid = computed(() => behaviorDenominatorValid.value && behaviorDayValid.value)
+const behaviorAutoUnlockStaleHoursValid = computed(
+  () =>
+    Number.isInteger(behaviorAutoUnlockStaleHours.value) &&
+    behaviorAutoUnlockStaleHours.value >= 1 &&
+    behaviorAutoUnlockStaleHours.value <= 72,
+)
+const behaviorFormValid = computed(
+  () => behaviorDenominatorValid.value && behaviorDayValid.value && behaviorAutoUnlockStaleHoursValid.value,
+)
 
 const behaviorPatch = useConfigPatch({
   submit: saveConfigPatch,
@@ -90,6 +103,7 @@ async function onSaveBehavior(): Promise<void> {
   await behaviorPatch.save({
     'behavior.auto_init': behaviorAutoInit.value ? '1' : '0',
     'behavior.auto_unlock': behaviorAutoUnlock.value ? '1' : '0',
+    'behavior.auto_unlock_stale_hours': String(behaviorAutoUnlockStaleHours.value),
     'behavior.check_enabled': behaviorCheckEnabled.value ? '1' : '0',
     // 周期天数 t：每天读第 n 个桶，t 天把全仓数据块无重复、无遗漏读一遍
     'behavior.check_subset_denominator': String(behaviorCheckSubsetDenominator.value),
@@ -119,6 +133,24 @@ async function onSaveBehavior(): Promise<void> {
                 <n-text>{{ t('settings.behavior.autoUnlock') }}</n-text>
               </n-space>
               <n-text depth="3" class="settings__hint">{{ t('settings.behavior.autoUnlockHint') }}</n-text>
+              <n-form-item
+                :label="t('settings.behavior.autoUnlockStaleHours')"
+                :validation-status="behaviorAutoUnlockStaleHoursValid ? undefined : 'error'"
+                :feedback="behaviorAutoUnlockStaleHoursValid ? undefined : t('settings.behavior.invalidAutoUnlockStaleHours')"
+                class="settings__ratio-item"
+              >
+                <n-space align="center" :size="8">
+                  <n-input-number
+                    v-model:value="behaviorAutoUnlockStaleHours"
+                    :min="1"
+                    :max="72"
+                    :step="1"
+                    :show-button="false"
+                    class="settings__number"
+                  />
+                  <n-text depth="3">{{ t('settings.behavior.autoUnlockStaleHoursHint') }}</n-text>
+                </n-space>
+              </n-form-item>
             </n-space>
             <n-space vertical :size="4">
               <n-space align="center" :size="8">

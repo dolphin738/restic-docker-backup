@@ -208,6 +208,10 @@ AUDIT_JOB_CANCEL = "job.cancel"
 AUDIT_JOB_ABORT = "job.abort"
 AUDIT_JOB_FINISHED = "job.finished"
 AUDIT_JOB_RECOVERED = "job.recovered"
+# 启动期条件化自动解锁的**诊断事件**（每仓每次启动恰好一条，unlock/skip 都记）。
+# 不属 S6 危险操作清单、不是错误码——真正的清锁动作仍由既有 job.submit/job.finished 埋点。
+# detail 只含判据/元数据，不含仓库地址、密码文件路径或任何凭据值（S3）。
+AUDIT_AUTO_UNLOCK_ASSESS = "auto_unlock.assess"
 AUDIT_CACHE_CLEAR = "cache.clear"
 AUDIT_ENV_SYNC = "config.env_sync"
 AUDIT_SOURCES_DRY_RUN = "sources.dry_run"
@@ -506,6 +510,13 @@ CACHE_STATUS_CACHE_SECONDS = 30.0
 # 键名单一真源（config KV；JobRunner AUTO 分支与调度器 check 触发共用，默认全 off）
 BEHAVIOR_AUTO_INIT_KEY = "behavior.auto_init"
 BEHAVIOR_AUTO_UNLOCK_KEY = "behavior.auto_unlock"
+# 自动解锁的锁龄阈值（整数小时，E07 可设置/UI 数字输入）：缺省 4 小时。
+# [1, 72] 的上下限：1 小时避免把刚崩掉的备份误判为残留锁；72 小时避免长期挂着的
+# 有效锁永远无法自愈（超龄后仍需五道 veto 全过才清，阈值只是其中一道）。
+BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY = "behavior.auto_unlock_stale_hours"
+AUTO_UNLOCK_STALE_HOURS_DEFAULT = 4
+AUTO_UNLOCK_STALE_HOURS_MIN = 1
+AUTO_UNLOCK_STALE_HOURS_MAX = 72
 BEHAVIOR_CHECK_ENABLED_KEY = "behavior.check_enabled"
 BEHAVIOR_CHECK_SAMPLE_RATIO_KEY = "behavior.check_sample_ratio"
 BEHAVIOR_MONTHLY_FULL_DAY_KEY = "behavior.monthly_full_day"

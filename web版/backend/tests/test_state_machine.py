@@ -447,19 +447,36 @@ async def test_recover_writes_audit(tmp_path):
 # --------------------------------- 启动恢复 AUTO 分支（Q8 基线，批次 B：AUTO_UNLOCK / AUTO_INIT）
 
 class FakeResticWithProbe(FakeRestic):
-    """带 run_json 的替身：AUTO_INIT 的仓库初始化探测（cat config）落定结果。"""
+    """带探测能力的替身：cat config（AUTO_INIT）与 snapshots（AUTO_UNLOCK）分开落定。"""
 
-    def __init__(self, *, probe_exit: int = 0, probe_lines: list[str] | None = None, **kwargs) -> None:
+    def __init__(
+        self,
+        *,
+        probe_exit: int = 0,
+        probe_lines: list[str] | None = None,
+        lock_lines: list[str] | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
         self.probe_exit = probe_exit
         self.probe_lines = list(probe_lines or [])
+        self.lock_lines = list(lock_lines or [])
         self.probe_calls = 0
+        self.lock_probes = 0
 
     async def run_json(self, argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
         self.probe_calls += 1
         from types import SimpleNamespace
 
         return SimpleNamespace(exit_code=self.probe_exit, lines=list(self.probe_lines), truncated=False)
+
+    async def probe_lock(self, *, repo_url, repo_id="default", env_extras=None):  # noqa: ANN001, ANN202
+        self.lock_probes += 1
+        from types import SimpleNamespace
+
+        if not self.lock_lines:
+            return SimpleNamespace(exit_code=0, lines=[], truncated=False)
+        return SimpleNamespace(exit_code=11, lines=list(self.lock_lines), truncated=False)
 
 
 async def _make_auto_runner(tmp_path, fake: FakeRestic):
@@ -497,16 +514,24 @@ async def test_auto_flags_off_keeps_behavior_identical(tmp_path):
     await db.close()
 
 
-async def test_auto_unlock_submits_unlock_job(tmp_path):
-    """AUTO_UNLOCK=1：提交 scheduled unlock 清理锁残留（审计沿用 job.submit/finished 埋点）。"""
-    fake = FakeResticWithProbe(lines=[])
+async def test_auto_unlock_submits_unlock_job(tmp_path, monkeypatch):
+    """AUTO_UNLOCK=1 且五道判据全过：提交 scheduled unlock（既有埋点不变）。"""
+    from test_lock_info import GOLDEN_LINES
+
+    from app.services import job_runner as job_runner_mod
+
+    monkeypatch.setattr(job_runner_mod.socket, "gethostname", lambda: "localhost")
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: False)
+    fake = FakeResticWithProbe(lines=[], lock_lines=GOLDEN_LINES)
     db, runner, repo, config = await _make_auto_runner(tmp_path, fake)
     await runner._repos.update("default", url="/repo")
     await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "1")
+    await config.set("behavior.auto_unlock_stale_hours", "1")
 
     await runner.recover_on_startup()
 
     assert "unlock" in await _submitted_types(repo)
+    assert fake.lock_probes == 1
     await db.close()
 
 

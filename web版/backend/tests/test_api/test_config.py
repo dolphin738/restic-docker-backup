@@ -148,6 +148,31 @@ async def test_e07_retention_days_bad_value_422(app_client, key):
     assert good.status_code == 200, good.text
 
 
+@pytest.mark.parametrize("value", ["abc", "0", "73", "-1", "4.5", ""])
+async def test_e07_auto_unlock_stale_hours_bad_value_422(app_client, value):
+    """锁龄阈值坏值写侧 422：缺省/越界/非整数落库会让启动判据静默回落默认。"""
+    await finish_bootstrap(app_client)
+    resp = await app_client.client.put(
+        "/api/config", json={"patch": {"behavior.auto_unlock_stale_hours": value}}, headers=ORIGIN
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_e07_auto_unlock_stale_hours_good_value_saved(app_client):
+    """锁龄阈值合法值（含边界 1 / 72）经既有 E07 端点保存，无需新增 schema。"""
+    await finish_bootstrap(app_client)
+    for value in ("1", "4", "72"):
+        resp = await app_client.client.put(
+            "/api/config",
+            json={"patch": {"behavior.auto_unlock_stale_hours": value}},
+            headers=ORIGIN,
+        )
+        assert resp.status_code == 200, resp.text
+    items = (await app_client.client.get("/api/config", headers=ORIGIN)).json()["items"]
+    assert next(item["value"] for item in items if item["key"] == "behavior.auto_unlock_stale_hours") == "72"
+
+
 # ---------------------------------------------------------------- 批次 9 / R-028-18 代数键
 
 

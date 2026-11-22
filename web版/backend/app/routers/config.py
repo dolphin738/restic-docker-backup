@@ -21,8 +21,11 @@ from app.auth.dependencies import require_session
 from app.auth.session import SessionContext
 from app.constants import (
     AUDIT_CONFIG_UPDATE,
+    AUTO_UNLOCK_STALE_HOURS_MAX,
+    AUTO_UNLOCK_STALE_HOURS_MIN,
     BEHAVIOR_AUTO_INIT_KEY,
     BEHAVIOR_AUTO_UNLOCK_KEY,
+    BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY,
     BEHAVIOR_CHECK_ENABLED_KEY,
     BEHAVIOR_CHECK_SAMPLE_RATIO_KEY,
     BEHAVIOR_CHECK_SUBSET_DENOMINATOR_KEY,
@@ -289,6 +292,16 @@ def _validate_patch_values(patch: dict[str, str | None], settings: Any | None = 
         if key in _BOOL_KEYS:
             if value not in ("0", "1"):
                 raise ValidationError(f"{key} 仅接受 0/1", data={"key": key, "value": raw})
+        elif key == BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY:
+            # 自动解锁的锁龄阈值：坏值落库会让启动期判据静默回落默认（用户以为改了但没生效），
+            # 与其余 behavior.* 数值键同机制位前置 422，不产生部分写入。
+            if not value.isdigit() or not (
+                AUTO_UNLOCK_STALE_HOURS_MIN <= int(value) <= AUTO_UNLOCK_STALE_HOURS_MAX
+            ):
+                raise ValidationError(
+                    f"{key} 须为 {AUTO_UNLOCK_STALE_HOURS_MIN}~{AUTO_UNLOCK_STALE_HOURS_MAX} 的整数（小时）",
+                    data={"key": key, "value": raw},
+                )
         elif key == BEHAVIOR_CHECK_SAMPLE_RATIO_KEY:
             try:
                 ratio = float(value)

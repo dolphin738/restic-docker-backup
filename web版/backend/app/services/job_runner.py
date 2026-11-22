@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import socket
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,7 @@ from typing import Any
 
 from app.constants import (
     ACTIVE_JOB_STATUSES,
+    AUDIT_AUTO_UNLOCK_ASSESS,
     AUDIT_COPY_RUN,
     AUDIT_JOB_ABORT,
     AUDIT_JOB_CANCEL,
@@ -31,10 +33,16 @@ from app.constants import (
     AUDIT_JOB_SUBMIT,
     AUDIT_RECOVER_RUN,
     AUDIT_REPAIR_RUN,
+    AUTO_UNLOCK_STALE_HOURS_DEFAULT,
+    AUTO_UNLOCK_STALE_HOURS_MAX,
+    AUTO_UNLOCK_STALE_HOURS_MIN,
     BEHAVIOR_AUTO_INIT_KEY,
     BEHAVIOR_AUTO_UNLOCK_KEY,
+    BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY,
     DEFAULT_GROUP_BY,
+    FAILURE_KIND_LOCKED,
     FAILURE_KIND_NOT_INITIALIZED,
+    FAILURE_KIND_PASSWORD,
     JOB_TYPES,
     MIRROR_REPO_IDS_MAX,
     PASSFILE_STATUS_CONFIGURED,
@@ -50,12 +58,14 @@ from app.db.repositories.job_repo import Job, JobRepo
 from app.db.repositories.repo_repo import DEFAULT_REPO_ID, Repo, ReposRepo
 from app.errors import JobConflictError, NotCancellableError, NotFoundError, ValidationError
 from app.exclusions import ExclusionRules
+from app.services.auto_unlock import SkipReason, decide_auto_unlock, pid_is_alive
 from app.services.env_sync import load_credentials, passfile_path, passfile_status
 from app.services.exclude_spec import (
     assemble_excludes,
     flatten_exclude_spec,
     spec_from_wire,
 )
+from app.services.lock_info import parse_lock_info
 from app.services.parser import JobAggregate, OutputParser, ProgressEvent, SnapshotRecord
 from app.services.path_mapper import PathMapper
 from app.services.repo_keys import neutralize_repo_key
@@ -993,25 +1003,24 @@ class JobRunner:
         return affected
 
     async def _auto_recover_repo(self) -> None:
-        """AUTO_UNLOCK / AUTO_INIT 分支（Q8 基线）：锁残留自动清锁、未初始化仓库自动 init。
+        """启动恢复的自动任务编排（Q8 基线 + 本期条件化解锁）。
 
-        - ``behavior.auto_unlock=1``：提交一次 unlock 任务清理锁残留（unlock 幂等，
-          无锁时无害）；审计沿用 job.submit/job.finished 既有埋点；
+        - ``behavior.auto_unlock=1``：**全仓**逐仓评估，仅五道 veto 全过才提交 unlock；
+          编排细节见 :meth:`_auto_recover_repos_unlock`（开关 off 时零副作用）；
         - ``behavior.auto_init=1``：探测仓库未初始化（``cat config`` 报「仓库不存在/
           未初始化」关键词）时提交一次 init 任务；已初始化或因锁/网络探测失败时
           **不动**（fail-safe：误 init 已初始化仓库会报错并污染任务历史）。
 
         补跑本身由 ``SchedulerService.catchup_on_startup`` 承担（启动时序晚于本方法）。
-        R-023：启动期自动任务只覆盖 **default** 仓库（env 覆盖锚点）；其余仓库的
-        锁残留/未初始化由各仓库首次任务或人工处理（多仓库全量自愈超出 P3-C 范围）。
+        R-023：AUTO_INIT 仍只覆盖 **default** 仓库（env 覆盖锚点）；AUTO_UNLOCK 本期
+        扩展为全仓（归档仓由 ReposRepo.list_all 排除）。
         """
+        # 解锁评估方法首行读总开关：off 时零 restic / 零审计 / 零 job（P0-5 零回归）。
+        await self._auto_recover_repos_unlock()
+
         repo_url = await self._repo_url(DEFAULT_REPO_ID)
         if not repo_url:
-            return  # 仓库未配置：unlock/init 都无从谈起（避免无谓 failed 任务）
-
-        if await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY):
-            logger.warning("AUTO_UNLOCK 开启：提交 unlock 清理仓库锁残留")
-            await self._submit_auto("unlock")
+            return  # AUTO_INIT 的仓库未配置：init 无从谈起（避免无谓 failed 任务）
 
         if (
             await self._behavior_flag(BEHAVIOR_AUTO_INIT_KEY)
@@ -1020,16 +1029,184 @@ class JobRunner:
             logger.warning("AUTO_INIT 开启且仓库未初始化：提交 init")
             await self._submit_auto("init")
 
+    async def _auto_recover_repos_unlock(self) -> None:
+        """全仓启动期解锁评估：开关 off 立即返回；单仓异常隔离；末尾汇总日志。"""
+        if not await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY):
+            return
+
+        stale_hours = await self._auto_unlock_stale_hours()
+        repos = await self.list_repos()
+        unlocked = 0
+        skipped = 0
+        failed = 0
+        for repo in repos:
+            try:
+                action = await self._assess_repo_unlock(repo, stale_age_hours=stale_hours)
+            except Exception:  # noqa: BLE001 - 单仓失败不阻断其余仓库评估
+                failed += 1
+                logger.exception("启动期自动解锁评估异常：repo=%s", repo.id)
+                continue
+            if action == "unlock":
+                unlocked += 1
+            else:
+                skipped += 1
+        logger.info(
+            "启动期自动解锁评估完成：仓库数=%d unlock=%d skip=%d failed=%d 阈值=%dh",
+            len(repos), unlocked, skipped, failed, stale_hours,
+        )
+
+    async def _auto_unlock_stale_hours(self) -> int:
+        """读取 E07 可设置的锁龄阈值（小时）；坏值 fail-safe 回落默认并告警。"""
+        raw = ((await self._config.get_value(BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY)) or "").strip()
+        try:
+            hours = int(raw)
+        except (TypeError, ValueError):
+            hours = AUTO_UNLOCK_STALE_HOURS_DEFAULT
+        if not AUTO_UNLOCK_STALE_HOURS_MIN <= hours <= AUTO_UNLOCK_STALE_HOURS_MAX:
+            logger.warning(
+                "自动解锁锁龄阈值非法（%s），回落默认 %dh", raw, AUTO_UNLOCK_STALE_HOURS_DEFAULT
+            )
+            return AUTO_UNLOCK_STALE_HOURS_DEFAULT
+        return hours
+
+    async def _assess_repo_unlock(self, repo: Repo, *, stale_age_hours: int) -> str:
+        """单仓评估：前置检查 → 探测 → 判据 → 提交；恰好写一条 assess 审计。
+
+        审计 ``result`` 只用既有 AuditResult 三值：``ok`` = 本次评估正常得出结论
+        （含决定不解锁），``failed`` = 评估过程异常；「为什么跳过」由 detail 的
+        ``decision='skip'`` + ``skip_reason`` 表达——这样 E26 按 result 过滤与
+        前端三值渲染都无需改契约。
+
+        Returns:
+            ``"unlock"``（已提交清锁任务）或 ``"skip"``（任何原因未解锁）。
+        """
+        detail: dict[str, object] = {
+            "repo_id": repo.id,
+            "decision": "skip",
+            "skip_reason": SkipReason.REPO_ERROR.value,
+            "criteria": {
+                "age_exceeded": False,
+                "host_local": False,
+                "no_active_job": False,
+                "pid_dead": False,
+            },
+            "lock": None,
+            "threshold_hours": stale_age_hours,
+            "job_id": None,
+        }
+        result = "failed"
+        action = "skip"
+        try:
+            repo_url = await self._repo_url(repo.id)
+            if not repo_url:
+                detail["skip_reason"] = SkipReason.REPO_NOT_CONFIGURED.value
+                result = "ok"
+                return action
+            if not await self._repo_initialized(repo_url, repo.id):
+                detail["skip_reason"] = SkipReason.REPO_NOT_INITIALIZED.value
+                result = "ok"
+                return action
+
+            probe = await self._restic.probe_lock(
+                repo_url=repo_url,
+                repo_id=repo.id,
+                env_extras=await self._load_credentials(repo.id),
+            )
+            kind = failure_kind(probe.exit_code, probe.lines)
+            if probe.truncated:
+                detail["skip_reason"] = SkipReason.PROBE_FAILED.value
+                result = "ok"
+                return action
+            if probe.exit_code == 0:
+                detail["skip_reason"] = SkipReason.NO_LOCK.value
+                result = "ok"
+                return action
+            if kind == FAILURE_KIND_PASSWORD:
+                detail["skip_reason"] = SkipReason.PASSWORD_FILE_MISSING.value
+                logger.warning("仓库 %s 自动解锁跳过：密码不可用（探测分类=password）", repo.id)
+                result = "ok"
+                return action
+            if kind != FAILURE_KIND_LOCKED:
+                detail["skip_reason"] = SkipReason.PROBE_FAILED.value
+                logger.warning("仓库 %s 自动解锁跳过：探测未命中锁（分类=%s）", repo.id, kind)
+                result = "ok"
+                return action
+
+            lock = parse_lock_info(probe.lines)
+            if lock is None:
+                detail["skip_reason"] = SkipReason.PARSE_FAILED.value
+                result = "ok"
+                return action
+            detail["lock"] = {
+                "pid": lock.pid,
+                "host": lock.host,
+                "user": lock.user,
+                "uid": lock.uid,
+                "gid": lock.gid,
+                "created_at": lock.created_at_raw,
+                "age_seconds": lock.age_seconds,
+                "storage_id": lock.storage_id,
+            }
+
+            active_jobs = await self._jobs.list_active(repo.id)
+            decision = decide_auto_unlock(
+                lock=lock,
+                local_host=socket.gethostname() or "localhost",
+                stale_age_hours=stale_age_hours,
+                active_job_count=len(active_jobs),
+                pid_is_alive=pid_is_alive(lock.pid),
+            )
+            detail["decision"] = decision.action
+            detail["skip_reason"] = decision.skip_reason.value if decision.skip_reason else None
+            detail["criteria"] = dict(decision.criteria)
+            if decision.action != "unlock":
+                result = "ok"
+                return action
+
+            job_id = await self._submit_auto("unlock", repo_id=repo.id)
+            detail["job_id"] = job_id
+            if job_id:
+                action = "unlock"
+                result = "ok"
+                logger.warning("仓库 %s 自动解锁：已提交 unlock 任务 %s", repo.id, job_id)
+            else:
+                detail["skip_reason"] = SkipReason.REPO_ERROR.value
+                result = "failed"
+        except Exception:  # noqa: BLE001 - 单仓失败收敛为 failed 审计，不影响其他仓库
+            logger.exception("仓库 %s 自动解锁评估失败（已隔离）", repo.id)
+            detail["decision"] = "skip"
+            detail["skip_reason"] = SkipReason.REPO_ERROR.value
+            detail["job_id"] = None
+            result = "failed"
+        finally:
+            await self._audit.record(
+                AUDIT_AUTO_UNLOCK_ASSESS,
+                target=repo.id,
+                detail=detail,
+                result=result,
+            )
+        return action
+
     async def _behavior_flag(self, key: str) -> bool:
         """读取 behavior.* 开关（仅 ``"1"`` 为开；缺省/其他值一律 off，fail-safe）。"""
         return ((await self._config.get_value(key)) or "").strip() == "1"
 
-    async def _submit_auto(self, job_type: str) -> None:
-        """提交启动期自动任务（unlock/init）；失败只记日志，不阻断启动流程。"""
+    async def _submit_auto(self, job_type: str, *, repo_id: str = DEFAULT_REPO_ID) -> str | None:
+        """提交启动期自动任务（unlock/init）；失败只记日志，不阻断启动流程。
+
+        Args:
+            job_type: 任务类型（unlock/init）。
+            repo_id: 归属仓库；缺省 default 让 AUTO_INIT 调用点保持零改动。
+
+        Returns:
+            新任务 id；提交失败返回 ``None``（审计据此判 failed）。
+        """
         try:
-            await self.submit(job_type, trigger="scheduled")
+            job = await self.submit(job_type, trigger="scheduled", repo_id=repo_id)
         except Exception:  # noqa: BLE001 - 自动恢复失败不应拖垮应用启动
-            logger.exception("启动期自动任务提交失败：%s", job_type)
+            logger.exception("启动期自动任务提交失败：%s（仓库=%s）", job_type, repo_id)
+            return None
+        return job.id
 
     async def _repo_initialized(self, repo_url: str, repo_id: str = DEFAULT_REPO_ID) -> bool:
         """探测仓库是否已初始化（``cat config``；未初始化关键词命中即 False）。

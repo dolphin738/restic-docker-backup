@@ -351,6 +351,51 @@ def test_doc_anchor_ids_consistent():
 
 # ---------------------------------------------------------------- G8 .dockerignore 与 Dockerfile 一致
 
+# ---------------------------------------------------------------- 启动期自动解锁（本期增量红线）
+
+
+def test_auto_unlock_remote_lock_cannot_reach_submit():
+    """他机有效锁不得清：veto 顺序里 host_local 必须先于 unlock 提交点。"""
+    judge = (APP / "services" / "auto_unlock.py").read_text(encoding="utf-8", errors="ignore")
+    assert "def is_local_host" in judge
+    assert '"host_local"' in judge
+    assert '"remote_host"' in judge
+    runner = (APP / "services" / "job_runner.py").read_text(encoding="utf-8", errors="ignore")
+    body = runner.split("async def _assess_repo_unlock", 1)[1].split("async def _behavior_flag", 1)[0]
+    assert "decide_auto_unlock(" in body
+    assert 'decision.action != "unlock"' in body
+    assert body.index("decide_auto_unlock(") < body.index('_submit_auto("unlock"')
+
+
+def test_auto_unlock_switch_off_short_circuits_all_restic_calls():
+    """总开关 off 的首行 return 必须先于任何仓库遍历或探测（零回归保护）。"""
+    runner = (APP / "services" / "job_runner.py").read_text(encoding="utf-8", errors="ignore")
+    body = runner.split("async def _auto_recover_repos_unlock", 1)[1].split(
+        "async def _auto_unlock_stale_hours", 1
+    )[0]
+    flag = body.index("if not await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY)")
+    early_return = body.index("return", flag)
+    assert "probe_lock" not in body
+    assert "list_repos()" in body
+    assert early_return < body.index("list_repos()")
+
+
+def test_auto_unlock_has_zero_openapi_surface():
+    """本特性是启动期内部逻辑：契约文件、路由层、schema 层均不得出现它。"""
+    contract = (REPO_ROOT / "frontend" / "src" / "api" / "openapi.json").read_text(
+        encoding="utf-8", errors="ignore"
+    )
+    assert "auto_unlock" not in contract.lower()
+    routers = "".join(
+        path.read_text(encoding="utf-8", errors="ignore") for path in (APP / "routers").glob("*.py")
+    )
+    assert not re.search(r"@\w+\.(?:get|put|post|delete|patch)\([^)]*auto[-_]unlock", routers, re.I)
+    schemas = "".join(
+        path.read_text(encoding="utf-8", errors="ignore") for path in (APP / "schemas").glob("*.py")
+    )
+    assert "AutoUnlock" not in schemas
+
+
 def test_g8_dockerignore_consistent():
     if not ((REPO_ROOT / ".dockerignore").exists() and (REPO_ROOT / "docker" / "Dockerfile").exists()):
         pytest.fail("缺少 .dockerignore 或 docker/Dockerfile")

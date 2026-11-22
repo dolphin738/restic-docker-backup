@@ -30,6 +30,7 @@ from app.constants import (
     FAILURE_KIND_TIMEOUT,
     FAILURE_KIND_UNKNOWN,
     INPLACE_RESTORE_TARGET_ROOT,
+    REPO_PROBE_TIMEOUT_SECONDS,
     SUBPROCESS_LOOP_HINT,
 )
 from app.errors import ResticFailedError, ValidationError
@@ -517,6 +518,37 @@ class ResticCmd:
         argv = self.build(verb, args=args if args is not None else WhitelistArgs(), env_extras=env_extras)
         env = self.build_env(repo_url=repo_url, repo_id=repo_id, env_extras=env_extras)
         return await self.run_json(argv, env=env, timeout_seconds=timeout_seconds)
+
+    async def probe_lock(
+        self,
+        *,
+        repo_url: str,
+        repo_id: str = "default",
+        env_extras: dict[str, str] | None = None,
+    ) -> ProbeResult:
+        """用 ``snapshots`` 申请读锁来探测锁残留（启动期自动解锁专用）。
+
+        restic 0.19.1 ``cmd_snapshots.go::runSnapshots`` 经 ``openWithReadLock()``
+        申请读锁，仓库被锁时报错「repository is already locked by PID ...」并返回
+        退出码 11——因此能可靠触发锁报错。``cat config`` 不申请锁，锁残留时仍成功，
+        **不可**用于本探测（仅保留给初始化判定）。
+
+        本方法是现有 build/build_env/run_json 的薄封装，不改任何既有 API 行为；
+        凭据由编排层显式传入（与 ``_repo_initialized`` 同口径），不反问配置仓储。
+
+        Args:
+            repo_url: 仓库地址（``repos.url``）。
+            repo_id: 仓库标识（凭据命名空间与密码文件路径都用它）。
+            env_extras: 已解析的后端凭据环境变量（不含未知前缀）。
+
+        Returns:
+            :class:`ProbeResult`；调用方用 ``failure_kind`` / ``parse_lock_info`` 解释。
+        """
+        argv = self.build("snapshots", args=WhitelistArgs(), env_extras=env_extras)
+        env = self.build_env(repo_url=repo_url, repo_id=repo_id, env_extras=env_extras)
+        return await self.run_json(
+            argv, env=env, timeout_seconds=REPO_PROBE_TIMEOUT_SECONDS
+        )
 
     async def run_json(
         self,
