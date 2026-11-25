@@ -1182,6 +1182,21 @@ export default {
     hostFilter: 'Filter by host',
     allHosts: 'All hosts',
     groupHeader: '{name} · {n} snapshot(s) · latest {time}',
+    /** Single grouping type (the only filter value; the concrete value is carried by tabs) */
+    groupType: 'Group type',
+    groupTypeTask: 'Task name',
+    groupTypeHost: 'Host',
+    groupTypeOptionTask: 'Group type: Task name',
+    groupTypeOptionHost: 'Group type: Host',
+    currentGroupTypeTask: 'Current group type: Task name (default)',
+    currentGroupTypeHost: 'Current group type: Host',
+    /** Tabbed snapshot browsing by the current grouping dimension */
+    taskTabsAria: 'Browse snapshots by the current grouping',
+    taskTabsEmpty: 'Tabs appear here once snapshots are loaded for the current group type',
+    noTaskTag: 'No task tag',
+    noTaskTagHint:
+      'This view filters untagged snapshots from the current page; the server cannot filter "no task tag", so the pagination count still covers all snapshots.',
+    noTaskTagEmpty: 'No snapshots without a task tag on this page',
     forget: {
       title: 'Prune snapshots (forget)',
       note: 'R-016 preview-confirm flow',
@@ -1233,16 +1248,20 @@ export default {
     tag: {
       title: 'Snapshot tags',
       note: 'A3 · restic tag',
-      desc: 'Bulk add or remove tags on snapshots (restic tag --add/--remove). Leave "target snapshot IDs" empty to apply to all snapshots matching the filters above (tag/host).',
+      desc: 'Bulk add or remove tags on snapshots (restic tag --add/--remove). Leave "target snapshot IDs" empty to apply to all snapshots matching the selected tab of the current group type.',
       addPlaceholder: 'Add tags (comma-separated)',
       removePlaceholder: 'Remove tags (comma-separated)',
       idsPlaceholder: 'Target snapshot IDs (optional, comma-separated)',
       apply: 'Apply',
       targetHint:
-        'Target scope: IDs restrict to those snapshots; empty applies to all snapshots matching the current tag/host filter (confirm the scope carefully).',
+        'Target scope: IDs restrict to those snapshots; empty applies to all snapshots matching the selected tab of the current group type (confirm the scope carefully).',
+      scopeHint: 'Current scope: {scope}',
+      scopeTask: 'task "{name}"',
+      scopeHost: 'host "{name}"',
+      scopeNone: 'not specified (enter snapshot IDs)',
       needTag: 'Provide at least one tag to add or remove',
       needTarget:
-        'Enter target snapshot IDs, or set the tag/host filter above — with both empty the change would apply to every snapshot in the repo, so it was blocked',
+        'Enter target snapshot IDs, or select a concrete task/host tab — the "No task tag" tab or no selection cannot be bulk-applied, so it was blocked',
       success: 'Updated tags on {n} snapshot(s)',
       changedTitle: 'Snapshot ID changes (old → new; tagging creates new snapshot objects)',
     },

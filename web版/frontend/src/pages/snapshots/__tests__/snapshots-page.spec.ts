@@ -18,11 +18,12 @@ import { NButton, NInput, NInputNumber, NPagination, NSelect } from 'naive-ui'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { previewForget, tagSnapshots } from '@/api/snapshots'
+import { listSnapshots, previewForget, tagSnapshots } from '@/api/snapshots'
 import { getBackupTask } from '@/api/backupTasks'
 import { createJob } from '@/api/jobs'
 import { previewPrune } from '@/api/prune'
 import ConfirmGate from '@/components/ConfirmGate.vue'
+import SegmentedTabs from '@/components/dashboard/SegmentedTabs.vue'
 import SnapshotsPage from '@/pages/snapshots/index.vue'
 import { i18n } from '@/i18n'
 import { mountPageWithProviders } from '@/test-utils/mount'
@@ -141,14 +142,40 @@ function mountPage() {
   return mountPageWithProviders({ component: SnapshotsPage, router }).wrapper
 }
 
-/** 设筛选草稿 + 点「应用筛选」（筛选是 draft 模式，改下拉本身不触发查询）。 */
-async function applyFilter(w: ReturnType<typeof mountPage>, index: number, value: string) {
-  w.findAllComponents(NSelect)[index].vm.$emit('update:value', value)
+/** 分组类型下拉（页面唯一筛选控件；按 aria-label 定位，不依赖 NSelect 索引）。 */
+function groupTypeSelect(w: ReturnType<typeof mountPage>) {
+  const select = w
+    .findAllComponents(NSelect)
+    .find((item) => item.classes().includes('snapshots__group-type'))
+  expect(select).toBeTruthy()
+  return select!
+}
+
+/** 选择分组类型：onchange 立即生效，无「应用筛选」按钮。 */
+async function changeGroupType(w: ReturnType<typeof mountPage>, value: 'task' | 'host') {
+  groupTypeSelect(w).vm.$emit('update:value', value)
   await flushPromises()
-  const apply = buttonExact(w, '应用筛选')
-  expect(apply).toBeTruthy()
-  await apply!.find('button').trigger('click')
-  await flushPromises()
+}
+
+/** forget 卡片的标签下拉（按 placeholder 定位，避免索引漂移）。 */
+function forgetTagSelect(w: ReturnType<typeof mountPage>) {
+  const select = w.findAllComponents(NSelect).find((item) => item.props('placeholder') === '选择要清理的标签')
+  expect(select).toBeTruthy()
+  return select!
+}
+
+/** forget 卡片的分组维度下拉（按 aria-label 定位）。 */
+function forgetGroupSelect(w: ReturnType<typeof mountPage>) {
+  const select = w
+    .findAllComponents(NSelect)
+    .find((item) => item.classes().includes('snapshots__forget-group'))
+  expect(select).toBeTruthy()
+  return select!
+}
+
+/** 取 SegmentedTabs 内的按钮（复用共用组件自身，避免按全页 NButton 索引猜测）。 */
+function tabButtons(w: ReturnType<typeof mountPage>) {
+  return w.findComponent(SegmentedTabs).findAllComponents(NButton)
 }
 
 /** 找一个按钮组件（按可见文案匹配）。 */
@@ -156,9 +183,24 @@ function buttonByText(w: ReturnType<typeof mountPage>, text: string) {
   return w.findAllComponents(NButton).find((btn) => btn.text().includes(text))
 }
 
-/** 精确匹配按钮文案（「应用」与「应用筛选」前缀重叠时用它消歧）。 */
+/** 精确匹配按钮文案（避免前缀误命中）。 */
 function buttonExact(w: ReturnType<typeof mountPage>, text: string) {
   return w.findAllComponents(NButton).find((btn) => btn.text().trim() === text)
+}
+
+/** 在「快照标签」卡填一个要添加的标签并点「应用」（走组件 update:value，
+ *  naive Input 内部输入链在 VTU 下不回传 v-model）。 */
+async function submitTagAdd(w: ReturnType<typeof mountPage>, tag: string) {
+  const addInput = w
+    .findAllComponents(NInput)
+    .find((input) => input.props('placeholder') === '添加标签（逗号分隔）')
+  expect(addInput).toBeTruthy()
+  await addInput!.vm.$emit('update:value', tag)
+  await flushPromises()
+  const apply = buttonExact(w, '应用')
+  expect(apply).toBeTruthy()
+  await apply!.find('button').trigger('click')
+  await flushPromises()
 }
 
 
@@ -181,9 +223,16 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('快照浏览页：筛选与分页', () => {
-  it('切换标签筛选后回到第 1 页（深页切筛选不得沿用旧 offset）', async () => {
-    mocks.snapshots = { items: [snapshot()], total: 45 }
+describe('快照浏览页：分组类型与分页', () => {
+  it('深页切 Tab 后回到第 1 页（不得沿用旧 offset）', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [snapshot({ id: 's1', tags: ['task-1'] }), snapshot({ id: 's2', tags: ['task-2'] })],
+      total: 45,
+    }
     const w = mountPage()
     await flushPromises()
 
@@ -192,50 +241,53 @@ describe('快照浏览页：筛选与分页', () => {
     await flushPromises()
     expect(mocks.listCalls.at(-1)?.offset).toBe(20)
 
-    // 应用筛选后：offset 必须回到 0
-    await applyFilter(w, 0, 'task-1')
+    // 切第二个 Tab：offset 必须回到 0
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
     expect(mocks.listCalls.at(-1)?.offset).toBe(0)
+    expect(mocks.listCalls.at(-1)?.tag).toBe('task-2')
     w.unmount()
   })
 
-  it('draft 模式：改下拉不发请求，点「应用筛选」才查询', async () => {
-    mocks.snapshots = { items: [snapshot()], total: 1 }
+  it('选择分组类型立即生效（无「应用筛选」按钮）：切 host 维度即按第一个主机查询', async () => {
+    mocks.snapshots = {
+      items: [snapshot({ id: 's1', host: 'nas-a' }), snapshot({ id: 's2', host: 'nas-b' })],
+      total: 2,
+    }
     const w = mountPage()
     await flushPromises()
+    expect(buttonExact(w, '应用筛选')).toBeUndefined()
     const before = mocks.listCalls.length
 
-    w.findAllComponents(NSelect)[0].vm.$emit('update:value', 'task-1')
-    await flushPromises()
-    expect(mocks.listCalls.length).toBe(before) // 改下拉本身不触发 restic
-
-    await applyFilter(w, 0, 'task-1')
-    expect(mocks.listCalls.at(-1)?.tag).toBe('task-1')
+    await changeGroupType(w, 'host')
+    expect(mocks.listCalls.length).toBeGreaterThan(before)
+    expect(mocks.listCalls.at(-1)?.host).toBe('nas-a')
+    expect(mocks.listCalls.at(-1)?.tag).toBeUndefined()
     w.unmount()
   })
 
-  it('历史遗留 tag 在筛选后仍留在下拉里（不得随筛选结果缩水）', async () => {
+  it('历史遗留 tag 在切换 Tab / 维度后仍留在 forget 下拉里（不得随结果缩水）', async () => {
     mocks.snapshots = {
-      items: [snapshot({ id: 's1', tags: ['legacy-a'] }), snapshot({ id: 's2', tags: ['legacy-b'] })],
+      items: [snapshot({ id: 's1', host: 'nas-a', tags: ['legacy-a'] }), snapshot({ id: 's2', host: 'nas-b', tags: ['legacy-b'] })],
       total: 2,
     }
     const w = mountPage()
     await flushPromises()
 
-    const select = w.findAllComponents(NSelect)[0]
-    const labels = () => (select.props('options') as Array<{ value: string }>).map((o) => o.value)
-    expect(labels()).toContain('legacy-a')
-    expect(labels()).toContain('legacy-b')
+    const values = () => (forgetTagSelect(w).props('options') as Array<{ value: string }>).map((o) => o.value)
+    expect(values()).toContain('legacy-a')
+    expect(values()).toContain('legacy-b')
 
-    // 筛掉 legacy-b：本页只剩 legacy-a，选项集合不得因此丢失 legacy-b
-    mocks.snapshots = { items: [snapshot({ id: 's1', tags: ['legacy-a'] })], total: 1 }
-    await applyFilter(w, 0, 'legacy-a')
-    expect(labels()).toContain('legacy-b')
+    // 切 host 维度后本页只剩 nas-a（仅含 legacy-a），选项集合不得丢失 legacy-b
+    mocks.snapshots = { items: [snapshot({ id: 's1', host: 'nas-a', tags: ['legacy-a'] })], total: 1 }
+    await changeGroupType(w, 'host')
+    expect(values()).toContain('legacy-b')
     w.unmount()
   })
 })
 
-describe('快照浏览页：主机筛选选项', () => {
-  it('主机选项累积归并，筛选后其他主机不消失（与 tag 同款自噬缺陷）', async () => {
+describe('快照浏览页：主机维度 Tab', () => {
+  it('主机 Tab 从 rawSnapshots 累积，切 Tab 后其它主机不消失', async () => {
     mocks.snapshots = {
       items: [snapshot({ id: 's1', host: 'nas-a' }), snapshot({ id: 's2', host: 'nas-b' })],
       total: 2,
@@ -243,22 +295,25 @@ describe('快照浏览页：主机筛选选项', () => {
     const w = mountPage()
     await flushPromises()
 
-    const hostSelect = w.findAllComponents(NSelect)[1]
-    const hosts = () => (hostSelect.props('options') as Array<{ value: string }>).map((o) => o.value)
-    expect(hosts()).toContain('nas-a')
-    expect(hosts()).toContain('nas-b')
+    await changeGroupType(w, 'host')
+    expect(tabButtons(w).map((btn) => btn.text())).toEqual(['nas-a', 'nas-b'])
+    expect(tabButtons(w)[0].attributes('aria-pressed')).toBe('true')
 
-    // 筛掉 nas-b：本页只剩 nas-a，选项不得因此丢失 nas-b
-    mocks.snapshots = { items: [snapshot({ id: 's1', host: 'nas-a' })], total: 1 }
-    await applyFilter(w, 1, 'nas-a')
-    expect(hosts()).toContain('nas-b')
+    // 切到 nas-b：服务端只返回 nas-b，Tab 集合不得因此只剩 nas-b
+    mocks.snapshots = { items: [snapshot({ id: 's2', host: 'nas-b' })], total: 1 }
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)?.host).toBe('nas-b')
+    expect(tabButtons(w).map((btn) => btn.text())).toEqual(['nas-a', 'nas-b'])
+    expect(tabButtons(w)[1].attributes('aria-pressed')).toBe('true')
     w.unmount()
   })
 })
 
 describe('快照浏览页：A3 打/去标签回显', () => {
   it('回显新旧快照 id 映射（AC5）', async () => {
-    mocks.snapshots = { items: [snapshot()], total: 1 }
+    // 默认任务名维度 + 第一个 Tab（task-1）就是合法作用范围
+    mocks.snapshots = { items: [snapshot({ tags: ['task-1'] })], total: 1 }
     mocks.tagResult = {
       changed_count: 2,
       changed: [
@@ -269,8 +324,6 @@ describe('快照浏览页：A3 打/去标签回显', () => {
     }
     const w = mountPage()
     await flushPromises()
-    // 先设筛选：ID 留空时「标签/主机筛选」是唯一合法目标范围（否则前置拦截挡下）
-    await applyFilter(w, 0, 'task-1')
 
     // 填「添加标签」：按 placeholder prop 精确定位（避开 forget 区同族输入框与索引猜测）。
     // 走组件 `update:value`——naive Input 的内部输入链在 VTU 下不回传 v-model（实证）。
@@ -401,7 +454,7 @@ describe('快照浏览页：forget 提交后去向', () => {
     const push = vi.spyOn(lastRouter!, 'push')
 
     // 走通预览门：选标签 + 填保留日档 + 点预览（previewForget mock 恒成功）
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     w.findAllComponents(NInputNumber)[0].vm.$emit('update:value', 1)
     await flushPromises()
     const previewBtn = buttonByText(w, '预览将被清理的快照')
@@ -449,7 +502,7 @@ describe('快照浏览页：forget 保留档位 0 值口径', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
 
     // 输入框顺序：[keep_last, daily, weekly, monthly]
@@ -472,7 +525,7 @@ describe('快照浏览页：forget 保留档位 0 值口径', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     // 先让回填跑完，否则下面手输的值会被异步回填覆盖（回填是 watch + await 详情）
     await flushPromises()
     // 用户手动把日档塞成 0（脏值：清空会回 null，这里模拟 0 漏进 payload 的路径），
@@ -503,7 +556,7 @@ describe('快照浏览页：forget 保留档位 0 值口径', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
     // 输入框顺序：[keep_last, daily, weekly, monthly]——只填最后一档
     w.findAllComponents(NInputNumber)[0].vm.$emit('update:value', 1)
@@ -531,7 +584,7 @@ describe('快照浏览页：forget 保留档位 0 值口径', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
 
     const btn = buttonByText(w, '预览将被清理的快照')
@@ -556,7 +609,7 @@ describe('快照浏览页：forget 分组维度', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
     const btn = buttonByText(w, '预览将被清理的快照')
     await btn!.find('button').trigger('click')
@@ -567,7 +620,7 @@ describe('快照浏览页：forget 分组维度', () => {
     expect(payload.group_by).toBe('host,paths,tags')
 
     // 三档下拉（索引 3：0/1 是筛选器、2 是标签）只有合法取值，无自由输入
-    const groupSelect = w.findAllComponents(NSelect)[3]
+    const groupSelect = forgetGroupSelect(w)
     const values = (groupSelect.props('options') as Array<{ value: string }>).map((o) => o.value)
     expect(values).toEqual(['host,paths,tags', 'paths', ''])
     w.unmount()
@@ -581,9 +634,9 @@ describe('快照浏览页：forget 分组维度', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
-    w.findAllComponents(NSelect)[3].vm.$emit('update:value', '')
+    forgetGroupSelect(w).vm.$emit('update:value', '')
     await flushPromises()
 
     const btn = buttonByText(w, '预览将被清理的快照')
@@ -604,9 +657,9 @@ describe('快照浏览页：forget 分组维度', () => {
     const w = mountPage()
     await flushPromises()
 
-    w.findAllComponents(NSelect)[2].vm.$emit('update:value', 'task-1')
+    forgetTagSelect(w).vm.$emit('update:value', 'task-1')
     await flushPromises()
-    w.findAllComponents(NSelect)[3].vm.$emit('update:value', 'paths')
+    forgetGroupSelect(w).vm.$emit('update:value', 'paths')
     await flushPromises()
 
     const btn = buttonByText(w, '预览将被清理的快照')
@@ -628,6 +681,203 @@ describe('快照浏览页：展示口径', () => {
     const text = w.text()
     expect(text).toContain('1.5 KiB')
     expect(text).not.toContain('1536')
+    w.unmount()
+  })
+})
+
+// ---------------------------------------------------------------- 分组类型 Tab 联动
+
+describe('快照浏览页：分组类型 Tab 联动', () => {
+  it('Tab 从快照的 task-<id> 动态生成（标签名走任务列表），默认选中第一个并按它查询', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [
+        snapshot({ id: 'aaaa1111', tags: ['task-1'] }),
+        snapshot({ id: 'bbbb2222', tags: ['task-2'] }),
+      ],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+
+    const buttons = tabButtons(w)
+    expect(buttons.map((btn) => btn.text())).toEqual(['日报备份', '照片备份'])
+    expect(buttons[0].attributes('aria-pressed')).toBe('true')
+    expect(buttons[1].attributes('aria-pressed')).toBe('false')
+    expect(mocks.listCalls.at(-1)?.tag).toBe('task-1')
+    w.unmount()
+  })
+
+  it('切换 Tab 后按新标签重新查询，列表只展示该标签的快照', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [
+        snapshot({ id: 'aaaa1111', tags: ['task-1'] }),
+        snapshot({ id: 'bbbb2222', tags: ['task-2'] }),
+      ],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+
+    // 服务端按 tag 过滤：切换后只返回 task-2 的快照
+    mocks.snapshots = { items: [snapshot({ id: 'bbbb2222', tags: ['task-2'] })], total: 1 }
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+
+    expect(mocks.listCalls.at(-1)?.tag).toBe('task-2')
+    expect(w.text()).toContain('bbbb2222')
+    expect(w.text()).not.toContain('aaaa1111')
+    expect(tabButtons(w)[1].attributes('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('无任务标签快照：生成「无任务标签」Tab、默认选中并给出服务端过滤限制提示', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 'cccc3333', tags: [] })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+
+    const buttons = tabButtons(w)
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].text()).toBe('无任务标签')
+    expect(buttons[0].attributes('aria-pressed')).toBe('true')
+    expect(w.text()).toContain('服务端不支持')
+    expect(w.text()).toContain('cccc3333')
+    w.unmount()
+  })
+
+  it('无数据：空态显示且不渲染 Tab', async () => {
+    mocks.snapshots = { items: [], total: 0 }
+    const w = mountPage()
+    await flushPromises()
+
+    expect(w.findComponent(SegmentedTabs).exists()).toBe(false)
+    expect(w.text()).toContain('还没有任何快照')
+    w.unmount()
+  })
+
+  it('加载失败：面板内显示原因与重试，重试成功后恢复列表', async () => {
+    vi.mocked(listSnapshots).mockRejectedValueOnce(new Error('boom'))
+    mocks.snapshots = { items: [snapshot({ id: 'dddd4444' })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+
+    expect(w.text()).toContain('加载失败')
+    expect(w.text()).toContain('boom')
+    const retry = buttonExact(w, '重试')
+    expect(retry).toBeTruthy()
+    await retry!.find('button').trigger('click')
+    await flushPromises()
+
+    expect(w.text()).toContain('dddd4444')
+    w.unmount()
+  })
+
+  it('A3 作用范围跟随当前任务 Tab：tag_filter=[activeTab]、host 不传', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [snapshot({ id: 'aaaa1111', tags: ['task-1'] }), snapshot({ id: 'bbbb2222', tags: ['task-2'] })],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('当前作用范围：任务「照片备份」')
+    vi.mocked(tagSnapshots).mockClear()
+
+    await submitTagAdd(w, 'prod')
+    const payload = vi.mocked(tagSnapshots).mock.calls.at(-1)?.[0] as Record<string, unknown>
+    expect(payload.tag_filter).toEqual(['task-2'])
+    expect(payload.host).toBeNull()
+    w.unmount()
+  })
+
+  it('A3 作用范围跟随主机 Tab：host=<activeTab>、tag_filter 不传', async () => {
+    mocks.snapshots = {
+      items: [snapshot({ id: 's1', host: 'nas-a' }), snapshot({ id: 's2', host: 'nas-b' })],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+    await changeGroupType(w, 'host')
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('当前作用范围：主机「nas-b」')
+    vi.mocked(tagSnapshots).mockClear()
+
+    await submitTagAdd(w, 'prod')
+    const payload = vi.mocked(tagSnapshots).mock.calls.at(-1)?.[0] as Record<string, unknown>
+    expect(payload.host).toBe('nas-b')
+    expect(payload.tag_filter).toBeNull()
+    w.unmount()
+  })
+
+  it('A3 在「无任务标签」Tab 下被拦截，不冒充可批量操作', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1', tags: [] })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+    expect(tabButtons(w)[0].text()).toBe('无任务标签')
+    expect(w.text()).toContain('当前作用范围：未指定')
+    vi.mocked(tagSnapshots).mockClear()
+
+    await submitTagAdd(w, 'prod')
+    expect(tagSnapshots).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('重置：回到任务名维度并选中第一个 Tab', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [snapshot({ id: 's1', host: 'nas-a', tags: ['task-1'] }), snapshot({ id: 's2', host: 'nas-b', tags: ['task-2'] })],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+    await changeGroupType(w, 'host')
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+
+    const reset = buttonExact(w, '重置')
+    expect(reset).toBeTruthy()
+    await reset!.find('button').trigger('click')
+    await flushPromises()
+
+    expect(groupTypeSelect(w).props('value')).toBe('task')
+    expect(tabButtons(w).map((btn) => btn.text())).toEqual(['日报备份', '照片备份'])
+    expect(tabButtons(w)[0].attributes('aria-pressed')).toBe('true')
+    expect(mocks.listCalls.at(-1)?.tag).toBe('task-1')
+    w.unmount()
+  })
+
+  it('分组头在主机维度显示主机名（格式保持 X · N 个快照 · 最新）', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1', host: 'nas-a' })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+    await changeGroupType(w, 'host')
+    expect(w.text()).toContain('nas-a · 1 个快照 · 最新')
+    w.unmount()
+  })
+
+  it('header-extra 保留两个恢复入口按钮（与分组类型控件同一行）', async () => {
+    mocks.snapshots = { items: [snapshot()], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+    expect(buttonByText(w, '从配置恢复')).toBeTruthy()
+    expect(buttonByText(w, '从其他仓库恢复')).toBeTruthy()
+    expect(w.find('.snapshots__header-extra').exists()).toBe(true)
     w.unmount()
   })
 })

@@ -40,8 +40,8 @@ import type {
 } from '@/api/types'
 import { previewPrune } from '@/api/prune'
 import { IconEdit, IconRestore, IconSearch, IconServer, IconUpload } from '@/components/icons/icons'
-import FilterBar from '@/components/FilterBar.vue'
 import ConfirmGate from '@/components/ConfirmGate.vue'
+import SegmentedTabs, { type SegmentedItem } from '@/components/dashboard/SegmentedTabs.vue'
 import VirtualTree, { type TreePage } from '@/components/VirtualTree.vue'
 import RestorePanel from '@/pages/snapshots/restore/panel.vue'
 import { formatDateTimeOr } from '@/utils/datetime'
@@ -55,28 +55,44 @@ const route = useRoute()
 const message = useMessage()
 
 const page = ref(1)
-/** R-026-10：按任务标签筛选（E17 ?tag=；空 = 全部）。 */
-const tagFilter = ref<string | null>(null)
-/** R-023 多主机视图：按快照主机标识筛选（E17 ?host=；空 = 全部）。 */
-const hostFilter = ref<string | null>(null)
 
-/** 筛选草稿值（对齐任务历史页）：只有点「应用」才落到查询参数。 */
-const draftTag = ref<string | null>(null)
-const draftHost = ref<string | null>(null)
+/** 单一分组类型（本轮改造核心）：决定 Tab 的分类维度，**唯一筛选值**。
+ *  - task：Tab = 任务名（task-<id> 反查），请求带 tag=<activeTab>；
+ *  - host：Tab = 主机标识，请求带 host=<activeTab>。
+ *  具体值由 activeTab 承载，从结构上消除「两个筛选同时有值」。 */
+type GroupBy = 'task' | 'host'
+const groupBy = ref<GroupBy>('task')
 
-/** 应用筛选：落到查询参数并回到第 1 页（否则深页切筛选沿用旧 offset → 空列表误导）。 */
-function applyFilters(): void {
-  tagFilter.value = draftTag.value
-  hostFilter.value = draftHost.value
-  page.value = 1
+/** 「无任务标签」Tab 的保留 id：服务端 tag 过滤只能表达"包含某 tag"，
+ *  无法表达"不含 task-*"，故该 Tab 在未带 tag 的当前页上前端筛出。 */
+const NO_TASK_TAG_TAB = '__no_task_tag__'
+/** Tab 选中值：task-<id> / 主机标识 / NO_TASK_TAG_TAB / ''（暂无 Tab）。 */
+const activeTab = ref('')
+/** 任务标签累积集合：只在见到时累积、永不移除——切 Tab / 切维度后其它标签不在
+ *  当前页，集合不缩水才能切回去（与 knownHosts / legacyTags 同一自噬防护）。 */
+const taskTagTabs = ref<string[]>([])
+/** 是否见过没有任务标签的快照（手工提交 / 仅有历史 tag）——生成「无任务标签」Tab。 */
+const hasUntaggedSnapshots = ref(false)
+/** 主机累积集合：**必须从 rawSnapshots 累积**。从过滤后的 snapshots 累积会自噬——
+ *  按 web-01 查询后本页只剩 web-01，其它主机从 Tab 消失，用户切不回去。 */
+const knownHosts = ref<string[]>([])
+
+/** 复用 `taskFormat.taskNameFromTags` 的 task-<id> 解析口径（不在本页复制第二份正则）。
+ *  fallback 传空串：无任务标签时返回空串，有任务标签时必返回非空标签名/原始 tag。 */
+function isTaskTag(tag: string): boolean {
+  return taskNameFromTags([tag], [], '') !== ''
 }
 
-/** 重置：清空草稿并立即应用（与任务历史页「重置」同语义）。 */
-function resetFilters(): void {
-  draftTag.value = null
-  draftHost.value = null
-  applyFilters()
-}
+/** 请求 tag：仅 task 维度且选中了具体任务标签时派生，host 维度/无标签专位一律不传。 */
+const requestTag = computed(() =>
+  groupBy.value === 'task' && activeTab.value && activeTab.value !== NO_TASK_TAG_TAB
+    ? activeTab.value
+    : undefined,
+)
+/** 请求 host：仅 host 维度且选中了具体主机时派生，task 维度一律不传。 */
+const requestHost = computed(() =>
+  groupBy.value === 'host' && activeTab.value ? activeTab.value : undefined,
+)
 
 /** 标签选项：E34 任务列表 {id,name,tag} + 当前页快照中出现的历史遗留 tag。 */
 const tasksQuery = useQuery({
@@ -92,33 +108,52 @@ const taskItems = computed(() => tasksQuery.data.value?.items ?? [])
 const repoOverride = computed(() => (typeof route.query.repo === 'string' ? route.query.repo : ''))
 
 const snapshotsQuery = useQuery({
-  queryKey: ['snapshots', page, tagFilter, hostFilter, repoOverride],
+  queryKey: ['snapshots', page, groupBy, activeTab, repoOverride],
   queryFn: () =>
     listSnapshots(
       PAGE_SIZE,
       (page.value - 1) * PAGE_SIZE,
-      tagFilter.value ?? undefined,
-      hostFilter.value ?? undefined,
+      requestTag.value,
+      requestHost.value,
       repoOverride.value || undefined,
     ),
   placeholderData: (previous) => previous,
 })
 
-const snapshots = computed(() => snapshotsQuery.data.value?.items ?? [])
+const rawSnapshots = computed(() => snapshotsQuery.data.value?.items ?? [])
+/** 「无任务标签」Tab：服务端无法按"不含 task-*"过滤，只能在当前未带 tag 的页上前端筛出
+ *  （分页 total 仍是全部快照，界面有明确提示，不假装精确）。 */
+const snapshots = computed(() =>
+  groupBy.value === 'task' && activeTab.value === NO_TASK_TAG_TAB
+    ? rawSnapshots.value.filter((snapshot) => !snapshot.tags.some(isTaskTag))
+    : rawSnapshots.value,
+)
 const total = computed(() => snapshotsQuery.data.value?.total ?? 0)
 
 /** 历史遗留 tag（无对应任务）累积归并：只在见到时并入、**永不移除** ——
  *  原实现从「当前已筛选的快照页」归并，选中某 tag 后其他历史 tag 会从下拉消失
  *  （过滤后本页不再含它们），用户切不回去；累积集合杜绝该自噬。 */
 const legacyTags = ref<string[]>([])
+/** 三个累积集合统一从 rawSnapshots（服务端原始结果）归并，绝不用过滤后的 snapshots，
+ *  否则切 Tab / 切维度后集合自噬，用户切不回去。 */
 watch(
-  snapshots,
+  rawSnapshots,
   (list) => {
     for (const snapshot of list) {
       for (const tag of snapshot.tags) {
         if (!legacyTags.value.includes(tag)) {
           legacyTags.value.push(tag)
         }
+        if (isTaskTag(tag) && !taskTagTabs.value.includes(tag)) {
+          taskTagTabs.value.push(tag)
+        }
+      }
+      if (!snapshot.tags.some(isTaskTag)) {
+        hasUntaggedSnapshots.value = true
+      }
+      const host = snapshot.host
+      if (host && !knownHosts.value.includes(host)) {
+        knownHosts.value.push(host)
       }
     }
   },
@@ -141,38 +176,80 @@ const tagOptions = computed(() => {
   return options
 })
 
-/** 主机选项（R-023 多主机视图）：累积归并 + 全部主机兜底。
- *  与 tag 同款缺陷原样存在过——原实现从「当前已筛选的快照页」归并，
- *  选中某主机后其它主机从下拉消失（本页不再含它们），用户切不回去。 */
-const knownHosts = ref<string[]>([])
+/** Tab 动态生成（唯一分类维度由 groupBy 决定）：
+ *  - task：每个 task-<id> 一个，标签名走 taskNameFromTags（任务已删回退原始 tag），
+ *    末尾追加「无任务标签」专位；
+ *  - host：累积主机标识（knownHosts 来自 rawSnapshots，切主机后不缩水）。 */
+const tabItems = computed<SegmentedItem[]>(() => {
+  if (groupBy.value === 'host') {
+    return knownHosts.value.map((host) => ({ id: host, label: host }))
+  }
+  const items: SegmentedItem[] = taskTagTabs.value.map((tag) => ({
+    id: tag,
+    label: taskNameFromTags([tag], taskItems.value, tag),
+  }))
+  if (hasUntaggedSnapshots.value) {
+    items.push({ id: NO_TASK_TAG_TAB, label: t('snapshot.noTaskTag') })
+  }
+  return items
+})
+
+/** 分组类型下拉选项（页面唯一筛选控件；选中即生效，无「应用」按钮）。 */
+const groupTypeOptions = computed(() => [
+  { label: t('snapshot.groupTypeOptionTask'), value: 'task' },
+  { label: t('snapshot.groupTypeOptionHost'), value: 'host' },
+])
+
+/** 当前分组类型文案：与「重置」同一行，随 groupBy 更新。 */
+const currentGroupTypeText = computed(() =>
+  groupBy.value === 'host' ? t('snapshot.currentGroupTypeHost') : t('snapshot.currentGroupTypeTask'),
+)
+
+/** 切换分组类型：立即回第 1 页并默认选中新维度第一个 Tab（读 computed 得新维度集合）。 */
+function onGroupTypeChange(value: string): void {
+  groupBy.value = value === 'host' ? 'host' : 'task'
+  page.value = 1
+  activeTab.value = tabItems.value.length > 0 ? tabItems.value[0].id : ''
+}
+
+/** 重置：回默认任务名维度并选第一个（等价首次进入）。 */
+function resetGroupType(): void {
+  onGroupTypeChange('task')
+}
+
+/** 点 Tab 只改 activeTab（维度不变），并回第 1 页避免深页沿用旧 offset。 */
+function onTabChange(id: string): void {
+  activeTab.value = id
+  page.value = 1
+}
+
+/** Tab 集合变化（首屏加载 / 新任务或新主机出现 / 切换维度）时：失效选中回落第一个。
+ *  与 onGroupTypeChange 的显式首 Tab 选择互补：异步数据到达后仍能自愈。 */
 watch(
-  snapshots,
-  (list) => {
-    for (const snapshot of list) {
-      const host = snapshot.host
-      if (host && !knownHosts.value.includes(host)) {
-        knownHosts.value.push(host)
-      }
+  tabItems,
+  (items) => {
+    if (items.length === 0) {
+      activeTab.value = ''
+      return
+    }
+    if (!items.some((item) => item.id === activeTab.value)) {
+      activeTab.value = items[0].id
     }
   },
   { immediate: true },
 )
 
-const hostOptions = computed(() => {
-  const options = [{ label: t('snapshot.allHosts'), value: '' }]
-  for (const host of knownHosts.value) {
-    options.push({ label: host, value: host })
-  }
-  return options
-})
-
-/** 分组头（筛选态摘要）：任务名（未知标签兜底）· 快照数 = total · 最新时间 = 首条 time。 */
+/** 分组头（当前 Tab 摘要）：task 显示任务名（无标签专位显示其文案）、host 显示主机名。 */
 const groupHeaderText = computed(() => {
-  if (!tagFilter.value) {
+  if (!activeTab.value) {
     return ''
   }
-  const task = taskItems.value.find((item) => item.tag === tagFilter.value)
-  const name = task?.name ?? t('snapshot.unknownTag')
+  const name =
+    groupBy.value === 'host'
+      ? activeTab.value
+      : activeTab.value === NO_TASK_TAG_TAB
+        ? t('snapshot.noTaskTag')
+        : (taskItems.value.find((item) => item.tag === activeTab.value)?.name ?? t('snapshot.unknownTag'))
   const latest = formatDateTimeOr(snapshots.value[0]?.time ?? null, t('common.none'))
   return t('snapshot.groupHeader', { name, n: total.value, time: latest })
 })
@@ -594,6 +671,29 @@ function splitTags(text: string): string[] {
     .filter((item) => item !== '')
 }
 
+/** 当前分组下的批量打标签作用范围（ids 留空时生效）：
+ *  - task 维度且选中具体任务 → tag_filter=[activeTab]；
+ *  - host 维度且选中具体主机 → host=activeTab；
+ *  - 「无任务标签」专位 / 无选中 → 无范围（服务端无法表达"不含 task-*"，不得假装可批量）。 */
+const tagScopeTag = computed(() =>
+  groupBy.value === 'task' && activeTab.value && activeTab.value !== NO_TASK_TAG_TAB ? activeTab.value : null,
+)
+const tagScopeHost = computed(() =>
+  groupBy.value === 'host' && activeTab.value ? activeTab.value : null,
+)
+
+/** 打标签卡片可见的作用范围提示：让用户明确批量操作会命中哪些数据。 */
+const tagScopeText = computed(() => {
+  if (tagScopeHost.value) {
+    return t('snapshot.tag.scopeHost', { name: tagScopeHost.value })
+  }
+  if (tagScopeTag.value) {
+    const name = taskItems.value.find((item) => item.tag === tagScopeTag.value)?.name ?? tagScopeTag.value
+    return t('snapshot.tag.scopeTask', { name })
+  }
+  return t('snapshot.tag.scopeNone')
+})
+
 async function applyTag(): Promise<void> {
   const add = splitTags(tagAddText.value)
   const remove = splitTags(tagRemoveText.value)
@@ -602,9 +702,11 @@ async function applyTag(): Promise<void> {
     return
   }
   const ids = splitTags(tagSnapshotIdsText.value)
-  // 前置拦截（与后端 422 同口径，但前端先说人话）：ID 与筛选都空 = 会作用于仓库内
-  // **全部**快照——这是 restic 的高危默认，服务端会拒，这里不发请求直接解释原因。
-  if (ids.length === 0 && !tagFilter.value && !hostFilter.value) {
+  // 作用范围口径：有 ID 时由 ID 决定；ID 留空时只能落到当前分组选中的具体值上。
+  // 无任务标签专位 / 无选中 = 没有可表达的作用范围 → 不发请求（restic 无"不含 task-*"）。
+  const scopeTag = ids.length === 0 ? tagScopeTag.value : null
+  const scopeHost = ids.length === 0 ? tagScopeHost.value : null
+  if (ids.length === 0 && !scopeTag && !scopeHost) {
     message.warning(t('snapshot.tag.needTarget'))
     return
   }
@@ -616,9 +718,8 @@ async function applyTag(): Promise<void> {
       snapshot_ids: ids,
       add,
       remove,
-      // 留空 ID 时按当前筛选条件（标签/主机）作用全部匹配快照；都空则服务端 422 拒
-      tag_filter: tagFilter.value ? [tagFilter.value] : null,
-      host: hostFilter.value || null,
+      tag_filter: scopeTag ? [scopeTag] : null,
+      host: scopeHost,
     })
     tagResultText.value = t('snapshot.tag.success', { n: resp.changed_count })
     tagChanged.value = resp.changed
@@ -638,11 +739,13 @@ async function applyTag(): Promise<void> {
   <n-space vertical :size="16">
     <n-alert v-if="errorText" type="error" :show-icon="false">{{ errorText }}</n-alert>
 
-    <n-card :title="t('nav.snapshots')" size="small">
+    <n-card :title="t('nav.snapshots')" size="small" class="snapshots__card">
       <!-- 2026-10-28：原「恢复入口页」删除后，它的两张备选卡（从配置恢复 / 从其他仓库恢复）
-           收敛为本页顶部的两个轻量入口——不再单独占一页。 -->
+           收敛为本页顶部的两个轻量入口——不再单独占一页。
+           2026-11-26：分组类型控件并入同一行（两入口 → 类型框 → 重置 → 当前类型文案），
+           flex + wrap 保证窄屏换行不重叠；选中类型即生效，无「应用筛选」按钮。 -->
       <template #header-extra>
-        <n-space :size="4" :wrap="false">
+        <div class="snapshots__header-extra">
           <n-button size="tiny" quaternary @click="goSettingsSiteBackup">
             <template #icon>
               <n-icon :size="14"><IconUpload /></n-icon>
@@ -655,7 +758,17 @@ async function applyTag(): Promise<void> {
             </template>
             {{ t('snap.fromOtherRepo') }}
           </n-button>
-        </n-space>
+          <n-select
+            :value="groupBy"
+            :options="groupTypeOptions"
+            size="tiny"
+            class="snapshots__group-type"
+            :aria-label="t('snapshot.groupType')"
+            @update:value="onGroupTypeChange"
+          />
+          <n-button size="tiny" secondary @click="resetGroupType">{{ t('common.reset') }}</n-button>
+          <n-text depth="2" class="snapshots__current-group">{{ currentGroupTypeText }}</n-text>
+        </div>
       </template>
       <!-- 归档仓库只读视图提示（删除保护方案 D13）：`?repo=<id>` 进来的场景。
            放在卡片内而非 n-space 直接子节点——n-space 展平子节点按索引发 key，
@@ -663,26 +776,22 @@ async function applyTag(): Promise<void> {
       <n-alert v-if="repoOverride" type="warning" :show-icon="false" style="margin-bottom: 12px">
         {{ t('snap.archivedView', { id: repoOverride }) }}
       </n-alert>
-      <!-- 筛选器（共用形态层 FilterBar，与任务历史页同版式）：draft 值只在点「应用」后
-           才落到查询参数，避免改一次下拉就打一次 restic。 -->
-      <FilterBar :loading="snapshotsQuery.isFetching.value" @apply="applyFilters" @reset="resetFilters">
-        <n-select
-          v-model:value="draftTag"
-          :options="tagOptions"
-          size="small"
-          class="snapshots__tag-select"
-          :placeholder="t('snapshot.tagFilter')"
-          clearable
+      <!-- 分组 Tab：维度由 header 的分组类型决定（task → 任务名 / host → 主机），
+           复用共用 SegmentedTabs（顶部分段 + 单面板范式，选中态由 aria-pressed 表达）。
+           具体过滤值由 activeTab 承载，页面只有这一个筛选值。 -->
+      <div class="snapshots__tabs">
+        <SegmentedTabs
+          v-if="tabItems.length > 0"
+          :items="tabItems"
+          :model-value="activeTab"
+          :aria-label="t('snapshot.taskTabsAria')"
+          @update:model-value="onTabChange"
         />
-        <n-select
-          v-model:value="draftHost"
-          :options="hostOptions"
-          size="small"
-          class="snapshots__host-select"
-          :placeholder="t('snapshot.hostFilter')"
-          clearable
-        />
-      </FilterBar>
+        <n-text v-else depth="3" class="snapshots__tabs-empty">{{ t('snapshot.taskTabsEmpty') }}</n-text>
+      </div>
+      <n-text v-if="activeTab === NO_TASK_TAG_TAB" depth="3" class="snapshots__no-tag-hint">
+        {{ t('snapshot.noTaskTagHint') }}
+      </n-text>
 
       <n-space vertical :size="12" class="snapshots__filter">
         <n-text v-if="groupHeaderText" depth="2" class="snapshots__group">
@@ -690,9 +799,17 @@ async function applyTag(): Promise<void> {
         </n-text>
       </n-space>
 
-
-      <n-alert v-if="!snapshotsQuery.isLoading.value && snapshots.length === 0 && !errorText" type="default" :show-icon="false">
-        <n-empty :description="t('snap.empty')" />
+      <!-- 加载失败：顶部 n-alert 已给后端可操作原因，这里给面板内的重试出口。 -->
+      <n-alert v-if="errorText && snapshots.length === 0" type="error" :show-icon="false" class="snapshots__list-error">
+        <n-space align="center" :size="8">
+          <n-text>{{ t('dashboard.loadFailed', { message: errorText }) }}</n-text>
+          <n-button size="tiny" secondary @click="() => snapshotsQuery.refetch()">{{ t('common.retry') }}</n-button>
+        </n-space>
+      </n-alert>
+      <n-alert v-else-if="!snapshotsQuery.isLoading.value && snapshots.length === 0 && !errorText" type="default" :show-icon="false">
+        <n-empty
+          :description="activeTab === NO_TASK_TAG_TAB ? t('snapshot.noTaskTagEmpty') : t('snap.empty')"
+        />
       </n-alert>
       <template v-else>
         <n-data-table
@@ -885,6 +1002,10 @@ async function applyTag(): Promise<void> {
           </n-button>
         </n-space>
         <n-text depth="3" class="snapshots__tag-note">{{ t('snapshot.tag.targetHint') }}</n-text>
+        <!-- 作用范围可见化：显示当前分组 + Tab 命中范围，未指定时明示需填 ID。 -->
+        <n-text depth="2" class="snapshots__tag-scope">
+          {{ t('snapshot.tag.scopeHint', { scope: tagScopeText }) }}
+        </n-text>
         <n-alert v-if="tagResultText" type="success" :show-icon="false">{{ tagResultText }}</n-alert>
         <!-- AC5：新旧 id 映射回显（改标签生成新快照对象，旧 id 立即失效） -->
         <n-space v-if="tagChanged.length > 0" vertical :size="4" class="snapshots__tag-changed">
@@ -1019,20 +1140,72 @@ async function applyTag(): Promise<void> {
   margin-bottom: 4px;
 }
 
-/* 与任务历史页同一口径：用**固定宽度**而非 max-width——flex 容器里没有 min-width 时
-   max-width 会被同行按钮挤成 0 宽（实证：加「应用/重置」后下拉整排消失）。 */
-.snapshots__tag-select {
-  width: 220px;
+/* 卡片标题行：标题不被右侧控件挤压（窄屏下曾把「快照管理」压成竖排单字），
+   右侧控件组超宽时整体换到下一行。 */
+.snapshots__card :deep(.n-card-header) {
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 
-.snapshots__host-select {
-  width: 180px;
+.snapshots__card :deep(.n-card-header__main) {
+  flex-shrink: 0;
+}
+
+/* 卡片标题行右侧控件组：两入口按钮 → 分组类型框 → 重置 → 当前类型文案。
+   允许换行（窄屏不挤压重叠），整体右对齐；gap 统一 8px。 */
+.snapshots__header-extra {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 窄屏：控件组独占一行（flex-basis 100% 触发 .n-card-header 的 wrap），
+   标题保持横排显示。 */
+@media (max-width: 720px) {
+  .snapshots__header-extra {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+}
+
+/* 固定宽度而非 max-width：flex 容器里没有 min-width 时 max-width 会被同行按钮挤成 0 宽
+   （本项目快照页首版实证，两个页面各踩过一次）。 */
+.snapshots__group-type {
+  width: 150px;
+}
+
+.snapshots__current-group {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .snapshots__group {
   font-size: 12px;
 }
 
+/* 分组 Tab：与筛选器拉开一档间距；无 Tab / 无标签视图的辅助文案弱化显示。 */
+.snapshots__tabs {
+  margin-bottom: 12px;
+}
+
+.snapshots__tabs-empty,
+.snapshots__no-tag-hint {
+  font-size: 12px;
+}
+
+.snapshots__no-tag-hint {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.snapshots__list-error {
+  margin-bottom: 12px;
+}
 
 .snapshots__forget-form {
   flex-wrap: wrap;
@@ -1053,6 +1226,16 @@ async function applyTag(): Promise<void> {
 
 .snapshots__forget-note {
   font-size: 12px;
+}
+
+/* A3 作用范围提示：加一点强调，避免用户在批量打标签前忽略命中范围。 */
+.snapshots__tag-scope {
+  display: block;
+  font-size: 12px;
+  padding: 6px 10px;
+  background: #f8fafc;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
 }
 
 /* A3 新旧 id 映射：等宽对齐（tokens.ts fontFamilyMono 经全局变量），
