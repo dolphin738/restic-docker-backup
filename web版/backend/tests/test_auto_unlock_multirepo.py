@@ -140,19 +140,38 @@ async def unlock_jobs(jobs: JobRepo) -> list:
     return rows
 
 
-async def test_switch_off_has_zero_restic_zero_jobs_zero_audit(tmp_path) -> None:
-    """P0-5 零回归：总开关 off 时不探测任何仓库、不提交任务、不记 assess。"""
+async def test_switch_off_young_lock_has_zero_unlock_side_effects(tmp_path) -> None:
+    """owner 裁决 A：开关 off 仍探测，但 8h 新锁在 72h 兜底阈值下零解锁副作用。"""
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES, OWN_REPO: GOLDEN_LINES})
     db, runner, audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
     await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "0")
-    await config.set(BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY, "1")
+    await config.set(BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY, "1")  # opt-in 会放行，兜底不会
 
     await runner.recover_on_startup()
 
-    assert fake.probe_calls == []
-    assert fake.cat_calls == []
+    assert set(fake.probe_calls) == {DEFAULT_REPO_ID, OWN_REPO}
     assert await unlock_jobs(jobs) == []
-    assert await assess_rows(audit) == []
+    rows = await assess_rows(audit)
+    assert {row.target for row in rows} == {DEFAULT_REPO_ID, OWN_REPO}
+    assert all(detail_of(row)["skip_reason"] == "age_below_threshold" for row in rows)
+    assert all(detail_of(row)["threshold_hours"] == 72 for row in rows)
+    await db.close()
+
+
+async def test_switch_off_80h_lock_is_conservatively_unlocked(tmp_path, monkeypatch) -> None:
+    """真机 2026-11-25：开关 off 时 80h localhost 陈旧锁仍被安全清理。"""
+    monkeypatch.setattr(job_runner_mod.socket, "gethostname", lambda: "container-abc")
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: False)  # noqa: ARG005
+    fake = LockProbeRestic(locks={DEFAULT_REPO_ID: STALE_80H_LINES})
+    db, runner, audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
+    await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "0")
+
+    await runner.recover_on_startup()
+
+    assert [job.repo_id for job in await unlock_jobs(jobs)] == [DEFAULT_REPO_ID]
+    rows = {row.target: row for row in await assess_rows(audit)}
+    assert detail_of(rows[DEFAULT_REPO_ID])["decision"] == "unlock"
+    assert detail_of(rows[DEFAULT_REPO_ID])["criteria"]["host_local"] is True
     await db.close()
 
 
@@ -264,4 +283,42 @@ async def test_threshold_from_config_changes_verdict(
     assert len(created) == (2 if expected_decision == "unlock" else 0)
     for job in created:
         await await_job(runner, job.id)
+    await db.close()
+
+
+# 真机 2026-11-25 复现：容器重启后默认仓库残留 80h 的 localhost 锁，
+# 用户只手动解锁了 rclone 仓库；04:00 逐仓校验因此一败一成。
+STALE_80H_LINES: list[str] = [
+    GOLDEN_LINES[0],
+    "lock was created at 2026-11-21 19:53:12 (80h36m51.194021498s ago)",
+    *GOLDEN_LINES[2:],
+]
+
+
+async def test_docker_restart_localhost_lock_unlocked_per_repo(tmp_path, monkeypatch) -> None:
+    """生产形态（容器名≠localhost）：只清有陈旧锁的那个仓库，另一个仓库不受影响。
+
+    该用例刻意**不**把 socket.gethostname 钉成 localhost（旧用例的测试专用绕法），
+    而是模拟 Docker 随机容器名，直接覆盖真机失败路径。
+    """
+    monkeypatch.setattr(job_runner_mod.socket, "gethostname", lambda: "container-abc")
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: False)  # noqa: ARG005
+    fake = LockProbeRestic(locks={DEFAULT_REPO_ID: STALE_80H_LINES})  # rclone 仓无锁
+    db, runner, audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
+    await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "1")
+    await config.set(BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY, "4")
+
+    await runner.recover_on_startup()
+
+    assert set(fake.probe_calls) == {DEFAULT_REPO_ID, OWN_REPO}
+    created = await unlock_jobs(jobs)
+    assert [job.repo_id for job in created] == [DEFAULT_REPO_ID]
+    for job in created:
+        await await_job(runner, job.id)
+    rows = {row.target: row for row in await assess_rows(audit)}
+    assert set(rows) == {DEFAULT_REPO_ID, OWN_REPO}
+    assert detail_of(rows[DEFAULT_REPO_ID])["decision"] == "unlock"
+    assert detail_of(rows[DEFAULT_REPO_ID])["criteria"]["host_local"] is True
+    assert detail_of(rows[OWN_REPO])["skip_reason"] == "no_lock"
+    assert detail_of(rows[OWN_REPO])["decision"] == "skip"
     await db.close()

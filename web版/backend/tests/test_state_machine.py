@@ -501,16 +501,17 @@ async def _submitted_types(repo: JobRepo) -> list[str]:
 
 
 async def test_auto_flags_off_keeps_behavior_identical(tmp_path):
-    """开关缺省 off（回归保护）：recover 不产生任何 unlock/init 任务，行为与旧实现一致。"""
+    """开关缺省 off（owner 裁决 A）：72h 兜底仍探测锁，但无锁时不产生 unlock/init。"""
     fake = FakeResticWithProbe()
     db, runner, repo, config = await _make_auto_runner(tmp_path, fake)
     await config.set("repo.url", "/repo")
+    await runner._repos.update("default", url="/repo")  # R-023：repos 表才是 url 事实源
     await insert_job(repo, "j-run", "running")
 
     await runner.recover_on_startup()
 
     assert await _submitted_types(repo) == ["backup"]  # 仅遗留 interrupted 标记，无新任务
-    assert fake.probe_calls == 0  # off 时连探测都不发生
+    assert fake.lock_probes == 1  # 保守兜底逐仓探测；本仓无锁 → 不提交 unlock
     await db.close()
 
 

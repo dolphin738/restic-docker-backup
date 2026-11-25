@@ -94,6 +94,10 @@ TaskLoader = PolicyLoader
 # 进程重启后回落 False——错误列表与 summary 指标仍从日志完整还原）
 CHECK_PARAMS_MEMORY_MAX = 200
 
+# 校验前陈旧锁处理的默认等待上限（秒）：unlock 是短命令，超时只放弃等待、不取消任务。
+# 与 db_flush_interval 同款「模块常量作默认值单一真源 + 构造参数可注入」口径。
+PRECHECK_UNLOCK_TIMEOUT_SECONDS = 30.0
+
 # C4 多目的地：镜像阶段只服务「任务关联 + backup 类型」的 job——
 # 独立提交的 backup（无 task_id）没有任务级镜像配置，也没有 task-<id> 标签可过滤。
 MIRROR_PHASE_JOB_TYPES: tuple[str, ...] = ("backup",)
@@ -182,6 +186,7 @@ class JobRunner:
         on_finish: Callable[[], None] | None = None,
         on_task_backup_success: Callable[[int], Awaitable[None]] | None = None,
         config: ConfigRepo | None = None,
+        precheck_unlock_timeout_seconds: float = PRECHECK_UNLOCK_TIMEOUT_SECONDS,
     ) -> None:
         """构造执行器。
 
@@ -199,6 +204,8 @@ class JobRunner:
                 profile 解析时 task_id 优先于 policy_id（任务即策略，legacy 兼容）。
             repos_repo: 仓库仓储（R-023：repo_url/host_tag 的事实源；缺省按同一
                 db 构造）。
+            precheck_unlock_timeout_seconds: 校验前陈旧锁处理后等待 unlock 任务终态的
+                上限（秒）；缺省 :data:`PRECHECK_UNLOCK_TIMEOUT_SECONDS`。
             on_finish: 任务到达终态后的外部回调（如 E30 仓库状态缓存失效）；
                 回调异常只记日志，不影响任务链路。
             on_task_backup_success: backup 类型任务到达 **success** 终态且 ``task_id``
@@ -225,6 +232,7 @@ class JobRunner:
         self._jobs = JobRepo(db)
         self._config = config if config is not None else ConfigRepo(db)
         self._repos = repos_repo or ReposRepo(db)
+        self._precheck_unlock_timeout_seconds = max(1.0, precheck_unlock_timeout_seconds)
         self._exclusions = ExclusionRules(self._settings)
         self._locks: dict[str, asyncio.Lock] = {}
         self._processes: dict[str, ResticProcess] = {}
@@ -1030,11 +1038,15 @@ class JobRunner:
             await self._submit_auto("init")
 
     async def _auto_recover_repos_unlock(self) -> None:
-        """全仓启动期解锁评估：开关 off 立即返回；单仓异常隔离；末尾汇总日志。"""
-        if not await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY):
-            return
+        """全仓启动期解锁评估：opt-in 阈值或 72h 保守兜底；单仓异常隔离。
 
-        stale_hours = await self._auto_unlock_stale_hours()
+        真机 2026-11-25 owner 裁决 A：``behavior.auto_unlock`` 默认 off 的 opt-in
+        语义保留，但「容器重启后极老陈旧锁」不能永远卡住仓库——开关关闭时仍逐仓
+        探测，阈值抬到 :data:`AUTO_UNLOCK_STALE_HOURS_MAX`（72h），且原有五道 veto
+        一道不减。于是 8h 级新锁零解锁副作用，而用户那把 80h 锁可自愈。
+        """
+        enabled = await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY)
+        stale_hours = await self._effective_unlock_stale_hours()
         repos = await self.list_repos()
         unlocked = 0
         skipped = 0
@@ -1051,9 +1063,21 @@ class JobRunner:
             else:
                 skipped += 1
         logger.info(
-            "启动期自动解锁评估完成：仓库数=%d unlock=%d skip=%d failed=%d 阈值=%dh",
+            "启动期自动解锁评估完成：仓库数=%d unlock=%d skip=%d failed=%d 阈值=%dh 模式=%s",
             len(repos), unlocked, skipped, failed, stale_hours,
+            "opt-in" if enabled else "72h-conservative-fallback",
         )
+
+    async def _effective_unlock_stale_hours(self) -> int:
+        """解锁判据的生效阈值（启动兜底与 check 前置共用单一实现点）。
+
+        owner 裁决 A（2026-11-25）：开关 opt-in 时用 E07 配置值（默认 4h）；
+        开关关闭时抬到 :data:`AUTO_UNLOCK_STALE_HOURS_MAX`（72h）保守兜底——
+        只自动清理极老陈旧锁，8h 级新锁不被误清。
+        """
+        if await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY):
+            return await self._auto_unlock_stale_hours()
+        return AUTO_UNLOCK_STALE_HOURS_MAX
 
     async def _auto_unlock_stale_hours(self) -> int:
         """读取 E07 可设置的锁龄阈值（小时）；坏值 fail-safe 回落默认并告警。"""
@@ -1186,6 +1210,73 @@ class JobRunner:
                 result=result,
             )
         return action
+
+    async def ensure_no_stale_lock(self, repo_id: str) -> str:
+        """校验前的陈旧锁安全处理（真机 2026-11-25 回归）。
+
+        每日/月度 check 由调度器逐仓提交（``_fire_check``），容器重启后若上一代
+        restic 遗留锁未被清掉，check 必然撞锁失败。这里在提交 check **之前**用与
+        启动自动解锁**完全相同**的五道 veto（解析成功 / 锁龄达标 / 无活跃任务 /
+        本机或环回 / PID 已死）判定，只有明确陈旧才提交 unlock 并等待其终态；
+        正在运行的锁、他机具名锁、无法解析的锁一律不碰。
+
+        与 ``behavior.auto_unlock`` 开关的关系：该开关只管**启动期**评估（保持
+        「开关 off 时零 restic 调用」的既有回归不变量）；本方法是 check 路径的
+        专属前置，不受其影响——即使管理员未开自动解锁，也不该让一次重启残留锁
+        毁掉每天的校验。清锁动作仍走既有 ``submit("unlock")``，S6 审计由
+        job.submit / job.finished 覆盖，detail 不含凭据（S3）。
+
+        Returns:
+            ``"unlock"``（已安全清锁并等到终态）/ ``"skip"``（无锁或任一 veto 未过）。
+        """
+        repo = await self._repos.get(repo_id)
+        if repo is None or not (repo.url or "").strip():
+            return "skip"
+        if passfile_status(self._settings, repo_id) != PASSFILE_STATUS_CONFIGURED:
+            return "skip"
+
+        try:
+            probe = await self._restic.probe_lock(
+                repo_url=repo.url,
+                repo_id=repo_id,
+                env_extras=await self._load_credentials(repo_id),
+            )
+        except Exception:  # noqa: BLE001 - 前置探测失败不阻断 check 本身
+            logger.warning("校验前置锁探测失败：repo=%s，跳过前置处理", repo_id, exc_info=True)
+            return "skip"
+        if probe.exit_code == 0 or probe.truncated:
+            return "skip"
+        if failure_kind(probe.exit_code, probe.lines) != FAILURE_KIND_LOCKED:
+            return "skip"
+
+        lock = parse_lock_info(probe.lines)
+        if lock is None:
+            return "skip"
+        if await self._jobs.list_active(repo_id):
+            return "skip"
+        decision = decide_auto_unlock(
+            lock=lock,
+            local_host=socket.gethostname() or "localhost",
+            stale_age_hours=await self._effective_unlock_stale_hours(),
+            active_job_count=0,
+            pid_is_alive=pid_is_alive(lock.pid),
+        )
+        if decision.action != "unlock":
+            logger.info(
+                "校验前置锁处理跳过：repo=%s reason=%s", repo_id, decision.skip_reason.value
+            )
+            return "skip"
+
+        job_id = await self._submit_auto("unlock", repo_id=repo_id)
+        if job_id is None:
+            return "skip"
+        task = self._tasks.get(job_id)
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), self._precheck_unlock_timeout_seconds)
+            except TimeoutError:
+                logger.warning("校验前置 unlock 任务 %s 等待超时，check 将继续提交", job_id)
+        return "unlock"
 
     async def _behavior_flag(self, key: str) -> bool:
         """读取 behavior.* 开关（仅 ``"1"`` 为开；缺省/其他值一律 off，fail-safe）。"""

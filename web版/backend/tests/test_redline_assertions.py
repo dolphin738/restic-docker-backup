@@ -367,17 +367,24 @@ def test_auto_unlock_remote_lock_cannot_reach_submit():
     assert body.index("decide_auto_unlock(") < body.index('_submit_auto("unlock"')
 
 
-def test_auto_unlock_switch_off_short_circuits_all_restic_calls():
-    """总开关 off 的首行 return 必须先于任何仓库遍历或探测（零回归保护）。"""
+def test_auto_unlock_switch_off_uses_72h_conservative_fallback():
+    """owner 裁决 A（2026-11-25）：开关 off 仍逐仓探测，但阈值抬到 72h 保守兜底。
+
+    原「off 首行 return / 零 restic 调用」已由真机事故推翻：容器重启后 80h 陈旧锁
+    无人清理，导致每日 check 撞锁。新不变量：off 时**不得**沿用 opt-in 的 4h 阈值，
+    且 unlock 仍受五道 veto 约束（判据顺序由同文件另一断言覆盖）。
+    """
     runner = (APP / "services" / "job_runner.py").read_text(encoding="utf-8", errors="ignore")
     body = runner.split("async def _auto_recover_repos_unlock", 1)[1].split(
+        "async def _effective_unlock_stale_hours", 1
+    )[0]
+    helper = runner.split("async def _effective_unlock_stale_hours", 1)[1].split(
         "async def _auto_unlock_stale_hours", 1
     )[0]
-    flag = body.index("if not await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY)")
-    early_return = body.index("return", flag)
-    assert "probe_lock" not in body
+    assert "_effective_unlock_stale_hours()" in body
+    assert "if await self._behavior_flag(BEHAVIOR_AUTO_UNLOCK_KEY):" in helper
+    assert "return AUTO_UNLOCK_STALE_HOURS_MAX" in helper
     assert "list_repos()" in body
-    assert early_return < body.index("list_repos()")
 
 
 def test_auto_unlock_has_zero_openapi_surface():

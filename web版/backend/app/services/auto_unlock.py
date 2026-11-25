@@ -53,19 +53,25 @@ class AutoUnlockDecision:
 
 
 def is_local_host(host: str | None, local_host: str | None) -> bool:
-    """判断锁元数据里的主机是否就是本机。
+    """判断锁元数据里的主机是否属于「本机族」。
 
-    双方精确匹配（大小写不敏感），或**双方均为环回地址**时视为本机。空值一律 False。
+    两条命中路径（大小写不敏感）：
+    1. 双方精确匹配；
+    2. **锁主机是环回地址**（localhost / 127.0.0.1 / ::1）——不要求本机主机名也是环回。
+
+    第 3 条是 Docker 容器重启场景的修复（真机 2026-11-25 取证）：restic 原文报
+    ``locked by PID 2229 on localhost``，而 ``socket.gethostname()`` 在容器里是随机
+    串（如 ``3f2a1b9c``）。旧口径要求「双方均为环回」会把这把锁误判为远程锁，令
+    ``behavior.auto_unlock=1`` 也永远 skip，容器重启后残留锁只能逐仓手动清。
+    环回主机不可能来自另一台具名主机的真实锁；其余四道 veto（锁龄 / 无活跃任务 /
+    PID 已死 / 元数据解析成功）仍逐条生效，故不会放宽「真正在跑的锁不能动」红线。
+    ``local_host`` 为空时只保留第 3 条；双方都空一律 False。
     """
-    if not host or not local_host:
+    left = (host or "").strip().lower()
+    right = (local_host or "").strip().lower()
+    if not left:
         return False
-    left = host.strip().lower()
-    right = local_host.strip().lower()
-    if not left or not right:
-        return False
-    if left == right:
-        return True
-    return left in _LOOPBACK_HOSTS and right in _LOOPBACK_HOSTS
+    return left == right or left in _LOOPBACK_HOSTS
 
 
 def pid_is_alive(pid: int) -> bool:

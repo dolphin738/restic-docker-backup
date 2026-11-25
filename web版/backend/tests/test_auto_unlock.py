@@ -61,7 +61,8 @@ def test_all_criteria_pass_unlocks() -> None:
         ({"pid_is_alive": True}, SkipReason.PID_ALIVE),
         ({"stale_age_hours": 72}, SkipReason.AGE_BELOW_THRESHOLD),
         ({"active_job_count": 1}, SkipReason.ACTIVE_JOB),
-        ({"local_host": "other-machine"}, SkipReason.REMOTE_HOST),
+        # 具名主机的他机锁才触发 REMOTE_HOST；localhost 锁在容器重启后属本机族
+        ({"lock": _lock(host="backup-host"), "local_host": "other-machine"}, SkipReason.REMOTE_HOST),
     ],
 )
 def test_each_veto_skips(overrides: dict[str, object], reason: SkipReason) -> None:
@@ -101,15 +102,18 @@ def test_age_threshold_boundary_is_inclusive() -> None:
         ("LOCALHOST", "localhost", True),
         ("127.0.0.1", "::1", True),
         ("::1", "127.0.0.1", True),
-        ("localhost", "container-abc", False),  # 只有双方均为环回才算本机，避免误认他机
+        # Docker 重启场景：锁由旧容器的 localhost 进程留下，新容器 hostname 是随机串。
+        ("localhost", "container-abc", True),
+        ("127.0.0.1", "container-abc", True),
+        ("::1", "container-abc", True),
+        ("localhost", "", True),  # 环回锁不依赖本机名；其余四道 veto 仍守着活跃锁
         ("backup-host", "localhost", False),
         ("backup-host", "container-abc", False),
         ("", "localhost", False),
-        ("localhost", "", False),
     ],
 )
 def test_is_local_host(host: str, local: str, expected: bool) -> None:
-    """精确匹配 gethostname 或双方都是环回地址才算本机；他机锁一律 False。"""
+    """本机名精确匹配或锁主机为环回地址才算本机族；带具名主机的他机锁一律 False。"""
     assert is_local_host(host, local) is expected
 
 

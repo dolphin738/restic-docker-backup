@@ -472,6 +472,15 @@ class SchedulerService:
             for repo in await self._runner.list_repos():
                 if passfile_status(self._settings, repo.id) != PASSFILE_STATUS_CONFIGURED:
                     continue  # 未就绪仓库跳过，避免空跑失败污染 jobs 列表
+                # 校验前陈旧锁安全处理（真机 2026-11-25）：容器重启后上一代 restic
+                # 可能留下锁，直接 check 必撞 exit 11；逐仓探测 + 五道 veto 后才清，
+                # 不碰正在跑的锁。与启动自动解锁开关解耦（后者只管启动期）。
+                preflight = getattr(self._runner, "ensure_no_stale_lock", None)
+                if preflight is not None:
+                    try:
+                        await preflight(repo.id)
+                    except Exception:  # noqa: BLE001 - 前置失败不阻断本仓 check
+                        logger.exception("校验前置锁处理失败：repo=%s", repo.id)
                 await self._runner.submit(
                     "check", trigger="scheduled", params=params, repo_id=repo.id
                 )
