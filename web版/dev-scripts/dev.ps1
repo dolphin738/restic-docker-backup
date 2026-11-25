@@ -243,7 +243,6 @@ function Ensure-Venv {
     Write-Host "-> backend/.venv 不存在，尝试用 uv 构建（uv sync --extra dev）..." -ForegroundColor Cyan
     if (-not (Ensure-Uv)) { return $false }
     $uv = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $UvExe }
-    $env:UV_DEFAULT_INDEX = "https://mirrors.cloud.tencent.com/pypi/simple"
     & $uv sync --extra dev --project $backend
     if ($LASTEXITCODE -ne 0) {
         Write-Host "  uv sync 失败（退出码 $LASTEXITCODE）。" -ForegroundColor Red
@@ -270,7 +269,6 @@ function Init-Dev {
 
         Write-Host "-> 同步后端依赖 (uv sync --extra dev)" -ForegroundColor Cyan
         $uv = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $UvExe }
-        $env:UV_DEFAULT_INDEX = "https://mirrors.cloud.tencent.com/pypi/simple"
         $syncArgs = @('sync', '--extra', 'dev')
         if ($Force) { $syncArgs += '--reinstall' }
         Push-Location $backend
@@ -571,13 +569,11 @@ function Run-Audit {
     & $venvPython -c "import pip_audit" 2>$null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "-> pip-audit 未安装，临时安装（不入锁）..." -ForegroundColor Cyan
-        $env:UV_DEFAULT_INDEX = "https://mirrors.cloud.tencent.com/pypi/simple"
         $uv = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $UvExe }
         & $uv pip install --python $venvPython pip-audit -q
     }
     Write-Host "-> 依赖漏洞扫描（pip-audit + OSV；pypi.org 直连不可达，必须用 OSV）..." -ForegroundColor Cyan
     $tmpReq = Join-Path $env:TEMP "restic-web-audit-req.txt"
-    $env:UV_DEFAULT_INDEX = "https://mirrors.cloud.tencent.com/pypi/simple"
     $uv2 = if (Get-Command uv -ErrorAction SilentlyContinue) { "uv" } else { $UvExe }
     & $uv2 export --no-dev --no-hashes --format requirements-txt --output-file $tmpReq --project $backend
     & $venvPython -m pip_audit -r $tmpReq -s osv --progress-spinner off --timeout 60

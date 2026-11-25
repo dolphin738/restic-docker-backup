@@ -270,7 +270,6 @@ ensure_venv() {
     [[ -x $venv_python ]] && return 0
     msg cyan "-> 后端 venv 不存在（$venv），尝试用 uv 构建（uv sync --extra dev）..."
     ensure_uv || return 1
-    export UV_DEFAULT_INDEX="https://mirrors.cloud.tencent.com/pypi/simple"
     local uv; uv=$(uv_cmd)
     (cd "$backend" && "$uv" sync --extra dev) || { msg red "  uv sync 失败。"; return 1; }
     [[ -x $venv_python ]]
@@ -462,7 +461,6 @@ init_dev() {
         if ! ensure_venv; then return 1; fi
 
         msg cyan "-> 同步后端依赖 (uv sync --extra dev)"
-        export UV_DEFAULT_INDEX="https://mirrors.cloud.tencent.com/pypi/simple"
         local uv; uv=$(uv_cmd)
         local sync_args=(sync --extra dev)
         [[ $reinstall == force ]] && sync_args+=(--reinstall)
@@ -724,13 +722,11 @@ run_audit() {
     # pip-audit 是临时工具，不在 uv.lock 内；uv sync 会清掉它，故每次先确保存在
     if ! "$venv_python" -c "import pip_audit" >/dev/null 2>&1; then
         msg cyan "-> pip-audit 未安装，临时安装（不入锁）..."
-        export UV_DEFAULT_INDEX="https://mirrors.cloud.tencent.com/pypi/simple"
         "$uv" pip install --python "$venv_python" pip-audit -q || return 1
     fi
     msg cyan "-> 依赖漏洞扫描（pip-audit + OSV；pypi.org 直连不可达，必须用 OSV）..."
     local tmp_req
     tmp_req=$(mktemp /tmp/restic-web-audit-req.XXXXXX.txt)
-    export UV_DEFAULT_INDEX="https://mirrors.cloud.tencent.com/pypi/simple"
     "$uv" export --no-dev --no-hashes --format requirements-txt --output-file "$tmp_req" --project "$backend"
     "$venv_python" -m pip_audit -r "$tmp_req" -s osv --progress-spinner off --timeout 60
     local rc=$?
