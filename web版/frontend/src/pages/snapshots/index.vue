@@ -177,17 +177,28 @@ const tagOptions = computed(() => {
 })
 
 /** Tab 动态生成（唯一分类维度由 groupBy 决定）：
- *  - task：每个 task-<id> 一个，标签名走 taskNameFromTags（任务已删回退原始 tag），
- *    末尾追加「无任务标签」专位；
+ *  - task：E34 全量任务 tag（顺序同任务列表）∪ 观测到的历史/已删 tag（回退原始 tag）
+ *    ∪ 末尾「无任务标签」专位。只用观测集合会在首屏 20 条未覆盖时丢任务 Tab（能力回退），
+ *    故以 E34 为准、观测集合只补历史项；
  *  - host：累积主机标识（knownHosts 来自 rawSnapshots，切主机后不缩水）。 */
 const tabItems = computed<SegmentedItem[]>(() => {
   if (groupBy.value === 'host') {
     return knownHosts.value.map((host) => ({ id: host, label: host }))
   }
-  const items: SegmentedItem[] = taskTagTabs.value.map((tag) => ({
-    id: tag,
-    label: taskNameFromTags([tag], taskItems.value, tag),
-  }))
+  const items: SegmentedItem[] = []
+  const seen = new Set<string>()
+  for (const task of taskItems.value) {
+    if (!seen.has(task.tag)) {
+      seen.add(task.tag)
+      items.push({ id: task.tag, label: task.name })
+    }
+  }
+  for (const tag of taskTagTabs.value) {
+    if (!seen.has(tag)) {
+      seen.add(tag)
+      items.push({ id: tag, label: taskNameFromTags([tag], taskItems.value, tag) })
+    }
+  }
   if (hasUntaggedSnapshots.value) {
     items.push({ id: NO_TASK_TAG_TAB, label: t('snapshot.noTaskTag') })
   }
@@ -224,12 +235,17 @@ function onTabChange(id: string): void {
 }
 
 /** Tab 集合变化（首屏加载 / 新任务或新主机出现 / 切换维度）时：失效选中回落第一个。
+ *  **首屏数据到达前不抢先选首 Tab**：否则任务列表先到时立刻按 task-1 过滤，E34 之外的
+ *  历史/已删 tag 永远没机会被观测到（首屏那次无 tag 请求是唯一的发现窗口）。
  *  与 onGroupTypeChange 的显式首 Tab 选择互补：异步数据到达后仍能自愈。 */
 watch(
-  tabItems,
-  (items) => {
+  [tabItems, () => snapshotsQuery.data.value],
+  ([items, data]) => {
     if (items.length === 0) {
       activeTab.value = ''
+      return
+    }
+    if (data === undefined) {
       return
     }
     if (!items.some((item) => item.id === activeTab.value)) {
@@ -239,18 +255,25 @@ watch(
   { immediate: true },
 )
 
-/** 分组头（当前 Tab 摘要）：task 显示任务名（无标签专位显示其文案）、host 显示主机名。 */
+/** 分组头（当前 Tab 摘要）：task 显示任务名（无标签专位显示其文案）、host 显示主机名。
+ *  task 名称与 Tab 同一口径：`taskNameFromTags`（任务已删回退原始 tag），不再用
+ *  `unknownTag`——否则同一个已删任务在 Tab 与分组头显示成两个名字。
+ *  无任务标签专位是前端当前页筛出的子集，计数必须用 `snapshots.length` 并标注「当前页」。 */
 const groupHeaderText = computed(() => {
   if (!activeTab.value) {
     return ''
   }
+  const isNoTaskTab = activeTab.value === NO_TASK_TAG_TAB
   const name =
     groupBy.value === 'host'
       ? activeTab.value
-      : activeTab.value === NO_TASK_TAG_TAB
+      : isNoTaskTab
         ? t('snapshot.noTaskTag')
-        : (taskItems.value.find((item) => item.tag === activeTab.value)?.name ?? t('snapshot.unknownTag'))
+        : taskNameFromTags([activeTab.value], taskItems.value, activeTab.value)
   const latest = formatDateTimeOr(snapshots.value[0]?.time ?? null, t('common.none'))
+  if (isNoTaskTab) {
+    return t('snapshot.groupHeaderCurrentPage', { name, n: snapshots.value.length, time: latest })
+  }
   return t('snapshot.groupHeader', { name, n: total.value, time: latest })
 })
 
@@ -737,7 +760,9 @@ async function applyTag(): Promise<void> {
 
 <template>
   <n-space vertical :size="16">
-    <n-alert v-if="errorText" type="error" :show-icon="false">{{ errorText }}</n-alert>
+    <!-- 加载失败：无数据时由卡片内「原因 + 重试」承担；仅有旧数据时在这里提示，
+         两处条件互斥，避免同一错误文案同屏出现两次。 -->
+    <n-alert v-if="errorText && snapshots.length > 0" type="error" :show-icon="false">{{ errorText }}</n-alert>
 
     <n-card :title="t('nav.snapshots')" size="small" class="snapshots__card">
       <!-- 2026-10-28：原「恢复入口页」删除后，它的两张备选卡（从配置恢复 / 从其他仓库恢复）
@@ -799,7 +824,8 @@ async function applyTag(): Promise<void> {
         </n-text>
       </n-space>
 
-      <!-- 加载失败：顶部 n-alert 已给后端可操作原因，这里给面板内的重试出口。 -->
+      <!-- 加载失败（无数据）：卡片内同时给原因与重试出口；有旧数据时改由顶部 n-alert
+           提示，两处条件互斥，同一错误只出现一次。 -->
       <n-alert v-if="errorText && snapshots.length === 0" type="error" :show-icon="false" class="snapshots__list-error">
         <n-space align="center" :size="8">
           <n-text>{{ t('dashboard.loadFailed', { message: errorText }) }}</n-text>

@@ -738,6 +738,66 @@ describe('快照浏览页：分组类型 Tab 联动', () => {
     w.unmount()
   })
 
+  it('Task Tab 补全 E34 全量任务（首屏未覆盖的任务也有 Tab），空任务不缩水', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+      { id: 3, name: '归档备份', tag: 'task-3' },
+    ]
+    // 快照只覆盖 task-1：task-2/3 不能因首屏 20 条未出现而丢 Tab
+    mocks.snapshots = { items: [snapshot({ id: 'aaaa1111', tags: ['task-1'] })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+    expect(tabButtons(w).map((btn) => btn.text())).toEqual(['日报备份', '照片备份', '归档备份'])
+
+    // task-3 无快照：返回空列表，Tab 集合不得缩水（空态由 snap.empty 兜底）
+    mocks.snapshots = { items: [], total: 0 }
+    await tabButtons(w)[2].trigger('click')
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)?.tag).toBe('task-3')
+    expect(tabButtons(w).map((btn) => btn.text())).toEqual(['日报备份', '照片备份', '归档备份'])
+    expect(w.text()).toContain('还没有任何快照')
+    w.unmount()
+  })
+
+  it('任务已删：Tab 与分组头都用原始 tag（不出现「未知标签」）', async () => {
+    mocks.tasks = []
+    mocks.snapshots = { items: [snapshot({ id: 'eeee5555', tags: ['task-99'] })], total: 1 }
+    const w = mountPage()
+    await flushPromises()
+
+    expect(tabButtons(w)[0].text()).toBe('task-99')
+    expect(w.text()).toContain('task-99 · 1 个快照')
+    expect(w.text()).not.toContain('未知标签')
+    w.unmount()
+  })
+
+  it('无任务标签分组头用当前页计数并标注「当前页」', async () => {
+    mocks.tasks = [{ id: 1, name: '日报备份', tag: 'task-1' }]
+    // total=4，但无任务标签在当前页只有 1 行；分组头不能显示 4
+    mocks.snapshots = {
+      items: [
+        snapshot({ id: 's1', tags: ['task-1'] }),
+        snapshot({ id: 's2', tags: ['task-1'] }),
+        snapshot({ id: 's3', tags: ['task-1'] }),
+        snapshot({ id: 's4', tags: [] }),
+      ],
+      total: 4,
+    }
+    const w = mountPage()
+    await flushPromises()
+
+    const noTaskTab = tabButtons(w).find((btn) => btn.text() === '无任务标签')
+    expect(noTaskTab).toBeTruthy()
+    await noTaskTab!.trigger('click')
+    await flushPromises()
+
+    expect(w.text()).toContain('当前页 1 个快照')
+    expect(w.text()).toContain('s4')
+    expect(w.text()).not.toContain('当前页 4 个快照')
+    w.unmount()
+  })
+
   it('无任务标签快照：生成「无任务标签」Tab、默认选中并给出服务端过滤限制提示', async () => {
     mocks.snapshots = { items: [snapshot({ id: 'cccc3333', tags: [] })], total: 1 }
     const w = mountPage()
@@ -769,7 +829,8 @@ describe('快照浏览页：分组类型 Tab 联动', () => {
     await flushPromises()
 
     expect(w.text()).toContain('加载失败')
-    expect(w.text()).toContain('boom')
+    // 同一错误只出现一次（顶部 alert 与卡片内 alert 条件互斥，QA 曾见同屏重复）
+    expect(w.text().split('boom').length - 1).toBe(1)
     const retry = buttonExact(w, '重试')
     expect(retry).toBeTruthy()
     await retry!.find('button').trigger('click')

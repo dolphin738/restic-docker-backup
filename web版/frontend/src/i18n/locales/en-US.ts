@@ -1182,6 +1182,8 @@ export default {
     hostFilter: 'Filter by host',
     allHosts: 'All hosts',
     groupHeader: '{name} · {n} snapshot(s) · latest {time}',
+    /** The "No task tag" tab can only filter the current page; the count must say so */
+    groupHeaderCurrentPage: '{name} · {n} snapshot(s) on this page · latest {time}',
     /** Single grouping type (the only filter value; the concrete value is carried by tabs) */
     groupType: 'Group type',
     groupTypeTask: 'Task name',

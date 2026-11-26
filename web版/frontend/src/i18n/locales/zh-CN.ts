@@ -1164,6 +1164,8 @@ export default {
     hostFilter: '按主机筛选',
     allHosts: '全部主机',
     groupHeader: '{name} · {n} 个快照 · 最新 {time}',
+    /** 「无任务标签」专位只能前端筛当前页，计数必须标明范围 */
+    groupHeaderCurrentPage: '{name} · 当前页 {n} 个快照 · 最新 {time}',
     /** 单一分组类型（唯一筛选值；具体值由 Tab 承载） */
     groupType: '分组类型',
     groupTypeTask: '任务名',
