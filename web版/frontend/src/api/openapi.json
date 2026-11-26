@@ -9980,7 +9980,7 @@
     },
     "/api/snapshots": {
       "get": {
-        "description": "``restic snapshots --json`` → 映射原路径语义 →（可选 tag 包含过滤）→ 按时间倒序 → 分页。\n\n``?tag=`` 过滤（X2 owner 裁决）在 **Python 侧**对取回结果做——restic snapshot 的\ntags 是数组、任务 tag 形如 ``task-<id>``，语义为\"包含该 tag 则保留\"；不往 restic\nargv 传 ``--tag``（S2 白名单不扩面）。参数缺省时行为与既有契约完全一致。",
+        "description": "``restic snapshots --json`` → 映射原路径语义 →（可选 tag 包含过滤）→ 按时间倒序 → 分页。\n\n``?tag=`` 过滤（X2 owner 裁决）在 **Python 侧**对取回结果做——restic snapshot 的\ntags 是数组、任务 tag 形如 ``task-<id>``，语义为\"包含该 tag 则保留\"；不往 restic\nargv 传 ``--tag``（S2 白名单不扩面）。参数缺省时行为与既有契约完全一致。\n\n``?all=true`` 表示取回从 ``offset`` 起的全部条目（前端「全部」档）：源数据本来就是\n一次性 ``snapshots --json`` 拉全量后在内存切片，故不增加任何仓库往返；此时忽略\n``limit`` 的上界语义但保留其回显。``all=false``（缺省）行为完全不变。",
         "operationId": "list_snapshots_api_snapshots_get",
         "parameters": [
           {
@@ -10004,6 +10004,16 @@
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All",
+              "type": "boolean"
             }
           },
           {

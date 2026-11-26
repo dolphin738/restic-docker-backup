@@ -458,13 +458,18 @@ class OutputParser:
     @staticmethod
     def _snapshot_from_object(payload: dict[str, Any]) -> SnapshotRecord:
         """解析 ``restic snapshots --json`` 的单条对象。"""
+        # restic 0.17.0+ 在创建快照时把文件大小写进 summary.total_bytes_processed，
+        # 随 snapshots --json 一并输出。读它即可拿到「大小」真值，零额外仓库往返。
+        # 绝不取 data_added / data_added_packed：那是仓库增量字节，非快照内容大小。
+        # 老快照（无 summary）或字段缺失 → None，与既有空值展示口径一致。
+        summary = payload.get("summary")
         return SnapshotRecord(
             snapshot_id=_as_str(payload.get("id")),
             time=_as_str(payload.get("time")),
             host=_as_str(payload.get("hostname")),
             tags=list(payload.get("tags") or []),
             paths=list(payload.get("paths") or []),
-            size=None,
+            size=_as_optional_int(summary.get("total_bytes_processed") if isinstance(summary, dict) else None),
             raw=payload,
         )
 

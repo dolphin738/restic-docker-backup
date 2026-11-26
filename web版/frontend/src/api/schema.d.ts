@@ -1853,6 +1853,10 @@ export interface paths {
          *     ``?tag=`` 过滤（X2 owner 裁决）在 **Python 侧**对取回结果做——restic snapshot 的
          *     tags 是数组、任务 tag 形如 ``task-<id>``，语义为"包含该 tag 则保留"；不往 restic
          *     argv 传 ``--tag``（S2 白名单不扩面）。参数缺省时行为与既有契约完全一致。
+         *
+         *     ``?all=true`` 表示取回从 ``offset`` 起的全部条目（前端「全部」档）：源数据本来就是
+         *     一次性 ``snapshots --json`` 拉全量后在内存切片，故不增加任何仓库往返；此时忽略
+         *     ``limit`` 的上界语义但保留其回显。``all=false``（缺省）行为完全不变。
          */
         get: operations["list_snapshots_api_snapshots_get"];
         put?: never;
@@ -7851,6 +7855,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
+                all?: boolean;
                 /** @description 按快照 tags 数组**包含**过滤（如任务 tag task-1）；缺省不过滤 */
                 tag?: string | null;
                 /** @description 按快照 host 精确过滤（R-023 多主机视图；缺省不过滤） */

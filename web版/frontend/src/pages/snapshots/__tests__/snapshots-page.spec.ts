@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => ({
   /** 快照列表响应；`total` 决定分页器页数。 */
   snapshots: { items: [] as Array<Record<string, unknown>>, total: 0 },
   /** E17 调用记录（断言 offset 是否被正确重置）。 */
-  listCalls: [] as Array<{ limit: number; offset: number; tag?: string; host?: string }>,
+  listCalls: [] as Array<{ limit: number; offset: number; tag?: string; host?: string; all?: boolean }>,
   /** E18 文件页响应。 */
   files: {
     snapshot_id: 'snap1',
@@ -66,8 +66,8 @@ vi.mock('@/api/backupTasks', () => ({
 
 vi.mock('@/api/snapshots', () => ({
   listSnapshots: vi.fn(
-    async (limit: number, offset: number, tag?: string, host?: string) => {
-      mocks.listCalls.push({ limit, offset, tag, host })
+    async (limit: number, offset: number, tag?: string, host?: string, _repo?: string, all?: boolean) => {
+      mocks.listCalls.push({ limit, offset, tag, host, all })
       return mocks.snapshots
     },
   ),
@@ -236,10 +236,10 @@ describe('快照浏览页：分组类型与分页', () => {
     const w = mountPage()
     await flushPromises()
 
-    // 翻到第 2 页：offset 应为 20
+    // 翻到第 2 页：默认每页 5，offset 应为 5
     w.findComponent(NPagination).vm.$emit('update:page', 2)
     await flushPromises()
-    expect(mocks.listCalls.at(-1)?.offset).toBe(20)
+    expect(mocks.listCalls.at(-1)?.offset).toBe(5)
 
     // 切第二个 Tab：offset 必须回到 0
     await tabButtons(w)[1].trigger('click')
@@ -939,6 +939,105 @@ describe('快照浏览页：分组类型 Tab 联动', () => {
     expect(buttonByText(w, '从配置恢复')).toBeTruthy()
     expect(buttonByText(w, '从其他仓库恢复')).toBeTruthy()
     expect(w.find('.snapshots__header-extra').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+// ---------------------------------------------------------------- 每页条数选择器（默认 5 + 全部）
+
+/** 与页面 ALL_SENTINEL 同值：selector 的「全部」档靠它表达，不能用 0（pageCount 会变 Infinity）。 */
+const ALL_PAGE_SIZE = Number.MAX_SAFE_INTEGER
+
+describe('快照浏览页：每页条数选择器', () => {
+  it('默认每页 5 条：首请求 limit=5/offset=0，选项 label 为自定义中文档', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 7 }
+    const w = mountPage()
+    await flushPromises()
+
+    expect(mocks.listCalls[0]).toMatchObject({ limit: 5, offset: 0, all: false })
+    const pager = w.findComponent(NPagination)
+    expect(pager.props('pageSize')).toBe(5)
+    const options = pager.props('pageSizes') as Array<{ label: string; value: number }>
+    expect(options.map((option) => option.label)).toEqual(['5 条/页', '10 条/页', '20 条/页', '50 条/页', '100 条/页', '全部'])
+    expect(options.at(-1)?.value).toBe(ALL_PAGE_SIZE)
+    // 默认值 5 必须在选项集合里，size-picker 初始才有可见选中标签
+    expect(options.map((option) => option.value)).toContain(pager.props('pageSize'))
+    expect(w.text()).toContain('共 7 条')
+    w.unmount()
+  })
+
+  it('选 10/20/50/100：各自按新 limit 从 offset=0 重新请求', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 45 }
+    const w = mountPage()
+    await flushPromises()
+
+    for (const size of [10, 20, 50, 100]) {
+      w.findComponent(NPagination).vm.$emit('update:page-size', size)
+      await flushPromises()
+      expect(mocks.listCalls.at(-1)).toMatchObject({ limit: size, offset: 0, all: false })
+      expect(w.findComponent(NPagination).props('pageSize')).toBe(size)
+    }
+    w.unmount()
+  })
+
+  it('深页切每页条数：page 回到第 1 页，不得沿用旧 offset', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 45 }
+    const w = mountPage()
+    await flushPromises()
+
+    w.findComponent(NPagination).vm.$emit('update:page', 3)
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)?.offset).toBe(10)
+
+    w.findComponent(NPagination).vm.$emit('update:page-size', 20)
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)).toMatchObject({ limit: 20, offset: 0 })
+    expect(w.findComponent(NPagination).props('page')).toBe(1)
+    w.unmount()
+  })
+
+  it('「全部」档：发 all=true + 合法占位 limit，返回全量行且文案/计数不回退', async () => {
+    mocks.tasks = [{ id: 1, name: '日报备份', tag: 'task-1' }]
+    mocks.snapshots = {
+      items: [
+        snapshot({ id: 'allrow1', tags: ['task-1'] }),
+        snapshot({ id: 'allrow2', tags: ['task-1'] }),
+        snapshot({ id: 'allrow3', tags: ['task-1'] }),
+      ],
+      total: 3,
+    }
+    const w = mountPage()
+    await flushPromises()
+
+    w.findComponent(NPagination).vm.$emit('update:page-size', ALL_PAGE_SIZE)
+    await flushPromises()
+
+    // all=true 时服务端忽略分页：仍必须传合法 limit（后端 le=200），offset 归零
+    expect(mocks.listCalls.at(-1)).toMatchObject({ limit: 5, offset: 0, all: true })
+    expect(w.text()).toContain('allrow1')
+    expect(w.text()).toContain('allrow2')
+    expect(w.text()).toContain('allrow3')
+    expect(w.text()).toContain('共 3 条')
+    expect(w.text()).toContain('日报备份 · 3 个快照')
+    w.unmount()
+  })
+
+  it('从「全部」切回普通档：all 关闭并恢复按 limit 分页', async () => {
+    mocks.snapshots = {
+      items: [snapshot({ id: 's1' }), snapshot({ id: 's2' })],
+      total: 2,
+    }
+    const w = mountPage()
+    await flushPromises()
+
+    w.findComponent(NPagination).vm.$emit('update:page-size', ALL_PAGE_SIZE)
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)?.all).toBe(true)
+
+    w.findComponent(NPagination).vm.$emit('update:page-size', 20)
+    await flushPromises()
+    expect(mocks.listCalls.at(-1)).toMatchObject({ limit: 20, offset: 0, all: false })
+    expect(w.findComponent(NPagination).props('pageSize')).toBe(20)
     w.unmount()
   })
 })

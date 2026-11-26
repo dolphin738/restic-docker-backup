@@ -1172,6 +1172,9 @@ export default {
     groupTypeHost: '主机',
     groupTypeOptionTask: '分组类型：任务名',
     groupTypeOptionHost: '分组类型：主机',
+    /** 每页条数选择器（n-pagination 原生 show-size-picker 的自定义 label） */
+    pageSizeOption: '{n} 条/页',
+    pageSizeAll: '全部',
     currentGroupTypeTask: '当前分组类型：任务名（默认）',
     currentGroupTypeHost: '当前分组类型：主机',
     /** 快照列表按当前分组维度分段浏览（Tab 视图） */

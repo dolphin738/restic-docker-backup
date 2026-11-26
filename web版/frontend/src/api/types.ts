@@ -728,7 +728,7 @@ export interface TaskDryRunRequest {
   exclude_spec?: ExcludeSpec
 }
 
-/** E17 快照条目（paths 为原路径语义；P1 size 恒为 null）。 */
+/** E17 快照条目（paths 为原路径语义；size 取 snapshots --json 的 summary.total_bytes_processed，无 summary 时为 null）。 */
 export interface SnapshotOut {
   id: string
   time: string | null

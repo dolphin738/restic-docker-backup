@@ -1190,6 +1190,9 @@ export default {
     groupTypeHost: 'Host',
     groupTypeOptionTask: 'Group type: Task name',
     groupTypeOptionHost: 'Group type: Host',
+    /** Custom labels for the native n-pagination size picker */
+    pageSizeOption: '{n} / page',
+    pageSizeAll: 'All',
     currentGroupTypeTask: 'Current group type: Task name (default)',
     currentGroupTypeHost: 'Current group type: Host',
     /** Tabbed snapshot browsing by the current grouping dimension */

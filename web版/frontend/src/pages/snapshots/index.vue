@@ -48,13 +48,18 @@ import { formatDateTimeOr } from '@/utils/datetime'
 import { formatBytes, formatBytesOr } from '@/utils/format'
 import { taskNameFromTags } from '@/utils/taskFormat'
 
-const PAGE_SIZE = 20
+/** 默认每页条数（owner 裁决：5）。「全部」档用 sentinel 表达，不与 10/20/50/100 撞值；
+ *  选 0 会让 n-pagination 的 ceil(total/pageSize) 变成 Infinity，故取 MAX_SAFE_INTEGER。 */
+const DEFAULT_PAGE_SIZE = 5
+const ALL_SENTINEL = Number.MAX_SAFE_INTEGER
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const message = useMessage()
 
 const page = ref(1)
+/** 当前每页条数；ALL_SENTINEL 表示「全部」（请求改走 all=true，limit/offset 退化为合法占位）。 */
+const pageSize = ref<number>(DEFAULT_PAGE_SIZE)
 
 /** 单一分组类型（本轮改造核心）：决定 Tab 的分类维度，**唯一筛选值**。
  *  - task：Tab = 任务名（task-<id> 反查），请求带 tag=<activeTab>；
@@ -108,15 +113,19 @@ const taskItems = computed(() => tasksQuery.data.value?.items ?? [])
 const repoOverride = computed(() => (typeof route.query.repo === 'string' ? route.query.repo : ''))
 
 const snapshotsQuery = useQuery({
-  queryKey: ['snapshots', page, groupBy, activeTab, repoOverride],
-  queryFn: () =>
-    listSnapshots(
-      PAGE_SIZE,
-      (page.value - 1) * PAGE_SIZE,
+  queryKey: ['snapshots', page, pageSize, groupBy, activeTab, repoOverride],
+  queryFn: () => {
+    const all = pageSize.value === ALL_SENTINEL
+    return listSnapshots(
+      // all=true 时服务端忽略分页参数；仍传一个合法 limit（后端 le=200 硬约束）。
+      all ? DEFAULT_PAGE_SIZE : pageSize.value,
+      all ? 0 : (page.value - 1) * pageSize.value,
       requestTag.value,
       requestHost.value,
       repoOverride.value || undefined,
-    ),
+      all,
+    )
+  },
   placeholderData: (previous) => previous,
 })
 
@@ -211,6 +220,15 @@ const groupTypeOptions = computed(() => [
   { label: t('snapshot.groupTypeOptionHost'), value: 'host' },
 ])
 
+/** 每页条数选项：naive 纯数字 label 会显示「10 / 页」，这里统一自定义中英文案。 */
+const pageSizeOptions = computed(() => [
+  ...[5, 10, 20, 50, 100].map((size) => ({
+    label: t('snapshot.pageSizeOption', { n: size }),
+    value: size,
+  })),
+  { label: t('snapshot.pageSizeAll'), value: ALL_SENTINEL },
+])
+
 /** 当前分组类型文案：与「重置」同一行，随 groupBy 更新。 */
 const currentGroupTypeText = computed(() =>
   groupBy.value === 'host' ? t('snapshot.currentGroupTypeHost') : t('snapshot.currentGroupTypeTask'),
@@ -231,6 +249,12 @@ function resetGroupType(): void {
 /** 点 Tab 只改 activeTab（维度不变），并回第 1 页避免深页沿用旧 offset。 */
 function onTabChange(id: string): void {
   activeTab.value = id
+  page.value = 1
+}
+
+/** 切换每页条数：与切筛选同构，回第 1 页避免深页 offset 与新 limit 错配。 */
+function onPageSizeChange(value: number): void {
+  pageSize.value = value
   page.value = 1
 }
 
@@ -454,7 +478,7 @@ const columns = computed<DataTableColumns<SnapshotOut>>(() => [
     render: (row) => (row.paths.length === 0 ? '—' : row.paths.join(', ')),
   },
   {
-    // E17 成本口径：size 恒为 null，优雅显示为 —
+    // E17 size 取 snapshot summary.total_bytes_processed；老快照无 summary → null，优雅显示为 —
     // P5 后续修复（原 90px → 110px）：td padding 8→9 后内容宽 74→72px，9 位数字
     // （约 72.9px）被换行成两行、行高 40→61；加宽后内容宽 92px 容 11 位数字，
     // 并列级 ellipsis（nowrap + 溢出省略）兜底防回归。
@@ -849,10 +873,13 @@ async function applyTag(): Promise<void> {
         <n-space justify="end" class="snapshots__pager">
           <n-pagination
             :page="page"
-            :page-size="PAGE_SIZE"
+            :page-size="pageSize"
             :item-count="total"
             :disabled="snapshotsQuery.isFetching.value"
+            show-size-picker
+            :page-sizes="pageSizeOptions"
             @update:page="(value: number) => (page = value)"
+            @update:page-size="onPageSizeChange"
           >
             <template #prefix>{{ t('common.totalCount', { n: total }) }}</template>
           </n-pagination>

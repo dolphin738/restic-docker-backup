@@ -23,9 +23,11 @@ export function listSnapshots(
   host?: string,
   /** 只看某个指定仓库（含**归档仓库**）：覆盖全局 X-Repo-Id 头（删除保护方案 D13）。 */
   repoId?: string,
+  /** true = 服务端忽略 limit/offset 返回全量；仅 true 时写 query（http 层只接受 string/number）。 */
+  all?: boolean,
 ): Promise<Page<SnapshotOut>> {
   return request<Page<SnapshotOut>>('/api/snapshots', {
-    query: { limit, offset, tag, host },
+    query: { limit, offset, tag, host, ...(all ? { all: 'true' } : {}) },
     headers: repoId ? { 'X-Repo-Id': repoId } : undefined,
   })
 }

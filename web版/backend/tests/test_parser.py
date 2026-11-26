@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,44 @@ def test_parse_snapshot_list_garbage_returns_empty():
     parser = OutputParser()
     assert parser.parse_snapshot_list("") == []
     assert parser.parse_snapshot_list("not json at all") == []
+
+
+def test_parse_snapshot_size_from_summary():
+    """restic 0.17.0+ 快照自带 summary.total_bytes_processed → size 取真值（零额外往返）。
+
+    绝不取 data_added / data_added_packed（仓库增量字节，非快照内容大小）。
+    """
+    parser = OutputParser()
+    payload = {
+        "id": "a" * 64,
+        "time": "2026-10-01T03:00:00+08:00",
+        "hostname": "nas",
+        "paths": ["/sources/etc"],
+        "summary": {
+            "total_bytes_processed": 4096,
+            "data_added": 1473,
+            "data_added_packed": 980,
+        },
+    }
+
+    records = parser.parse_snapshot_list(json.dumps([payload]))
+
+    assert len(records) == 1
+    assert records[0].size == 4096
+    assert records[0].raw == payload
+
+
+def test_parse_snapshot_size_none_without_summary():
+    """老快照（无 summary）或 summary 非字典 → size=None（既有空值口径回归）。"""
+    parser = OutputParser()
+
+    no_summary = {"id": "b" * 64, "paths": ["/sources/etc"]}
+    malformed_summary = {"id": "c" * 64, "paths": [], "summary": "unexpected"}
+
+    records = parser.parse_snapshot_list(json.dumps([no_summary, malformed_summary]))
+
+    assert len(records) == 2
+    assert all(record.size is None for record in records)
 
 
 # ---------------------------------------------------------------- ls --json

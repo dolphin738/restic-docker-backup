@@ -9,9 +9,11 @@
    ``data.reason`` 给出可操作原因（锁残留/凭据缺失/仓库未初始化…），由
    :func:`app.services.restic.failure_reason` 统一生成。
 
-成本口径（自定，文档未定义）：E17 **不逐快照**跑 ``stats``（N 次仓库往返不可控），
-故 ``size`` 恒为 ``null``；E18 单次 ``ls`` 全量收流后做子树过滤与游标分页，
-行数/时间双上限由 :meth:`ResticCmd.run_json` 兜底。
+成本口径：E17 ``size`` 取自 ``snapshots --json`` 每条快照自带的
+``summary.total_bytes_processed``（restic 0.17.0+ 创建时记录的文件大小），**零额外仓库往返**；
+仅当快照无 ``summary``（老快照/外部导入）时为 ``null``。``stats``（需遍历仓库数据）与
+``data_added``（仓库增量字节）均**不**用于本字段。E18 单次 ``ls`` 全量收流后做子树过滤与
+游标分页，行数/时间双上限由 :meth:`ResticCmd.run_json` 兜底。
 """
 
 from __future__ import annotations
@@ -116,6 +118,7 @@ async def list_snapshots(
     request: Request,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    all: bool = Query(default=False),
     tag: str | None = Query(
         default=None,
         description="按快照 tags 数组**包含**过滤（如任务 tag task-1）；缺省不过滤",
@@ -132,6 +135,10 @@ async def list_snapshots(
     ``?tag=`` 过滤（X2 owner 裁决）在 **Python 侧**对取回结果做——restic snapshot 的
     tags 是数组、任务 tag 形如 ``task-<id>``，语义为"包含该 tag 则保留"；不往 restic
     argv 传 ``--tag``（S2 白名单不扩面）。参数缺省时行为与既有契约完全一致。
+
+    ``?all=true`` 表示取回从 ``offset`` 起的全部条目（前端「全部」档）：源数据本来就是
+    一次性 ``snapshots --json`` 拉全量后在内存切片，故不增加任何仓库往返；此时忽略
+    ``limit`` 的上界语义但保留其回显。``all=false``（缺省）行为完全不变。
     """
     del session
     restic: ResticCmd = request.app.state.restic
@@ -163,7 +170,9 @@ async def list_snapshots(
         # R-023 4B：多主机视图——按快照 host 精确过滤（与 tag 同机制位，分页前执行）
         items = [item for item in items if item.host == host]
     items.sort(key=lambda item: item.time or "", reverse=True)  # 最新在前，restic 默认升序
-    return Page(items=items[offset : offset + limit], total=len(items), limit=limit, offset=offset)
+    # all=true：取 offset 起的全部（前端「全部」档），源数据已全量在内存，零额外往返。
+    page_items = items[offset:] if all else items[offset : offset + limit]
+    return Page(items=page_items, total=len(items), limit=limit, offset=offset)
 
 
 @router.get(

@@ -267,7 +267,7 @@ P0–P4 视觉批次已落地（`git log`：9468e7b P1 视觉换肤 → 1a1b602 
 | **Pause/Resume** | ❌ 无 | ❌ **真不可行**——restic 无暂停语义；`SIGSTOP` 在 Windows 无等价物，且挂起会长期持仓库锁 | 不做（唯一降级项） |
 | **Verify files** | 待定 | ✅ `JobType` 含 `'check'`（`types.ts:4`），`createJob('check',{taskId})` 可用；E22 结果视图已落地（`routers/checks.py` + `api/jobs.ts:64`） | 低（只缺菜单入口 + 结果跳转） |
 | **Duration** | 待定 | ✅ `jobs` 表有 `started_at`/`finished_at`（`0001_init.sql:79-80`）；TaskCard 唯一装配点 `_to_card`（`routers/backup_tasks.py:412-451`） | 低（派生字段，无迁移） |
-| **per-task Size** | 待定 | ❌ 高成本——`routers/snapshots.py:12` 已有裁决「不逐快照跑 stats（N 次仓库往返不可控）」，per-task `stats --tag` 同理 | 不做，走替代（下） |
+| **per-task Size** | 待定 | ❌ 高成本——`stats` / `stats --tag` 需逐任务遍历仓库数据（N 次往返不可控），裁决「不逐快照跑 stats」仍有效。**注意区分**：E17 大小列改用 `snapshots --json` 已有的 `summary.total_bytes_processed`（B' 档，零额外 restic 调用），并非逐快照 stats，不构成对该裁决的推翻 | 不做，走替代（下） |
 | **版本数 chip** | 待定 | ✅ 正对位「该任务快照数」——`listSnapshots(limit,offset,tag)` 已支持 tag 过滤（`api/snapshots.ts:17`） | 低（后端一次聚合，见 4.5.5） |
 | **Export（单任务）** | 待定 | ⚠️ 现有 `exportConfig` 是**全局**打包（`settings/index.vue:651`，带口令），**无单任务维度** | 中（新端点） |
 | **Commandline / Database** | 待定 | ❌ restic 无等价物 | 隐藏（模版中亦属高级/危险项） |
