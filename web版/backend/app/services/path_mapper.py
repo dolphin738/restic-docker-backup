@@ -253,7 +253,7 @@ def backup_output_allowed_prefixes(settings: Settings | None = None) -> tuple[st
 
 
 def validate_backup_output_dir(raw: str, settings: Settings | None = None) -> str:
-    """校验 E07 写入的 site.backup_output_dir，返回规范化绝对路径。
+    r"""校验 E07 写入的 site.backup_output_dir，返回规范化绝对路径。
 
     规范化用平台原生 os.path（Windows 开发机上 data_dir 可能是盘符路径，
     posixpath 会把 C:\... 误判为相对路径）；前缀与 deny 全派生，无字面量。
