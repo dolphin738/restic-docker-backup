@@ -52,27 +52,49 @@ import { taskNameFromTags } from '@/utils/taskFormat'
  *  选 0 会让 n-pagination 的 ceil(total/pageSize) 变成 Infinity，故取 MAX_SAFE_INTEGER。 */
 const DEFAULT_PAGE_SIZE = 5
 const ALL_SENTINEL = Number.MAX_SAFE_INTEGER
+type GroupBy = 'task' | 'host'
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const message = useMessage()
 
-const page = ref(1)
+/** URL 读值防御：只认正整数；非法/缺失一律回落默认值，绝不把脏值送进 limit/offset。 */
+function readPositiveInt(raw: unknown, fallback: number): number {
+  const value = typeof raw === 'string' ? Number(raw) : Number.NaN
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+/** 每页条数：5/10/20/50/100 或 all→sentinel；其余回落默认（后端 limit ≤ 200）。 */
+function readPageSize(raw: unknown): number {
+  if (raw === 'all') return ALL_SENTINEL
+  const value = typeof raw === 'string' ? Number(raw) : Number.NaN
+  return [5, 10, 20, 50, 100].includes(value) ? value : DEFAULT_PAGE_SIZE
+}
+function readGroupBy(raw: unknown): GroupBy {
+  return raw === 'host' || raw === 'task' ? raw : 'task'
+}
+function readTab(raw: unknown): string {
+  return typeof raw === 'string' ? raw : ''
+}
+
+const initialPageSize = readPageSize(route.query.pageSize)
+/** all 档 offset 恒 0：page 必须为 1；URL 若还带深页值，挂载后一次性净化地址栏。 */
+const allWithDeepPage =
+  initialPageSize === ALL_SENTINEL && readPositiveInt(route.query.page, 1) !== 1
+const page = ref(initialPageSize === ALL_SENTINEL ? 1 : readPositiveInt(route.query.page, 1))
 /** 当前每页条数；ALL_SENTINEL 表示「全部」（请求改走 all=true，limit/offset 退化为合法占位）。 */
-const pageSize = ref<number>(DEFAULT_PAGE_SIZE)
+const pageSize = ref<number>(initialPageSize)
 
 /** 单一分组类型（本轮改造核心）：决定 Tab 的分类维度，**唯一筛选值**。
  *  - task：Tab = 任务名（task-<id> 反查），请求带 tag=<activeTab>；
  *  - host：Tab = 主机标识，请求带 host=<activeTab>。
  *  具体值由 activeTab 承载，从结构上消除「两个筛选同时有值」。 */
-type GroupBy = 'task' | 'host'
-const groupBy = ref<GroupBy>('task')
+const groupBy = ref<GroupBy>(readGroupBy(route.query.groupBy))
 
 /** 「无任务标签」Tab 的保留 id：服务端 tag 过滤只能表达"包含某 tag"，
  *  无法表达"不含 task-*"，故该 Tab 在未带 tag 的当前页上前端筛出。 */
 const NO_TASK_TAG_TAB = '__no_task_tag__'
 /** Tab 选中值：task-<id> / 主机标识 / NO_TASK_TAG_TAB / ''（暂无 Tab）。 */
-const activeTab = ref('')
+const activeTab = ref(readTab(route.query.tab))
 /** 任务标签累积集合：只在见到时累积、永不移除——切 Tab / 切维度后其它标签不在
  *  当前页，集合不缩水才能切回去（与 knownHosts / legacyTags 同一自噬防护）。 */
 const taskTagTabs = ref<string[]>([])
@@ -166,7 +188,10 @@ watch(
       }
     }
   },
-  { immediate: true },
+  // flush:'sync'：必须在新数据到达的同一 tick、于 tabItems 的失效判断（pre flush）之前
+  // 完成 taskTagTabs/knownHosts 累积。否则深链一个 E34 之外的历史/已删 tag 时，
+  // tabItems 会先看到「只有 E34 任务」的中间态，把 activeTab 误回落成 task-1。
+  { immediate: true, flush: 'sync' },
 )
 
 const tagOptions = computed(() => {
@@ -266,7 +291,11 @@ watch(
   [tabItems, () => snapshotsQuery.data.value],
   ([items, data]) => {
     if (items.length === 0) {
-      activeTab.value = ''
+      // 首屏数据未到时保留 URL 指定的 tab：提前清空会让深链 Tab 永远回不来；
+      // 数据已到但仍无 Tab 才清空（与 data===undefined guard 同一口径）。
+      if (data !== undefined) {
+        activeTab.value = ''
+      }
       return
     }
     if (data === undefined) {
@@ -277,6 +306,37 @@ watch(
     }
   },
   { immediate: true },
+)
+
+/** 分页状态写回 URL：page/pageSize/groupBy/tab 四者变化时 replace（不污染历史），
+ *  spread 现有 query 以保留 repo / restore 等深链参数；值未变则不写，避免路由循环。 */
+watch(
+  [page, pageSize, groupBy, activeTab],
+  () => {
+    const query = { ...route.query }
+    const nextPage = String(page.value)
+    const nextPageSize = pageSize.value === ALL_SENTINEL ? 'all' : String(pageSize.value)
+    const nextTab = activeTab.value || undefined
+    const unchanged =
+      query.page === nextPage &&
+      query.pageSize === nextPageSize &&
+      query.groupBy === groupBy.value &&
+      (nextTab === undefined ? query.tab === undefined : query.tab === nextTab)
+    if (unchanged) {
+      return
+    }
+    query.page = nextPage
+    query.pageSize = nextPageSize
+    query.groupBy = groupBy.value
+    if (nextTab === undefined) {
+      delete query.tab
+    } else {
+      query.tab = nextTab
+    }
+    void router.replace({ name: 'snapshots', query })
+  },
+  // all+深页时 immediate 一次，把 URL 的 page=3 净化为 page=1；其余情况不主动补参数。
+  { flush: 'post', immediate: allWithDeepPage },
 )
 
 /** 分组头（当前 Tab 摘要）：task 显示任务名（无标签专位显示其文案）、host 显示主机名。

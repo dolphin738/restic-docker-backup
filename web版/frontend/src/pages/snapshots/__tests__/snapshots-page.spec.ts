@@ -129,8 +129,8 @@ function snapshot(over: Record<string, unknown> = {}): Record<string, unknown> {
 /** 最近一次挂载所用的 router（断言页内跳转结果，如 forget 提交后 `?job=`）。 */
 let lastRouter: ReturnType<typeof createRouter> | null = null
 
-function mountPage() {
-  const router = createRouter({
+function createSnapshotsRouter() {
+  return createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/snapshots', name: 'snapshots', component: SnapshotsPage },
@@ -138,7 +138,20 @@ function mountPage() {
       { path: '/jobs', name: 'jobs', component: { template: '<div />' } },
     ],
   })
+}
+
+function mountPage() {
+  const router = createSnapshotsRouter()
   lastRouter = router
+  return mountPageWithProviders({ component: SnapshotsPage, router }).wrapper
+}
+
+/** 带初始 query 的挂载：必须先 navigate 再 mount，setup 才能读到 route.query。 */
+async function mountPageAt(path: string) {
+  const router = createSnapshotsRouter()
+  lastRouter = router
+  await router.push(path)
+  await router.isReady()
   return mountPageWithProviders({ component: SnapshotsPage, router }).wrapper
 }
 
@@ -1038,6 +1051,153 @@ describe('快照浏览页：每页条数选择器', () => {
     await flushPromises()
     expect(mocks.listCalls.at(-1)).toMatchObject({ limit: 20, offset: 0, all: false })
     expect(w.findComponent(NPagination).props('pageSize')).toBe(20)
+    w.unmount()
+  })
+})
+
+// ---------------------------------------------------------------- 分页状态 URL 持久化
+
+describe('快照浏览页：分页状态 URL 持久化', () => {
+  it('URL 带 page/pageSize/groupBy/tab：挂载即还原四个状态并按 host=alpha 请求', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 'hostrow', host: 'alpha' })], total: 50 }
+    const w = await mountPageAt('/snapshots?page=3&pageSize=10&groupBy=host&tab=alpha')
+    await flushPromises()
+
+    expect(mocks.listCalls[0]).toMatchObject({ limit: 10, offset: 20, host: 'alpha', all: false })
+    const pager = w.findComponent(NPagination)
+    expect(pager.props('page')).toBe(3)
+    expect(pager.props('pageSize')).toBe(10)
+    expect(groupTypeSelect(w).props('value')).toBe('host')
+    expect(tabButtons(w)[0].text()).toBe('alpha')
+    expect(tabButtons(w)[0].attributes('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('切 Tab / 切维度 / 切每页条数：URL query 同步更新且 page 回 1', async () => {
+    mocks.tasks = [
+      { id: 1, name: '日报备份', tag: 'task-1' },
+      { id: 2, name: '照片备份', tag: 'task-2' },
+    ]
+    mocks.snapshots = {
+      items: [
+        snapshot({ id: 's1', host: 'nas-a', tags: ['task-1'] }),
+        snapshot({ id: 's2', host: 'nas-b', tags: ['task-2'] }),
+      ],
+      total: 45,
+    }
+    const w = await mountPageAt('/snapshots?page=2&pageSize=10&groupBy=task&tab=task-1')
+    await flushPromises()
+    const replace = vi.spyOn(lastRouter!, 'replace')
+
+    await tabButtons(w)[1].trigger('click')
+    await flushPromises()
+    expect(lastRouter!.currentRoute.value.query).toMatchObject({
+      page: '1',
+      pageSize: '10',
+      groupBy: 'task',
+      tab: 'task-2',
+    })
+
+    await changeGroupType(w, 'host')
+    await flushPromises()
+    expect(lastRouter!.currentRoute.value.query).toMatchObject({
+      page: '1',
+      groupBy: 'host',
+      tab: 'nas-a',
+    })
+
+    w.findComponent(NPagination).vm.$emit('update:page-size', 100)
+    await flushPromises()
+    expect(lastRouter!.currentRoute.value.query.pageSize).toBe('100')
+    expect(replace).toHaveBeenCalledWith(expect.objectContaining({ name: 'snapshots' }))
+    w.unmount()
+  })
+
+  it('URL ?pageSize=all：映射为 ALL_SENTINEL 且请求带 all=true', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 1 }
+    const w = await mountPageAt('/snapshots?pageSize=all')
+    await flushPromises()
+
+    expect(w.findComponent(NPagination).props('pageSize')).toBe(Number.MAX_SAFE_INTEGER)
+    // page 缺失时行为不变：all 档仍从第 1 页开始
+    expect(w.findComponent(NPagination).props('page')).toBe(1)
+    expect(mocks.listCalls[0]).toMatchObject({ limit: 5, offset: 0, all: true })
+    expect(lastRouter!.currentRoute.value.query.pageSize).toBe('all')
+    w.unmount()
+  })
+
+  it('URL ?pageSize=all&page=3：all 档强制 page=1、请求 offset=0，URL 净化为 page=1', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 3 }
+    const w = await mountPageAt('/snapshots?pageSize=all&page=3')
+    await flushPromises()
+
+    expect(w.findComponent(NPagination).props('page')).toBe(1)
+    expect(mocks.listCalls[0]).toMatchObject({ limit: 5, offset: 0, all: true })
+    expect(lastRouter!.currentRoute.value.query).toMatchObject({ page: '1', pageSize: 'all' })
+    w.unmount()
+  })
+
+  it('URL 非法值：page/pageSize/groupBy 回落默认值且请求合法', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 3 }
+    const w = await mountPageAt('/snapshots?page=-1&pageSize=999&groupBy=xxx')
+    await flushPromises()
+
+    expect(mocks.listCalls[0]).toMatchObject({ limit: 5, offset: 0, all: false })
+    expect(mocks.listCalls[0]?.tag).toBeUndefined()
+    expect(w.findComponent(NPagination).props('page')).toBe(1)
+    expect(w.findComponent(NPagination).props('pageSize')).toBe(5)
+    expect(groupTypeSelect(w).props('value')).toBe('task')
+    w.unmount()
+  })
+
+  it('切换分页不丢 repo / restore 等既有 query 参数', async () => {
+    mocks.snapshots = { items: [snapshot({ id: 's1' })], total: 45 }
+    const w = await mountPageAt('/snapshots?repo=archived&restore=abc')
+    await flushPromises()
+    const replace = vi.spyOn(lastRouter!, 'replace')
+
+    w.findComponent(NPagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(lastRouter!.currentRoute.value.query).toMatchObject({
+      repo: 'archived',
+      restore: 'abc',
+      page: '2',
+      pageSize: '5',
+      groupBy: 'task',
+    })
+    expect(replace).toHaveBeenCalledWith(expect.objectContaining({ name: 'snapshots' }))
+    w.unmount()
+  })
+
+  it('URL 失效 tab 回落第一个 Tab 后，query.tab 同步更新', async () => {
+    mocks.tasks = [{ id: 1, name: '日报备份', tag: 'task-1' }]
+    mocks.snapshots = { items: [snapshot({ id: 's1', tags: ['task-1'] })], total: 1 }
+    const w = await mountPageAt('/snapshots?tab=ghost')
+    await flushPromises()
+
+    expect(tabButtons(w)[0].text()).toBe('日报备份')
+    expect(tabButtons(w)[0].attributes('aria-pressed')).toBe('true')
+    expect(lastRouter!.currentRoute.value.query.tab).toBe('task-1')
+    w.unmount()
+  })
+
+  it('深链 E34 之外的历史/已删 tag：不回落 task-1，URL 与首请求都保持 task-99', async () => {
+    // E34 只有 task-1；task-99 只能从首屏数据的 observed tag 累积出来。
+    mocks.tasks = [{ id: 1, name: '日报备份', tag: 'task-1' }]
+    mocks.snapshots = { items: [snapshot({ id: 'hist99', tags: ['task-99'] })], total: 1 }
+    const w = await mountPageAt('/snapshots?tab=task-99')
+    await flushPromises()
+
+    // 首请求必须直接按深链 tag 过滤（URL 的 tab 在首屏 data 未到时不被清空）
+    expect(mocks.listCalls[0]).toMatchObject({ tag: 'task-99', offset: 0 })
+    // 不得因累积集合尚未更新而回落 task-1，进而发出 task-1 的额外请求
+    expect(mocks.listCalls.some((call) => call.tag === 'task-1')).toBe(false)
+
+    const historyTab = tabButtons(w).find((btn) => btn.text() === 'task-99')
+    expect(historyTab).toBeTruthy()
+    expect(historyTab!.attributes('aria-pressed')).toBe('true')
+    expect(lastRouter!.currentRoute.value.query.tab).toBe('task-99')
+    expect(w.text()).toContain('hist99')
     w.unmount()
   })
 })
