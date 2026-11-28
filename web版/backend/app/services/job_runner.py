@@ -304,6 +304,17 @@ class JobRunner:
         """
         if job_type not in JOB_TYPES:
             raise ValidationError(f"不支持的任务类型：{job_type}", data={"allowed": list(JOB_TYPES)})
+
+        # 票 2：check / forget 提交前统一走陈旧锁前检。必须在下面拿仓库锁之前执行——
+        # 前检内部会 _submit_auto("unlock") → submit("unlock") 拿同一把仓库锁，若在外层
+        # 持锁状态下调用即不可重入死锁。unlock 不在集合内，天然避免递归。
+        # 前检失败/跳过一律不阻断原任务提交（fail-safe，由任务自身口径处理）。
+        if job_type in ("check", "forget"):
+            try:
+                await self.ensure_no_stale_lock(repo_id)
+            except Exception:  # noqa: BLE001 - 前检失败不阻断任务提交
+                logger.exception("任务提交前锁处理失败：type=%s repo=%s", job_type, repo_id)
+
         repo_url = await self._repo_url(repo_id)
         lock = self._repo_lock(repo_url)
         # 冲突处置口径（两处调用点共用，语义必须一致）：manual → 409；scheduled → 落 cancelled 跳过

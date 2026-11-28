@@ -140,8 +140,17 @@ async def unlock_jobs(jobs: JobRepo) -> list:
     return rows
 
 
-async def test_switch_off_young_lock_has_zero_unlock_side_effects(tmp_path) -> None:
-    """owner 裁决 A：开关 off 仍探测，但 8h 新锁在 72h 兜底阈值下零解锁副作用。"""
+async def test_switch_off_young_lock_has_zero_unlock_side_effects(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0006：开关 off 时仍探测，但**活 PID** 的 8h 新锁零解锁副作用。
+
+    钉住 pid_is_alive=True（fail-safe 视存活）——本机死 PID 的新锁按 ADR 0006 会
+    自愈（见 test_preflight_switch_off_8h_dead_pid_lock_is_unlocked），只有活 PID
+    才走锁龄兜底并保持零副作用。不钉住判活会依赖测试机 PID 2229 是否恰好存在，
+    造成环境相关（WSL 下该 PID 不存在即误判为陈旧锁）。
+    """
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: True)  # noqa: ARG005
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES, OWN_REPO: GOLDEN_LINES})
     db, runner, audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
     await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "0")
