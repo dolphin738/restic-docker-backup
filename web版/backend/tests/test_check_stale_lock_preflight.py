@@ -111,8 +111,11 @@ async def test_check_preflight_never_unlocks_live_lock(tmp_path, monkeypatch) ->
     await db.close()
 
 
-async def test_preflight_switch_off_8h_lock_is_skipped(tmp_path, monkeypatch) -> None:
-    """owner 裁决 A：开关 off 时 8h 锁走 72h 兜底阈值，前置不提交 unlock。"""
+async def test_preflight_switch_off_8h_dead_pid_lock_is_unlocked(tmp_path, monkeypatch) -> None:
+    """ADR 0006：开关 off、8h36m 本机锁 PID 已死 → 直接证据判陈旧，前置清锁。
+
+    这正是原事故场景：12h 级死 PID 残留锁不再被 72h 兜底阈值挡住。
+    """
     monkeypatch.setattr(job_runner_mod.socket, "gethostname", lambda: "container-abc")
     monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: False)  # noqa: ARG005
     monkeypatch.setattr(
@@ -121,9 +124,37 @@ async def test_preflight_switch_off_8h_lock_is_skipped(tmp_path, monkeypatch) ->
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES})  # 8h36m
     db, runner, _audit, jobs, _config, _ = await make_unlock_runner(tmp_path, fake)
 
-    outcome = await runner.ensure_no_stale_lock(DEFAULT_REPO_ID)
+    detail: dict[str, object] = {}
+    outcome = await runner.ensure_no_stale_lock(DEFAULT_REPO_ID, detail_out=detail)
+
+    assert outcome == "unlock"
+    assert detail["decision"] == "unlock"
+    assert detail["skip_reason"] is None
+    assert [job.repo_id for job in await unlock_jobs(jobs)] == [DEFAULT_REPO_ID]
+    await db.close()
+
+
+async def test_preflight_detail_out_surfaces_skip_reason(tmp_path, monkeypatch) -> None:
+    """前检 detail_out 让上游拿到判定与 skip_reason（票 1 验收项；含 ACTIVE_JOB 分支）。"""
+    monkeypatch.setattr(job_runner_mod.socket, "gethostname", lambda: "container-abc")
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda pid: False)  # noqa: ARG005
+    monkeypatch.setattr(
+        job_runner_mod, "passfile_status", lambda *a, **k: PASSFILE_STATUS_CONFIGURED
+    )
+    fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES})
+    db, runner, _audit, jobs, _config, _ = await make_unlock_runner(tmp_path, fake)
+    # 直接钉住「同仓有活跃任务」→ ACTIVE_JOB veto，该原因必须经 detail_out 冒泡
+    async def _one_active(_repo_id: str):  # noqa: ANN202
+        return [object()]
+
+    monkeypatch.setattr(runner._jobs, "list_active", _one_active)  # noqa: SLF001
+
+    detail: dict[str, object] = {}
+    outcome = await runner.ensure_no_stale_lock(DEFAULT_REPO_ID, detail_out=detail)
 
     assert outcome == "skip"
+    assert detail["decision"] == "skip"
+    assert detail["skip_reason"] == "active_job"
     assert await unlock_jobs(jobs) == []
     await db.close()
 

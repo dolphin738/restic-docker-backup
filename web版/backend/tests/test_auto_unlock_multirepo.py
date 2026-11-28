@@ -254,7 +254,8 @@ async def test_unconfigured_and_uninitialized_repos_are_skipped(tmp_path, monkey
     ("threshold", "expected_decision", "expected_reason"),
     [
         ("1", "unlock", None),  # 8h36m 达标
-        ("72", "skip", "age_below_threshold"),  # 同一锁在 72h 阈值下不达标
+        # ADR 0006：本机死 PID 锁不受锁龄门槛，72h 阈值下也 unlock
+        ("72", "unlock", None),
         ("abc", "unlock", None),  # 坏值 fail-safe 回落默认 4h，仍达标
     ],
 )

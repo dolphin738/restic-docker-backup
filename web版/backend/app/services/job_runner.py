@@ -1211,24 +1211,33 @@ class JobRunner:
             )
         return action
 
-    async def ensure_no_stale_lock(self, repo_id: str) -> str:
-        """校验前的陈旧锁安全处理（真机 2026-11-25 回归）。
+    async def ensure_no_stale_lock(
+        self, repo_id: str, detail_out: dict[str, object] | None = None
+    ) -> str:
+        """任务提交前的陈旧锁安全处理（单一实现点；真机 2026-11-25 回归）。
 
-        每日/月度 check 由调度器逐仓提交（``_fire_check``），容器重启后若上一代
-        restic 遗留锁未被清掉，check 必然撞锁失败。这里在提交 check **之前**用与
-        启动自动解锁**完全相同**的五道 veto（解析成功 / 锁龄达标 / 无活跃任务 /
-        本机或环回 / PID 已死）判定，只有明确陈旧才提交 unlock 并等待其终态；
-        正在运行的锁、他机具名锁、无法解析的锁一律不碰。
+        这是全局共用的前检 seam：容器重启后若上一代 restic 遗留锁未被清掉，任何
+        申请仓库锁的任务都会撞锁失败。这里在任务提交**之前**用与启动自动解锁
+        **完全相同**的判据（见 ADR 0006 / :func:`decide_auto_unlock`）判定，只有明确
+        陈旧才提交 unlock 并等待其终态；正在运行的锁、他机具名锁、无法解析的锁
+        一律不碰。
 
         与 ``behavior.auto_unlock`` 开关的关系：该开关只管**启动期**评估（保持
-        「开关 off 时零 restic 调用」的既有回归不变量）；本方法是 check 路径的
-        专属前置，不受其影响——即使管理员未开自动解锁，也不该让一次重启残留锁
-        毁掉每天的校验。清锁动作仍走既有 ``submit("unlock")``，S6 审计由
+        「开关 off 时零 restic 调用」的既有回归不变量）；本方法是任务提交路径的
+        前置，不受其影响——即使管理员未开自动解锁，也不该让一次重启残留锁
+        毁掉后续任务。清锁动作仍走既有 ``submit("unlock")``，S6 审计由
         job.submit / job.finished 覆盖，detail 不含凭据（S3）。
+
+        Args:
+            repo_id: 目标仓库。
+            detail_out: 可选出参；传入时写入 ``decision``（unlock/skip）与
+                ``skip_reason``（词表值或 None），供上游记日志/审计。不传则行为不变。
 
         Returns:
             ``"unlock"``（已安全清锁并等到终态）/ ``"skip"``（无锁或任一 veto 未过）。
         """
+        if detail_out is not None:
+            detail_out.update(decision="skip", skip_reason=SkipReason.REPO_NOT_CONFIGURED.value)
         repo = await self._repos.get(repo_id)
         if repo is None or not (repo.url or "").strip():
             return "skip"
@@ -1242,17 +1251,27 @@ class JobRunner:
                 env_extras=await self._load_credentials(repo_id),
             )
         except Exception:  # noqa: BLE001 - 前置探测失败不阻断 check 本身
-            logger.warning("校验前置锁探测失败：repo=%s，跳过前置处理", repo_id, exc_info=True)
+            logger.warning("任务前检锁探测失败：repo=%s，跳过前置处理", repo_id, exc_info=True)
+            if detail_out is not None:
+                detail_out.update(skip_reason=SkipReason.PROBE_FAILED.value)
             return "skip"
         if probe.exit_code == 0 or probe.truncated:
+            if detail_out is not None:
+                detail_out.update(skip_reason=SkipReason.NO_LOCK.value)
             return "skip"
         if failure_kind(probe.exit_code, probe.lines) != FAILURE_KIND_LOCKED:
+            if detail_out is not None:
+                detail_out.update(skip_reason=SkipReason.PROBE_FAILED.value)
             return "skip"
 
         lock = parse_lock_info(probe.lines)
         if lock is None:
+            if detail_out is not None:
+                detail_out.update(skip_reason=SkipReason.PARSE_FAILED.value)
             return "skip"
         if await self._jobs.list_active(repo_id):
+            if detail_out is not None:
+                detail_out.update(skip_reason=SkipReason.ACTIVE_JOB.value)
             return "skip"
         decision = decide_auto_unlock(
             lock=lock,
@@ -1261,21 +1280,28 @@ class JobRunner:
             active_job_count=0,
             pid_is_alive=pid_is_alive(lock.pid),
         )
+        if detail_out is not None:
+            detail_out.update(
+                decision=decision.action,
+                skip_reason=decision.skip_reason.value if decision.skip_reason else None,
+            )
         if decision.action != "unlock":
             logger.info(
-                "校验前置锁处理跳过：repo=%s reason=%s", repo_id, decision.skip_reason.value
+                "任务前检锁处理跳过：repo=%s reason=%s", repo_id, decision.skip_reason.value
             )
             return "skip"
 
         job_id = await self._submit_auto("unlock", repo_id=repo_id)
         if job_id is None:
+            if detail_out is not None:
+                detail_out.update(decision="skip", skip_reason=SkipReason.REPO_ERROR.value)
             return "skip"
         task = self._tasks.get(job_id)
         if task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(task), self._precheck_unlock_timeout_seconds)
             except TimeoutError:
-                logger.warning("校验前置 unlock 任务 %s 等待超时，check 将继续提交", job_id)
+                logger.warning("前检 unlock 任务 %s 等待超时，原任务将继续提交", job_id)
         return "unlock"
 
     async def _behavior_flag(self, key: str) -> bool:

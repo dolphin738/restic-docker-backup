@@ -55,11 +55,26 @@ def test_all_criteria_pass_unlocks() -> None:
     assert all(decision.criteria.values())
 
 
+def test_dead_pid_local_lock_unlocks_below_age_threshold() -> None:
+    """ADR 0006：本机锁 PID 明确已死、无活跃作业时，锁龄不再是硬门槛。
+
+    12h 残留锁在默认 72h 兜底阈值下也应自愈——直接用 PID 存活性证据替代
+    锁龄这个粗糙代理。criteria 四字段仍齐全可审计（age_exceeded 如实为 False）。
+    """
+    decision = _decide(stale_age_hours=72)  # 8h36m 锁龄 < 72h，旧判据会 skip
+    assert decision.action == "unlock"
+    assert decision.skip_reason is None
+    assert set(decision.criteria) == CRITERIA_KEYS
+    assert decision.criteria["pid_dead"] is True
+    assert decision.criteria["host_local"] is True
+    assert decision.criteria["no_active_job"] is True
+    assert decision.criteria["age_exceeded"] is False  # 如实反映，不再作为硬 veto
+
+
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
         ({"pid_is_alive": True}, SkipReason.PID_ALIVE),
-        ({"stale_age_hours": 72}, SkipReason.AGE_BELOW_THRESHOLD),
         ({"active_job_count": 1}, SkipReason.ACTIVE_JOB),
         # 具名主机的他机锁才触发 REMOTE_HOST；localhost 锁在容器重启后属本机族
         ({"lock": _lock(host="backup-host"), "local_host": "other-machine"}, SkipReason.REMOTE_HOST),
@@ -86,12 +101,43 @@ def test_missing_lock_parses_failed_with_full_criteria() -> None:
     assert not any(decision.criteria.values())
 
 
-def test_age_threshold_boundary_is_inclusive() -> None:
-    """锁龄恰好等于阈值（含浮点相等）视为命中；差 1 秒即 veto。"""
+def test_age_threshold_is_fallback_when_pid_undecidable() -> None:
+    """ADR 0006：PID 无法判定（判活异常 fail-safe 视存活）时，锁龄仍是兜底判据。
+
+    用 pid_is_alive=True 模拟「无法确认已死」：此时必须靠锁龄达标才 unlock，
+    低于阈值则 AGE_BELOW_THRESHOLD skip。
+    """
     exact = GOLDEN_AGE_SECONDS / 3600
-    assert _decide(stale_age_hours=exact).action == "unlock"
-    below = _decide(stale_age_hours=exact + 0.0001)
-    assert below.action == "skip"
+    assert _decide(pid_is_alive=True, stale_age_hours=exact).action == "skip"
+    assert _decide(pid_is_alive=True, stale_age_hours=exact + 0.0001).action == "skip"
+    # 远低于阈值时 AGE_BELOW_THRESHOLD 是 veto 中的第一道（与实现顺序一致）
+    below = _decide(pid_is_alive=True, stale_age_hours=72)
+    assert below.skip_reason is SkipReason.AGE_BELOW_THRESHOLD
+
+
+def test_remote_and_undecidable_pid_locks_always_skip() -> None:
+    """ADR 0006：只有本机死 PID 走直接证据路径；其余一律走保守五道 veto，结果都是 skip。
+
+    - 具名他机锁：host_local veto 恒不通过，锁龄再大也不清；
+    - 本机 PID 存活/无法判定（fail-safe 视存活）：pid_dead veto 恒不通过，锁龄再大也不清。
+    锁龄在此仍是 veto 之一（age_exceeded 如实进 criteria / skip_reason），但不单独放行。
+    """
+    remote = _lock(host="backup-host")
+    for hours in (1, 72):
+        decision = _decide(
+            lock=remote, local_host="other-machine", pid_is_alive=False, stale_age_hours=hours
+        )
+        assert decision.action == "skip"
+    undecidable = _lock(host="localhost")
+    for hours in (1, 72):
+        decision = _decide(
+            lock=undecidable, local_host="container-abc", pid_is_alive=True, stale_age_hours=hours
+        )
+        assert decision.action == "skip"
+    # 锁龄不足时 AGE_BELOW_THRESHOLD 是 veto 链第一道（反映锁龄仍是判据之一）
+    below = _decide(
+        lock=undecidable, local_host="container-abc", pid_is_alive=True, stale_age_hours=72
+    )
     assert below.skip_reason is SkipReason.AGE_BELOW_THRESHOLD
 
 

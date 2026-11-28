@@ -73,28 +73,35 @@ def _conditions(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------- 阈值语义
 
 
-@pytest.mark.parametrize(("hours", "expected"), [(5.0, "unlock"), (3.0, "skip")])
-async def test_switch_on_uses_configured_4h_threshold(
-    tmp_path, monkeypatch, hours: float, expected: str
+@pytest.mark.parametrize("hours", [5.0, 3.0])
+async def test_live_pid_never_unlocks_regardless_of_age(
+    tmp_path, monkeypatch, hours: float
 ) -> None:
-    """开关 on 时必须用 E07 配置的 4h 阈值，而非 72h 兜底。"""
+    """ADR 0006：活 PID（含判活异常 fail-safe）永不解锁，锁龄达标也不放行。
+
+    锁龄仍是兜底 veto 链的一环，但 pid_dead veto 恒挡；skip_reason 的精确分支
+    由判据层 test_remote_and_undecidable_pid_locks_always_skip 覆盖。
+    死 PID 绕过锁龄见 test_preflight_switch_off_8h_dead_pid_lock_is_unlocked。
+    """
     _conditions(monkeypatch)
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda _pid: True)
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: _lock_lines(hours=hours)})
-    db, runner, _audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
+    db, runner, audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
     await config.set(BEHAVIOR_AUTO_UNLOCK_KEY, "1")
     await config.set(BEHAVIOR_AUTO_UNLOCK_STALE_HOURS_KEY, "4")
 
     outcome = await runner.ensure_no_stale_lock(DEFAULT_REPO_ID)
 
-    assert outcome == expected
-    assert [job.repo_id for job in await unlock_jobs(jobs)] == (
-        [DEFAULT_REPO_ID] if expected == "unlock" else []
-    )
+    assert outcome == "skip"
+    assert await unlock_jobs(jobs) == []
     await db.close()
 
 
-async def test_switch_off_8h_lock_has_zero_unlock_side_effects(tmp_path, monkeypatch) -> None:
-    """开关 off：8h 新锁在 72h 兜底下零解锁副作用（哪怕 E07 配成 1h）。"""
+async def test_switch_off_8h_dead_pid_lock_is_unlocked_even_e07_1h(tmp_path, monkeypatch) -> None:
+    """ADR 0006：开关 off、8h 死 PID 本机锁直接证据自愈，不看 72h 兜底也不看 E07。
+
+    反例（活 PID 零副作用）由 test_pid_alive_lock_never_unlocked 覆盖。
+    """
     _conditions(monkeypatch)
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES})
     db, runner, _audit, jobs, config, _ = await make_unlock_runner(tmp_path, fake)
@@ -103,8 +110,8 @@ async def test_switch_off_8h_lock_has_zero_unlock_side_effects(tmp_path, monkeyp
 
     outcome = await runner.ensure_no_stale_lock(DEFAULT_REPO_ID)
 
-    assert outcome == "skip"
-    assert await unlock_jobs(jobs) == []
+    assert outcome == "unlock"
+    assert [job.repo_id for job in await unlock_jobs(jobs)] == [DEFAULT_REPO_ID]
     await db.close()
 
 

@@ -128,6 +128,16 @@ def decide_auto_unlock(
     criteria["host_local"] = is_local_host(lock.host, local_host)
     criteria["pid_dead"] = not pid_is_alive
 
+    # ADR 0006：本机锁用直接证据判定——PID 明确不存在（pid_is_alive 的
+    # ProcessLookupError 分支）+ 无活跃作业即陈旧，锁龄只是粗糙代理，不再作硬门槛。
+    # 这样 12h 死 PID 残留锁在默认 72h 兜底下也能自愈。criteria 四字段照实记录，
+    # age_exceeded 为 False 时不伪装成 True（审计 detail 需反映真实判据）。
+    # PID 复用 / 僵尸会让 pid_is_alive 返回 True（fail-safe），不进此分支。
+    if criteria["host_local"] and criteria["pid_dead"] and criteria["no_active_job"]:
+        return AutoUnlockDecision(action="unlock", skip_reason=None, criteria=criteria)
+
+    # 兜底路径：远端锁、PID 无法判定（fail-safe 视存活）或有活跃作业，锁龄恢复为
+    # 硬门槛，沿用原五道 veto 顺序（age → active_job → host → pid）。
     for key, reason in (
         ("age_exceeded", SkipReason.AGE_BELOW_THRESHOLD),
         ("no_active_job", SkipReason.ACTIVE_JOB),

@@ -27,6 +27,7 @@ from app.constants import (
     DEFAULT_REPO_ID,
 )
 from app.schemas.enums import AuditResult
+from app.services import job_runner as job_runner_mod
 from app.services.env_sync import passfile_path
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -101,8 +102,13 @@ async def test_assess_detail_never_leaks_credentials_or_paths(tmp_path, monkeypa
 
 
 async def test_skip_reasons_are_recorded_in_audit(tmp_path, monkeypatch) -> None:
-    """各类跳过原因落到 detail.skip_reason，result=ok（评估正常完成），不产生 unlock 任务。"""
+    """各类跳过原因落到 detail.skip_reason，result=ok（评估正常完成），不产生 unlock 任务。
+
+    ADR 0006 后本机死 PID 锁不受锁龄门槛，故 DEFAULT_REPO_ID 用活 PID 走锁龄兜底，
+    保留 age_below_threshold 的审计覆盖。
+    """
     force_unlock_conditions(monkeypatch)
+    monkeypatch.setattr(job_runner_mod, "pid_is_alive", lambda _pid: True)  # 活 PID → 锁龄兜底
     fake = LockProbeRestic(locks={DEFAULT_REPO_ID: GOLDEN_LINES}, not_initialized=(OWN_REPO,))
     db, runner, audit, jobs, config, _ = await make_unlock_runner(
         tmp_path, fake, extra_repos=(THIRD_REPO,)
