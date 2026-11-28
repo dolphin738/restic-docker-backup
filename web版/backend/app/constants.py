@@ -430,6 +430,9 @@ REPO_STATUS_CACHE_SECONDS = 30.0
 # 探测失败的结构化分类（E30 status / E29 test 共用；前端按它判定「初始化」按钮该不该出现，
 # 不必再匹配中文原因文案——文案可改、分类稳定，按钮判定不会随文案漂移）
 FAILURE_KIND_LOCKED = "locked"
+# 票 3：锁冲突分类只扫描 restic 输出的前若干行（错误总在前段）。
+# 单一真源，避免业务代码裸写数值（可调阈值纪律）。
+LOCK_CLASSIFY_LINES = 500
 FAILURE_KIND_PASSWORD = "password"
 FAILURE_KIND_NOT_INITIALIZED = "not_initialized"
 FAILURE_KIND_CREDENTIALS = "credentials"

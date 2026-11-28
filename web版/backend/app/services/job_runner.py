@@ -44,6 +44,7 @@ from app.constants import (
     FAILURE_KIND_NOT_INITIALIZED,
     FAILURE_KIND_PASSWORD,
     JOB_TYPES,
+    LOCK_CLASSIFY_LINES,
     MIRROR_REPO_IDS_MAX,
     PASSFILE_STATUS_CONFIGURED,
     REPO_PROBE_TIMEOUT_SECONDS,
@@ -65,7 +66,7 @@ from app.services.exclude_spec import (
     flatten_exclude_spec,
     spec_from_wire,
 )
-from app.services.lock_info import parse_lock_info
+from app.services.lock_info import LockInfo, parse_lock_info
 from app.services.parser import JobAggregate, OutputParser, ProgressEvent, SnapshotRecord
 from app.services.path_mapper import PathMapper
 from app.services.repo_keys import neutralize_repo_key
@@ -84,6 +85,24 @@ from app.utils.time import utc_iso
 from app.utils.ulid import new_job_id
 
 logger = logging.getLogger(__name__)
+
+
+def _lock_audit_detail(lock: LockInfo) -> dict[str, object]:
+    """锁元数据 → 审计 detail（唯一映射点；三处 assess 复用，避免重复实现）。
+
+    只含 pid/host/user/uid/gid/created_at/age_seconds/storage_id，无凭据（S3）。
+    """
+    return {
+        "pid": lock.pid,
+        "host": lock.host,
+        "user": lock.user,
+        "uid": lock.uid,
+        "gid": lock.gid,
+        "created_at": lock.created_at_raw,
+        "age_seconds": lock.age_seconds,
+        "storage_id": lock.storage_id,
+    }
+
 
 PolicyLoader = Callable[[int], Awaitable[dict[str, Any] | None]]
 # task_loader 与 policy_loader 同构契约（(int) -> Awaitable[dict | None]）：
@@ -130,6 +149,9 @@ class _PhaseOutcome:
     snapshot_id: str | None
     line_no: int
     attempt: int = 1
+    # 票 3：本次 restic 阶段是否命中锁冲突（failure_kind=LOCKED）。
+    # 在 _spawn_and_consume 拿到原始行时分类一次，供终态自愈判定，避免回读日志。
+    locked: bool = False
 
     def with_attempt(self, attempt: int) -> _PhaseOutcome:
         """返回附带实际尝试次数的新结果（frozen 数据类的不可变更新）。"""
@@ -139,6 +161,7 @@ class _PhaseOutcome:
             snapshot_id=self.snapshot_id,
             line_no=self.line_no,
             attempt=attempt,
+            locked=self.locked,
         )
 
 
@@ -509,6 +532,10 @@ class JobRunner:
         repo_url = await self._repo_url(repo_id)
         # 锁外回调的入参快照（锁内赋值、锁外消费；None = 不需要回调）
         backup_success_task_id: int | None = None
+        # 票 3：锁冲突终态自愈的入参快照（锁内赋值、锁外执行——清锁走 submit('unlock')
+        # 要拿同一把仓库锁，绝不能在 async with 内调）。
+        self_heal_repo_id: str | None = None
+        self_heal_params: dict[str, Any] = {}
         async with self._repo_lock(repo_url):
             line_no = 0
             try:
@@ -535,6 +562,17 @@ class JobRunner:
                 aggregate = phase.aggregate
                 snapshot_id = phase.snapshot_id
                 status = "success" if exit_code == 0 else "failed"
+                # 票 3：锁冲突失败 + 未用过自愈标记 → 锁外清锁并重试一次。
+                # 仅写标志位，实际动作在 async with 之外（下方）执行，避免不可重入死锁。
+                original_params = self._params.get(job.id, {})
+                self_heal_eligible = (
+                    status == "failed"
+                    and phase.locked
+                    and not original_params.get("_self_heal_retry")
+                )
+                if self_heal_eligible:
+                    self_heal_repo_id = repo_id
+                    self_heal_params = dict(original_params)
                 # C3 记账：重试次数进摘要（UI 一眼看到「这次是重试后成的」）；
                 # 失败时必须写「仍失败」——旧实现只看 attempt>1，终态 failed 也谎称成功。
                 if phase.attempt > 1:
@@ -647,6 +685,82 @@ class JobRunner:
         # 已释放——自动 forget 的 ``submit`` 才能拿到锁。回调内自带异常吞没，无需再包。
         if backup_success_task_id is not None:
             await self._notify_task_backup_success(backup_success_task_id)
+
+        # 票 3：锁外自愈——此时仓库锁已释放，ensure_no_stale_lock 内部 submit("unlock")
+        # 可安全拿锁。只有前检返回 "unlock"（判定为可安全清理的陈旧锁）才重试一次。
+        if self_heal_repo_id is not None:
+            await self._self_heal_lock_conflict(job, self_heal_params)
+
+    async def _self_heal_lock_conflict(self, job: Job, params: dict[str, Any]) -> None:
+        """锁冲突失败的终态自愈：走同一前检，成功清锁则原任务重试一次（限一次）。
+
+        - 清锁未成功（skip）→ 零重试，只记本方法写下的评估审计；
+        - 重试 job 用 ``_self_heal_retry=1`` 标记，
+          :meth:`_run` 见此标记再次失败时不再自愈 → 恰好一次、不循环；
+        - 沿用原 task_id / snapshot_id / params，完全复用 submit→_run 既有链路；
+        - 不新增错误码 / 审计动作名；detail 不含凭据（S3）。
+        """
+        detail: dict[str, object] = {"repo_id": job.repo_id, "job_id": job.id}
+        result = "ok"
+        outcome = "skip"
+        try:
+            outcome = await self.ensure_no_stale_lock(job.repo_id, detail_out=detail)
+            # 前检只确认「已提交 unlock 并等终态」，不保证锁真消失（unlock 命令可能
+            # 自身失败/超时，或有新活锁占用）。AC③：锁仍占用就零重试，故这里再探测
+            # 一次——只有确认锁已清除才重试，避免把注定再次撞锁的任务重投一遍。
+            if outcome == "unlock" and await self._lock_still_present(job.repo_id):
+                outcome = "skip"
+                detail["skip_reason"] = SkipReason.PROBE_FAILED.value
+                detail["lock_clear_confirmed"] = False
+            elif outcome == "unlock":
+                detail["lock_clear_confirmed"] = True
+        except Exception as exc:  # noqa: BLE001 - 前置失败不阻断：留手动解锁兜底
+            logger.exception("锁冲突自愈前检失败：job=%s repo=%s", job.id, job.repo_id)
+            detail["skip_reason"] = SkipReason.REPO_ERROR.value
+            detail["error"] = type(exc).__name__
+            result = "failed"
+            outcome = "skip"
+        # 评估审计：detail 含 lock 元数据 / skip_reason / 是否重试，无凭据（S3）。
+        # 复用既有 auto_unlock.assess 动作名，不新增审计动作（S6）。
+        with contextlib.suppress(Exception):
+            await self._audit.record(
+                AUDIT_AUTO_UNLOCK_ASSESS, target=job.repo_id, detail=detail, result=result
+            )
+        if outcome != "unlock":
+            logger.info(
+                "锁冲突自愈跳过：job=%s repo=%s reason=%s",
+                job.id, job.repo_id, detail.get("skip_reason"),
+            )
+            return
+        params = dict(params)
+        params["_self_heal_retry"] = 1
+        logger.warning("锁冲突自愈：job=%s 已清锁，重新提交一次（repo=%s）", job.id, job.repo_id)
+        try:
+            await self.submit(
+                job.type,
+                repo_id=job.repo_id,
+                task_id=job.task_id,
+                snapshot_id=job.snapshot_id,
+                trigger=job.trigger,
+                params=params,
+            )
+        except Exception:  # noqa: BLE001 - 重提交失败只记日志，不翻转已落库终态
+            logger.exception("锁冲突自愈重试提交失败：job=%s", job.id)
+
+    async def _lock_still_present(self, repo_id: str) -> bool:
+        """清锁后复探：仓库仍持有锁（exit 11 + LOCKED）返回 True；探测异常按 True 保守。"""
+        repo = await self._repos.get(repo_id)
+        if repo is None or not (repo.url or "").strip():
+            return True
+        try:
+            probe = await self._restic.probe_lock(
+                repo_url=repo.url, repo_id=repo_id,
+                env_extras=await self._load_credentials(repo_id),
+            )
+        except Exception:  # noqa: BLE001 - 探测失败 fail-safe 视「仍在」，不重试
+            logger.warning("自愈清锁复探失败：repo=%s", repo_id, exc_info=True)
+            return True
+        return failure_kind(probe.exit_code, probe.lines) == FAILURE_KIND_LOCKED
 
     def _notify_finish(self) -> None:
         """任务终态后的外部回调（当前用途：E30 仓库状态缓存失效）。
@@ -933,9 +1047,14 @@ class JobRunner:
         snapshot_id = job.snapshot_id
         line_no = start_line_no
         last_flush = time.monotonic()
+        # 票 3：锁冲突分类需要原始行；只留前 LOCK_CLASSIFY_LINES 行，
+        # 不随备份体量增长（阈值单一真源在 constants）。
+        classify_lines: list[str] = []
 
         async for line in proc.lines():
             line_no += 1
+            if len(classify_lines) < LOCK_CLASSIFY_LINES:
+                classify_lines.append(line)
             event = await asyncio.to_thread(self._parser.parse_line, line)
             if isinstance(event, ProgressEvent):
                 event.event_id = line_no
@@ -967,7 +1086,8 @@ class JobRunner:
 
         exit_code = await proc.wait()
         return _PhaseOutcome(
-            exit_code=exit_code, aggregate=aggregate, snapshot_id=snapshot_id, line_no=line_no
+            exit_code=exit_code, aggregate=aggregate, snapshot_id=snapshot_id, line_no=line_no,
+            locked=failure_kind(exit_code, classify_lines) == FAILURE_KIND_LOCKED,
         )
 
     async def _log_retry(
@@ -1172,16 +1292,7 @@ class JobRunner:
                 detail["skip_reason"] = SkipReason.PARSE_FAILED.value
                 result = "ok"
                 return action
-            detail["lock"] = {
-                "pid": lock.pid,
-                "host": lock.host,
-                "user": lock.user,
-                "uid": lock.uid,
-                "gid": lock.gid,
-                "created_at": lock.created_at_raw,
-                "age_seconds": lock.age_seconds,
-                "storage_id": lock.storage_id,
-            }
+            detail["lock"] = _lock_audit_detail(lock)
 
             active_jobs = await self._jobs.list_active(repo.id)
             decision = decide_auto_unlock(
@@ -1280,6 +1391,8 @@ class JobRunner:
             if detail_out is not None:
                 detail_out.update(skip_reason=SkipReason.PARSE_FAILED.value)
             return "skip"
+        if detail_out is not None:
+            detail_out["lock"] = _lock_audit_detail(lock)
         if await self._jobs.list_active(repo_id):
             if detail_out is not None:
                 detail_out.update(skip_reason=SkipReason.ACTIVE_JOB.value)
