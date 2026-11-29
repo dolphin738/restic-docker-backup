@@ -522,8 +522,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await lag_sampler.stop()
         if loop_debug:
             _loop.set_debug(False)
-        # 容器 stop 收尾（§4.3 时序）：先停调度（不再触发新任务）再收尾 restic 子进程
+        # 容器 stop 收尾（§4.3 时序）：先停调度（不再触发新任务），再收口全站恢复
+        # 后台任务（P1-A：必须在 close_database 之前 gather 完，否则 interrupted
+        # 终态落库撞已关闭连接），最后收尾 restic 子进程。
         await scheduler.shutdown()
+        await site_restore_v2_router.shutdown_apply_tasks()
         await job_runner.on_shutdown()
         await close_database()
 

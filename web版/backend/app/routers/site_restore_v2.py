@@ -475,6 +475,29 @@ async def apply_restore(payload: SiteApplyRequest, request: Request) -> SiteAppl
             _APPLY_LOCK.release()
 
 
+async def shutdown_apply_tasks() -> None:
+    """容器 stop 收尾（P1-A）：取消全部在途 apply 后台任务并等待收口，兜底释放进程锁。
+
+    与 :meth:`JobRunner.on_shutdown` 同构——必须在 lifespan 的 ``close_database()``
+    **之前**调用：被取消的任务在 ``except CancelledError`` 里要把 run 落
+    ``interrupted`` 终态（_finalize_run 落库），若 DB 已关闭会撞 "Connection closed"
+    并留下未收口任务（Task exception was never retrieved）。
+
+    取消后任务自身的 finally 会释放 _APPLY_LOCK；这里在 gather 之后再兜底释放一次，
+    覆盖「路由已 acquire 但尚未交给 _APPLY_TASKS」的 pre-handoff 窗口——绝不留
+    永久互斥位。无在途任务且无残留锁时是 no-op。
+    """
+    tasks = list(_APPLY_TASKS)
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if tasks:
+        # return_exceptions=True：吞掉 CancelledError 与收尾期异常，保证全部收口。
+        await asyncio.gather(*tasks, return_exceptions=True)
+    if _APPLY_LOCK.locked():
+        _APPLY_LOCK.release()
+
+
 @router.get(
     "/site-backup/runs/{run_id}",
     response_model=SiteRunReport,

@@ -822,3 +822,142 @@ async def test_expired_staging_returns_staged_expired(site_app):
     )
     assert resp.status_code == 404
     assert resp.json()["data"]["reason"] == "staged_expired"
+
+
+# ---------------------------------------------------------------- P1-A：apply 后台任务纳入 shutdown
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_inflight_apply_and_finalizes_interrupted(site_app, monkeypatch):
+    """P1-A：shutdown 取消在途 apply → run 落 interrupted、锁释放、无 Connection closed。"""
+    from app.routers import site_restore_v2
+    from app.services import site_restore_apply
+
+    ns = site_app
+    await finish_bootstrap(ns)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    real_apply = site_restore_apply.apply_site_restore
+
+    async def blocking_apply(app, fingerprint, *, table, run_id, restic_probe=None):
+        started.set()
+        await release.wait()
+        return await real_apply(
+            app, fingerprint, table=table, run_id=run_id, restic_probe=restic_probe
+        )
+
+    monkeypatch.setattr(site_restore_apply, "apply_site_restore", blocking_apply)
+
+    pack = (
+        await ns.client.post("/api/site-backup/export", json={"password": PASSWORD}, headers=ORIGIN)
+    ).json()
+    staged = await ns.client.post("/api/site-backup/packs", json={"pack": pack}, headers=ORIGIN)
+    plan = await ns.client.post(
+        "/api/site-backup/plan",
+        json={"pack_id": staged.json()["pack_id"], "password": PASSWORD},
+        headers=ORIGIN,
+    )
+    body = {
+        "plan_fingerprint": plan.json()["plan_fingerprint"],
+        "confirm_short": plan.json()["confirm_short"],
+        "ack_snapshots": True,
+    }
+    resp = await ns.client.post("/api/site-backup/apply", json=body, headers=ORIGIN)
+    assert resp.status_code == 200, resp.text
+    run_id = resp.json()["run_id"]
+
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert site_restore_v2._APPLY_LOCK.locked()
+    assert len(site_restore_v2._APPLY_TASKS) == 1
+
+    await site_restore_v2.shutdown_apply_tasks()
+
+    row = await ns.app.state.db.fetch_one(
+        "SELECT status FROM site_restore_runs WHERE id = ?", (run_id,)
+    )
+    assert row["status"] == "interrupted"
+    assert not site_restore_v2._APPLY_LOCK.locked()
+    assert not site_restore_v2._APPLY_TASKS
+
+
+@pytest.mark.asyncio
+async def test_shutdown_noop_when_no_tasks(monkeypatch):
+    """P1-A：无在途任务、无残留锁时 shutdown 幂等（no-op，不抛）。"""
+    from app.routers import site_restore_v2
+
+    lock = asyncio.Lock()
+    monkeypatch.setattr(site_restore_v2, "_APPLY_LOCK", lock)
+    monkeypatch.setattr(site_restore_v2, "_APPLY_TASKS", set())
+    await site_restore_v2.shutdown_apply_tasks()
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_releases_stuck_lock_without_task(monkeypatch):
+    """P1-A：pre-handoff 窗口有锁无 task → shutdown 兜底释放，不留永久互斥位。"""
+    from app.routers import site_restore_v2
+
+    lock = asyncio.Lock()
+    monkeypatch.setattr(site_restore_v2, "_APPLY_LOCK", lock)
+    monkeypatch.setattr(site_restore_v2, "_APPLY_TASKS", set())
+    await lock.acquire()
+    await site_restore_v2.shutdown_apply_tasks()
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_gathers_all_inflight_tasks(monkeypatch):
+    """P1-A：多个在途 task 全部 cancel + gather 收口，无一遗留。"""
+    from app.routers import site_restore_v2
+
+    gate = asyncio.Event()
+    cancelled: list[int] = []
+
+    async def worker(i: int) -> None:
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            cancelled.append(i)
+            raise
+
+    tasks = [asyncio.create_task(worker(i)) for i in range(3)]
+    # 与生产 apply_restore 同构：done callback 负责从集合摘除（shutdown 不拥有注册权）。
+    apply_tasks = set(tasks)
+    for t in tasks:
+        t.add_done_callback(apply_tasks.discard)
+    monkeypatch.setattr(site_restore_v2, "_APPLY_TASKS", apply_tasks)
+    # 让 worker 真正跑起来进入 gate.wait()，否则 cancel 在未启动的 task 上
+    # 不会触发 except CancelledError（协程体从未执行）——那是测试假象，非实现问题。
+    await asyncio.sleep(0)
+    await site_restore_v2.shutdown_apply_tasks()
+    assert sorted(cancelled) == [0, 1, 2]
+    assert all(t.done() for t in tasks)
+    assert not site_restore_v2._APPLY_TASKS
+
+
+@pytest.mark.asyncio
+async def test_lifespan_calls_shutdown_apply_before_close_database(monkeypatch):
+    """P1-A 接线：lifespan 收尾必须在 close_database 之前调用 shutdown_apply_tasks。"""
+    from app import main as main_mod
+    from app.routers import site_restore_v2
+
+    calls: list[str] = []
+
+    async def fake_shutdown_apply() -> None:
+        calls.append("shutdown_apply")
+
+    real_close = main_mod.close_database
+
+    async def fake_close_database() -> None:
+        calls.append("close_database")
+        # 真实 close 必须照跑：否则全局 DB 单例留在已 init 未 close 态，
+        # 污染后续用 make_app 的测试（Database 未连接 / 连接指向错误 DATA_DIR）。
+        await real_close()
+
+    monkeypatch.setattr(site_restore_v2, "shutdown_apply_tasks", fake_shutdown_apply)
+    monkeypatch.setattr(main_mod, "close_database", fake_close_database)
+    app = main_mod.create_app()
+    async with app.router.lifespan_context(app):
+        pass
+    assert "shutdown_apply" in calls
+    assert calls.index("shutdown_apply") < calls.index("close_database")
