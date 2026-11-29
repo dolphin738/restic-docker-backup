@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -183,6 +184,11 @@ class RcloneCryptoService:
         self._executor: RcloneExecutor = executor or (
             lambda argv: exec_rclone(argv, RCLONE_CONFIG_TIMEOUT_SECONDS)
         )
+        # P1-B：四写操作（enable/rekey/disable/unlock）的实例级互斥锁。
+        # 与 RcloneConfigService._lock 同构；每个操作内部已有的权威状态门禁
+        # （_header_encrypted/_require_encrypted/status）随方法体一并进锁，
+        # check-then-act 原子化，消除门禁与写入间的 TOCTOU。
+        self._lock = asyncio.Lock()
 
     async def status(self) -> ConfEncryptionStatus:
         """读文件头 + 已加密时跑 check；口令文件缺失只由 rclone 快速判失败。
@@ -232,46 +238,47 @@ class RcloneCryptoService:
         <passfile_root>/conf-backup.conf，作为口令彻底丢失时唯一的恢复路径；
         backup=False 则不留任何明文副本（用户显式选择自己另存）。
         """
-        if self._header_encrypted():
-            raise ValidationError("rclone.conf 已加密，不能重复启用加密")
-        password = new_password if new_password is not None else self._generate_password()
-        if not password:
-            raise ValidationError("口令不能为空")
+        async with self._lock:
+            if self._header_encrypted():
+                raise ValidationError("rclone.conf 已加密，不能重复启用加密")
+            password = new_password if new_password is not None else self._generate_password()
+            if not password:
+                raise ValidationError("口令不能为空")
 
-        try:
-            original = self._conf_path.read_bytes()
-        except OSError:
-            raise RcloneUnavailableError("rclone 配置文件不可读") from None
-        if backup:
-            self._write_escape_backup(original)
-        previous_pass = self._snapshot_pass()
-        previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
-        temps: list[Path] = []
-        pass_written = False
-        try:
-            temp_pass = _temp_file(temps, prefix="rclone-pass-new-", data=password.encode())
-            set_code = await self._run(
-                self._encryption_argv("set", password_command_for(temp_pass, "enable"))
-            )
-            if set_code != 0:
-                raise RcloneUnavailableError("rclone 加密写入失败，已回滚")
-            if await self._check(temp_pass) != 0:
-                raise RcloneUnavailableError("rclone 加密后校验失败，已回滚")
-            self._write_pass(password, temps)
-            pass_written = True
-            self._set_password_command_env()
-            self._warn_legacy_backups()
-        except Exception as exc:
-            self._restore_conf_bytes(original)
-            if pass_written:
-                self._restore_pass(previous_pass)
-            self._restore_env(previous_env)
-            if isinstance(exc, AppError):
-                raise
-            raise RcloneUnavailableError("rclone 加密操作不可用或已回滚") from None
-        finally:
-            _cleanup(temps)
-        return password
+            try:
+                original = self._conf_path.read_bytes()
+            except OSError:
+                raise RcloneUnavailableError("rclone 配置文件不可读") from None
+            if backup:
+                self._write_escape_backup(original)
+            previous_pass = self._snapshot_pass()
+            previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
+            temps: list[Path] = []
+            pass_written = False
+            try:
+                temp_pass = _temp_file(temps, prefix="rclone-pass-new-", data=password.encode())
+                set_code = await self._run(
+                    self._encryption_argv("set", password_command_for(temp_pass, "enable"))
+                )
+                if set_code != 0:
+                    raise RcloneUnavailableError("rclone 加密写入失败，已回滚")
+                if await self._check(temp_pass) != 0:
+                    raise RcloneUnavailableError("rclone 加密后校验失败，已回滚")
+                self._write_pass(password, temps)
+                pass_written = True
+                self._set_password_command_env()
+                self._warn_legacy_backups()
+            except Exception as exc:
+                self._restore_conf_bytes(original)
+                if pass_written:
+                    self._restore_pass(previous_pass)
+                self._restore_env(previous_env)
+                if isinstance(exc, AppError):
+                    raise
+                raise RcloneUnavailableError("rclone 加密操作不可用或已回滚") from None
+            finally:
+                _cleanup(temps)
+            return password
 
     async def rekey(self, old_password: str, new_password: str) -> str:
         """仅已加密且 old_password 可解时可用；双分支脚本驱动原子换口令。
@@ -285,58 +292,59 @@ class RcloneCryptoService:
         后 conf-backup.conf 用新旧口令都 check 不过）。逃生通道只由 enable()
         建立（备份的是操作前的**明文** conf，口令彻底丢失时才有用）。
         """
-        self._require_encrypted()
-        previous_pass = self._snapshot_pass()
-        previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
-        temps: list[Path] = []
-        original: bytes | None = None
-        pass_written = False
-        try:
-            old_tmp = await self._verify_password(old_password, temps)
-            if not new_password:
-                raise ValidationError("新口令不能为空")
-            new_tmp = _temp_file(temps, prefix="rclone-pass-new-", data=new_password.encode())
-            script = (
-                "#!/bin/sh\n"
-                'if [ "$RCLONE_PASSWORD_CHANGE" = "1" ]; then\n'
-                f"  /bin/cat {shlex.quote(str(new_tmp))}\n"
-                "else\n"
-                f"  /bin/cat {shlex.quote(str(old_tmp))}\n"
-                "fi\n"
-            ).encode()
-            script_tmp = _temp_file(
-                temps,
-                prefix="rclone-rekey-",
-                data=script,
-                mode=0o700,
-                suffix=".sh",
-                directory=_script_dir(),
-            )
+        async with self._lock:
+            self._require_encrypted()
+            previous_pass = self._snapshot_pass()
+            previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
+            temps: list[Path] = []
+            original: bytes | None = None
+            pass_written = False
             try:
-                original = self._conf_path.read_bytes()
-            except OSError:
-                raise RcloneUnavailableError("rclone 配置文件不可读") from None
-            set_code = await self._run(self._encryption_argv("set", str(script_tmp)))
-            if set_code != 0:
-                raise RcloneUnavailableError("rclone 换口令写入失败，已回滚")
-            if await self._check(new_tmp) != 0:
-                raise RcloneUnavailableError("rclone 换口令后校验失败，已回滚")
-            self._write_pass(new_password, temps)
-            pass_written = True
-            self._set_password_command_env()
-            self._warn_legacy_backups()
-        except Exception as exc:
-            if original is not None:
-                self._restore_conf_bytes(original)
-            if pass_written:
-                self._restore_pass(previous_pass)
-            self._restore_env(previous_env)
-            if isinstance(exc, AppError):
-                raise
-            raise RcloneUnavailableError("rclone 换口令操作不可用或已回滚") from None
-        finally:
-            _cleanup(temps)
-        return new_password
+                old_tmp = await self._verify_password(old_password, temps)
+                if not new_password:
+                    raise ValidationError("新口令不能为空")
+                new_tmp = _temp_file(temps, prefix="rclone-pass-new-", data=new_password.encode())
+                script = (
+                    "#!/bin/sh\n"
+                    'if [ "$RCLONE_PASSWORD_CHANGE" = "1" ]; then\n'
+                    f"  /bin/cat {shlex.quote(str(new_tmp))}\n"
+                    "else\n"
+                    f"  /bin/cat {shlex.quote(str(old_tmp))}\n"
+                    "fi\n"
+                ).encode()
+                script_tmp = _temp_file(
+                    temps,
+                    prefix="rclone-rekey-",
+                    data=script,
+                    mode=0o700,
+                    suffix=".sh",
+                    directory=_script_dir(),
+                )
+                try:
+                    original = self._conf_path.read_bytes()
+                except OSError:
+                    raise RcloneUnavailableError("rclone 配置文件不可读") from None
+                set_code = await self._run(self._encryption_argv("set", str(script_tmp)))
+                if set_code != 0:
+                    raise RcloneUnavailableError("rclone 换口令写入失败，已回滚")
+                if await self._check(new_tmp) != 0:
+                    raise RcloneUnavailableError("rclone 换口令后校验失败，已回滚")
+                self._write_pass(new_password, temps)
+                pass_written = True
+                self._set_password_command_env()
+                self._warn_legacy_backups()
+            except Exception as exc:
+                if original is not None:
+                    self._restore_conf_bytes(original)
+                if pass_written:
+                    self._restore_pass(previous_pass)
+                self._restore_env(previous_env)
+                if isinstance(exc, AppError):
+                    raise
+                raise RcloneUnavailableError("rclone 换口令操作不可用或已回滚") from None
+            finally:
+                _cleanup(temps)
+            return new_password
 
     async def disable(self, current_password: str) -> None:
         """仅已加密且当前口令验通时可用；remove 后校验明文头才删口令文件。
@@ -344,41 +352,42 @@ class RcloneCryptoService:
         失败把 conf 还原为操作前字节、口令文件与运行期 env 保持原值；
         不新建备份文件，也不留下临时口令文件。
         """
-        self._require_encrypted()
-        previous_pass = self._snapshot_pass()
-        previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
-        temps: list[Path] = []
-        original: bytes | None = None
-        pass_deleted = False
-        try:
-            current_tmp = await self._verify_password(current_password, temps)
+        async with self._lock:
+            self._require_encrypted()
+            previous_pass = self._snapshot_pass()
+            previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
+            temps: list[Path] = []
+            original: bytes | None = None
+            pass_deleted = False
             try:
-                original = self._conf_path.read_bytes()
-            except OSError:
-                raise RcloneUnavailableError("rclone 配置文件不可读") from None
-            remove_code = await self._run(
-                self._encryption_argv("remove", password_command_for(current_tmp, "disable"))
-            )
-            if remove_code != 0:
-                raise RcloneUnavailableError("rclone 解密写入失败，已回滚")
-            if not self._conf_path.is_file() or self._header_encrypted():
-                raise RcloneUnavailableError("rclone 解密后校验失败，已回滚")
-            self._pass_path.unlink(missing_ok=True)
-            pass_deleted = True
-            self._clear_password_command_env()
-        except Exception as exc:
-            if original is not None:
-                with suppress(OSError):
-                    self._conf_path.write_bytes(original)
-                    self._conf_path.chmod(0o600)
-            if pass_deleted:
-                self._restore_pass(previous_pass)
-            self._restore_env(previous_env)
-            if isinstance(exc, AppError):
-                raise
-            raise RcloneUnavailableError("rclone 解密操作不可用或已回滚") from None
-        finally:
-            _cleanup(temps)
+                current_tmp = await self._verify_password(current_password, temps)
+                try:
+                    original = self._conf_path.read_bytes()
+                except OSError:
+                    raise RcloneUnavailableError("rclone 配置文件不可读") from None
+                remove_code = await self._run(
+                    self._encryption_argv("remove", password_command_for(current_tmp, "disable"))
+                )
+                if remove_code != 0:
+                    raise RcloneUnavailableError("rclone 解密写入失败，已回滚")
+                if not self._conf_path.is_file() or self._header_encrypted():
+                    raise RcloneUnavailableError("rclone 解密后校验失败，已回滚")
+                self._pass_path.unlink(missing_ok=True)
+                pass_deleted = True
+                self._clear_password_command_env()
+            except Exception as exc:
+                if original is not None:
+                    with suppress(OSError):
+                        self._conf_path.write_bytes(original)
+                        self._conf_path.chmod(0o600)
+                if pass_deleted:
+                    self._restore_pass(previous_pass)
+                self._restore_env(previous_env)
+                if isinstance(exc, AppError):
+                    raise
+                raise RcloneUnavailableError("rclone 解密操作不可用或已回滚") from None
+            finally:
+                _cleanup(temps)
 
     async def unlock(self, password: str) -> None:
         """锁死态输入口令解锁：原子写口令文件 → 重建运行期口令命令 → status() 验通。
@@ -389,24 +398,25 @@ class RcloneCryptoService:
         ``_set_password_command_env`` / ``_restore_env`` / ``status`` 等本层原语，
         路由层不再自带第二套口令文件读写与回滚实现（单一事实来源）。
         """
-        if not password:
-            raise ValidationError("口令不能为空")
-        previous_pass = self._snapshot_pass()
-        previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
-        temps: list[Path] = []
-        try:
-            self._write_pass(password, temps)
-            self._set_password_command_env()
-            if (await self.status()).conf_locked:
-                raise ValidationError("口令无法解锁 rclone.conf，请确认口令后重试") from None
-        except Exception as exc:
-            self._restore_pass(previous_pass)
-            self._restore_env(previous_env)
-            if isinstance(exc, AppError):
-                raise
-            raise RcloneUnavailableError("rclone 解锁操作不可用或已回滚") from None
-        finally:
-            _cleanup(temps)
+        async with self._lock:
+            if not password:
+                raise ValidationError("口令不能为空")
+            previous_pass = self._snapshot_pass()
+            previous_env = os.environ.get(_PASSWORD_COMMAND_ENV)
+            temps: list[Path] = []
+            try:
+                self._write_pass(password, temps)
+                self._set_password_command_env()
+                if (await self.status()).conf_locked:
+                    raise ValidationError("口令无法解锁 rclone.conf，请确认口令后重试") from None
+            except Exception as exc:
+                self._restore_pass(previous_pass)
+                self._restore_env(previous_env)
+                if isinstance(exc, AppError):
+                    raise
+                raise RcloneUnavailableError("rclone 解锁操作不可用或已回滚") from None
+            finally:
+                _cleanup(temps)
 
     @staticmethod
     def _generate_password() -> str:
