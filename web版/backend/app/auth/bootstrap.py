@@ -57,6 +57,23 @@ class LockState:
     locked_until: str | None
 
 
+def _lock_state_from(locked_until: str | None) -> LockState:
+    """由 ``locked_until`` 字符串计算锁定状态（同步纯函数）。
+
+    供 :meth:`AdminAccountStore.lock_state` 与事务内的 :meth:`register_failure`
+    共用——后者已持有最新计数值，不重复读取 DB。
+    """
+    if not locked_until:
+        return LockState(locked=False, retry_after=0, locked_until=None)
+    parsed = parse_iso(locked_until)
+    if parsed is None:
+        return LockState(locked=False, retry_after=0, locked_until=None)
+    remaining = (parsed - now_utc()).total_seconds()
+    if remaining <= 0:
+        return LockState(locked=False, retry_after=0, locked_until=locked_until)
+    return LockState(locked=True, retry_after=int(remaining + 0.999), locked_until=locked_until)
+
+
 def _verify_any(plain: str, candidates: list[str | None]) -> bool:
     """批量校验旧密码（同步纯函数；C4/L3 由调用方 ``to_thread`` 卸载）。
 
@@ -92,15 +109,9 @@ class AdminAccountStore:
     async def lock_state(self) -> LockState:
         """计算当前锁定状态（含剩余秒数）。"""
         account = await self.get()
-        if account is None or not account.locked_until:
+        if account is None:
             return LockState(locked=False, retry_after=0, locked_until=None)
-        locked_until = parse_iso(account.locked_until)
-        if locked_until is None:
-            return LockState(locked=False, retry_after=0, locked_until=None)
-        remaining = (locked_until - now_utc()).total_seconds()
-        if remaining <= 0:
-            return LockState(locked=False, retry_after=0, locked_until=account.locked_until)
-        return LockState(locked=True, retry_after=int(remaining + 0.999), locked_until=account.locked_until)
+        return _lock_state_from(account.locked_until)
 
     # ---------------------------------------------------------------- 初始化
 
@@ -161,27 +172,34 @@ class AdminAccountStore:
         Returns:
             更新后的锁定状态。
         """
-        account = await self.get()
-        if account is None:
-            return LockState(locked=False, retry_after=0, locked_until=None)
-
-        failed = account.failed_attempts + 1
-        locked_until = account.locked_until
-        lock_level = account.lock_level
-        if failed >= self._settings.max_failed_attempts:
-            seconds = min(
-                self._settings.lock_base_seconds * (2**lock_level),
-                self._settings.lock_max_seconds,
+        # P2（审查报告 §4③）：读-改-写必须在同一事务内原子完成。
+        # 旧实现 get() + db.write() 分离，并发两次失败各读同一旧值再各写 +1，丢一次计数
+        # （阈值 5 次被并发绕过）。单写连接上 transaction() 经 _tx_lock 串行，
+        # 事务内用 fetch_one 读、Tx.execute 写，不触发 WriteBusyError。
+        updated_locked_until: str | None = None
+        async with self._db.transaction() as tx:
+            row = await self._db.fetch_one(
+                "SELECT failed_attempts, lock_level, locked_until FROM admin_account WHERE id = 1"
             )
-            locked_until = utc_iso(add_seconds(now_utc(), seconds))
-            lock_level += 1
-            failed = 0  # 锁定后重新计数：解锁后再失败 5 次进入下一级
-        await self._db.write(
-            "UPDATE admin_account SET failed_attempts = ?, lock_level = ?, locked_until = ?, updated_at = ? "
-            "WHERE id = 1",
-            (failed, lock_level, locked_until, utc_iso()),
-        )
-        return await self.lock_state()
+            if row is not None:
+                failed = int(row["failed_attempts"]) + 1
+                locked_until = row["locked_until"]
+                lock_level = int(row["lock_level"])
+                if failed >= self._settings.max_failed_attempts:
+                    seconds = min(
+                        self._settings.lock_base_seconds * (2**lock_level),
+                        self._settings.lock_max_seconds,
+                    )
+                    locked_until = utc_iso(add_seconds(now_utc(), seconds))
+                    lock_level += 1
+                    failed = 0  # 锁定后重新计数：解锁后再失败 5 次进入下一级
+                updated_locked_until = None if locked_until is None else str(locked_until)
+                await tx.execute(
+                    "UPDATE admin_account SET failed_attempts = ?, lock_level = ?, locked_until = ?, "
+                    "updated_at = ? WHERE id = 1",
+                    (failed, lock_level, updated_locked_until, utc_iso()),
+                )
+        return _lock_state_from(updated_locked_until)
 
     async def clear_failures(self) -> None:
         """登录成功：清零失败计数与锁定级数。"""
