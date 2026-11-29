@@ -45,10 +45,8 @@ from app.services.repo_keys import classify_keys, parse_key_list
 from app.services.repo_status_cache import (
     invalidate_repo_status_cache,
     read_cached,
+    repo_status_lock,
     write_cached,
-)
-from app.services.repo_status_cache import (
-    status_lock as _status_lock,
 )
 from app.services.restic import ResticCmd, WhitelistArgs
 from app.utils.passfile import generate_repo_password, write_passfile
@@ -205,7 +203,7 @@ def register(router: APIRouter) -> None:
         if cached is not None:
             return cached
 
-        async with _status_lock:
+        async with repo_status_lock(repo_id):
             cached = read_cached(repo_id)  # 双检：等锁期间可能已被别的请求刷新
             if cached is not None:
                 return cached

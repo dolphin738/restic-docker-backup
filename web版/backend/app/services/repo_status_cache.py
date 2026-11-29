@@ -22,11 +22,23 @@ from app.constants import REPO_STATUS_CACHE_SECONDS
 from app.schemas.api_schemas import RepoStatusResponse
 from app.services.snapshot_catalog import invalidate_snapshot_catalog
 
-__all__ = ["invalidate_repo_status_cache", "read_cached", "status_cache", "status_lock", "write_cached"]
+__all__ = ["invalidate_repo_status_cache", "read_cached", "repo_status_lock", "status_cache", "write_cached"]
 
 # E30 进程内 TTL 缓存：按 repo_id 分桶（多仓库互不污染）
 status_cache: dict[str, tuple[float, RepoStatusResponse]] = {}
-status_lock = asyncio.Lock()
+
+# 探测锁按 repo_id 分桶（审查报告 §4 P2①）：慢仓库只堵自己，不阻塞其它仓库状态探测。
+# 仿 repo_lifecycle.py 的惰性建锁惯例——get/set 之间无 await，单进程下不会重复建锁。
+_status_locks: dict[str, asyncio.Lock] = {}
+
+
+def repo_status_lock(repo_id: str) -> asyncio.Lock:
+    """取该仓库专属的探测锁（惰性创建，同 id 恒返回同一把）。"""
+    lock = _status_locks.get(repo_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _status_locks[repo_id] = lock
+    return lock
 
 
 def invalidate_repo_status_cache() -> None:
@@ -60,7 +72,7 @@ def read_cached(repo_id: str) -> RepoStatusResponse | None:
 
 
 def write_cached(repo_id: str, status: RepoStatusResponse) -> None:
-    """写入一条缓存（调用方保证已持 :data:`status_lock`）。
+    """写入一条缓存（调用方保证已持该仓库的 :func:`repo_status_lock`）。
 
     Args:
         repo_id: 仓库标识。
