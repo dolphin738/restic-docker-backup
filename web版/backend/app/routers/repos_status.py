@@ -43,6 +43,7 @@ from app.schemas.api_schemas import (
 from app.services.env_sync import passfile_path
 from app.services.repo_keys import classify_keys, parse_key_list
 from app.services.repo_status_cache import (
+    get_status_generation,
     invalidate_repo_status_cache,
     read_cached,
     repo_status_lock,
@@ -207,8 +208,9 @@ def register(router: APIRouter) -> None:
             cached = read_cached(repo_id)  # 双检：等锁期间可能已被别的请求刷新
             if cached is not None:
                 return cached
+            captured_generation = get_status_generation()  # 探测前捕获（P2⑥ fencing）
             status = await _probe_repo_status(request, repo_id)
-            write_cached(repo_id, status)
+            write_cached(repo_id, status, captured_generation=captured_generation)
             return status
 
 

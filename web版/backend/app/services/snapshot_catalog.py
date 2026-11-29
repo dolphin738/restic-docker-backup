@@ -53,6 +53,10 @@ class SnapshotTally:
 # 进程内 TTL 缓存：{repo_id: (monotonic_ts, tally|None, ttl_seconds, consecutive_failures)}
 _tag_counts_cache: dict[str, tuple[float, SnapshotTally | None, float, int]] = {}
 
+# 失效代（审查报告 §4 P2⑥）：全局计数，invalidate 时递增；
+# 探测前捕获、写回前比对，不匹配则丢弃（防慢探测写回陈旧值）。
+_catalog_generation: int = 0
+
 
 class SnapshotCatalog:
     """按 tag 统计快照数的只读服务（stateless，只持有 TTL / 超时配置）。"""
@@ -91,6 +95,7 @@ class SnapshotCatalog:
             if cached is not None and time.monotonic() - cached[0] < cached[2]:
                 return cached[1]
             prev_failures = cached[3] if cached is not None else 0
+            captured_generation = _catalog_generation  # 双检 miss 后、探测前捕获（P2⑥）
             try:
                 tally = await self._probe(
                     restic=restic,
@@ -103,15 +108,20 @@ class SnapshotCatalog:
                 logger.warning("快照列表探测异常（snapshot_count 降级为 null）：repo=%s", repo_id, exc_info=True)
                 tally = None
 
+            # 失效代比对（P2⑥）：期间发生过失效则不写回（成功/失败退避均不写），
+            # 本次 tally 仍返回给当前调用方，不改契约。
+            stale = captured_generation != _catalog_generation
             if tally is None:
-                # 失败/不可知：指数退避（首次失败即 2× 起跳，避免立刻再白等一次超时）
-                failures = prev_failures + 1
-                ttl = min(SNAPSHOT_COUNT_BACKOFF_MAX_SECONDS, self._cache_seconds * (2**failures))
-                logger.warning("快照计数不可用（第 %s 次失败，%.0fs 内不再探测）：repo=%s", failures, ttl, repo_id)
-                _tag_counts_cache[repo_id] = (time.monotonic(), None, ttl, failures)
+                if not stale:
+                    # 失败/不可知：指数退避（首次失败即 2× 起跳，避免立刻再白等一次超时）
+                    failures = prev_failures + 1
+                    ttl = min(SNAPSHOT_COUNT_BACKOFF_MAX_SECONDS, self._cache_seconds * (2**failures))
+                    logger.warning("快照计数不可用（第 %s 次失败，%.0fs 内不再探测）：repo=%s", failures, ttl, repo_id)
+                    _tag_counts_cache[repo_id] = (time.monotonic(), None, ttl, failures)
                 return None
 
-            _tag_counts_cache[repo_id] = (time.monotonic(), tally, self._cache_seconds, 0)
+            if not stale:
+                _tag_counts_cache[repo_id] = (time.monotonic(), tally, self._cache_seconds, 0)
             return tally
 
     async def counts_by_tag(
@@ -203,6 +213,8 @@ class SnapshotCatalog:
 def invalidate_snapshot_catalog() -> None:
     """清除快照目录缓存（全仓库，含退避计数；配置写入/任务终态时随 E30 状态缓存一起失效）。
 
-    无锁——字典赋空是原子的（与 ``invalidate_repo_status_cache`` 同口径）。
+    无锁——单线程 asyncio 下 clear() 与 generation++ 之间无 await，天然原子。
     """
+    global _catalog_generation
+    _catalog_generation += 1
     _tag_counts_cache.clear()
