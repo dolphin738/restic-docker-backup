@@ -320,6 +320,83 @@ async def test_probe_nonzero_exit_reports_output(tmp_path):
     assert result.reason == "Failed to configure: boom"
 
 
+async def test_probe_encrypted_conf_decrypt_failure_is_locked(tmp_path):
+    """加密 conf + 口令不可达输出 → conf_locked=True + 可操作文案（真锁死保留）。
+
+    审查报告 §4 P2④：分类不能把真锁死漏判成普通故障，否则 validate_repo_url 放行坏 URL。
+    """
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("# Encrypted rclone configuration File\nRCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(
+        _probe_settings(tmp_path, str(conf)),
+        lambda: (1, "Couldn't decrypt configuration, most likely wrong password\n"),
+    )
+    result = await probe.list_remotes()
+    assert result.conf_encrypted is True
+    assert result.conf_locked is True
+    assert "口令" in (result.reason or "")
+
+
+async def test_probe_encrypted_conf_non_password_failure_not_locked(tmp_path):
+    """加密 conf + 非口令故障 → conf_locked=False + 保留原始原因（避免一刀切误判，§4 P2④）。"""
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("# Encrypted rclone configuration File\nRCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(
+        _probe_settings(tmp_path, str(conf)),
+        lambda: (1, "Failed to configure: remote section malformed\n"),
+    )
+    result = await probe.list_remotes()
+    assert result.conf_encrypted is True
+    assert result.conf_locked is False  # 旧实现 = True，红
+    assert "malformed" in (result.reason or "")
+
+
+async def test_probe_encrypted_conf_interactive_password_hint_is_locked(tmp_path):
+    """加密 conf + 交互式口令提示（口令通道未配）→ 判 locked（大小写不敏感匹配）。"""
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("RCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(
+        _probe_settings(tmp_path, str(conf)),
+        lambda: (1, "Enter configuration password:\n"),
+    )
+    result = await probe.list_remotes()
+    assert result.conf_locked is True
+
+
+async def test_probe_encrypted_conf_case_insensitive_password_marker(tmp_path):
+    """口令文案大小写不敏感：全大写变体仍判 locked（marker 小写、output.lower() 匹配）。"""
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("RCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(
+        _probe_settings(tmp_path, str(conf)),
+        lambda: (1, "COULDN'T DECRYPT CONFIGURATION, MOST LIKELY WRONG PASSWORD\n"),
+    )
+    result = await probe.list_remotes()
+    assert result.conf_locked is True
+
+
+async def test_probe_encrypted_conf_empty_output_not_locked(tmp_path):
+    """加密 conf + 非零退出 + 空输出 → 不判 locked，reason 回退非空（不静默）。"""
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("RCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(_probe_settings(tmp_path, str(conf)), lambda: (1, ""))
+    result = await probe.list_remotes()
+    assert result.conf_locked is False
+    assert result.reason
+
+
+async def test_probe_password_word_without_failure_marker_not_locked(tmp_path):
+    """非口令故障即便含 'password' 字样也不误命中 marker（marker 不过宽）。"""
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("RCLONE_ENCRYPT_V0:xxxx\n", encoding="utf-8")
+    probe = _ExecProbe(
+        _probe_settings(tmp_path, str(conf)),
+        lambda: (1, "Failed to configure: password field malformed in remote section\n"),
+    )
+    result = await probe.list_remotes()
+    assert result.conf_locked is False
+
+
 async def test_probe_empty_conf_hint(tmp_path):
     """conf 缺失 + 空清单 → 补一条挂载指引原因（Q17 部署入口；available 仍为 True）。"""
     missing = tmp_path / "nope.conf"

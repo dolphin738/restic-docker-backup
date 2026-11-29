@@ -27,6 +27,7 @@ from pathlib import Path
 
 from app.constants import (
     RCLONE_CONF_ENCRYPTED_MARKERS,
+    RCLONE_PASSWORD_FAILURE_MARKERS,
     RCLONE_PROBE_TIMEOUT_SECONDS,
     SUBPROCESS_LOOP_HINT,
 )
@@ -70,7 +71,8 @@ class RcloneRemotes:
         remotes: 远端名清单（已去掉行尾 ``:``）；探测失败时为空。
         reason: 不可用/失败原因（``available=True`` 时为 None；原因明示，禁止静默）。
         conf_encrypted: conf 文件头命中加密标记（纯文件读，零子进程）。
-        conf_locked: conf 已加密且 rclone 探测失败（口令不可达），需先恢复口令。
+        conf_locked: conf 已加密且探测失败输出命中口令不可达文案，需先恢复口令；
+            加密 conf 的非口令故障为 False（保留原始 reason，不误判锁死）。
     """
 
     available: bool
@@ -80,6 +82,17 @@ class RcloneRemotes:
     reason: str | None
     conf_encrypted: bool = False
     conf_locked: bool = False
+
+
+def _is_password_failure(output: str) -> bool:
+    """探测失败输出是否命中 rclone 口令不可达的固定文案（大小写不敏感）。
+
+    仅用于「已加密 conf + 非零退出」分支：把真锁死（口令问题）与其它故障
+    （conf 损坏 / remote 段错误等）分开——后者不该被误判 conf_locked=True
+    而给出误导性的口令恢复提示（审查报告 §4 P2④）。marker 唯一真源在 constants。
+    """
+    lowered = output.lower()
+    return any(marker.lower() in lowered for marker in RCLONE_PASSWORD_FAILURE_MARKERS)
 
 
 def resolve_conf_path(settings: Settings) -> str:
@@ -195,8 +208,10 @@ class RcloneProbe:
                 conf_locked=False,
             )
         if exit_code != 0:
-            # 锁死 = 已加密 + 探测失败：不回显 rclone 原文（可能夹带 conf 内容），给可操作原因
-            locked = encrypted
+            # 锁死 = 已加密 + 输出命中口令不可达文案（§4 P2④：不再把任意探测失败
+            # 一刀切判 locked——conf 损坏/remote 段错误等非口令故障须保留原文）。
+            # 口令类不回显 rclone 原文（可能夹带 conf 内容），给可操作原因。
+            locked = encrypted and _is_password_failure(output)
             reason = (
                 RCLONE_CONF_LOCKED_HINT
                 if locked

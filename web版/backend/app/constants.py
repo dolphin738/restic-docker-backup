@@ -416,6 +416,16 @@ RCLONE_PROBE_TIMEOUT_SECONDS = 5.0
 RCLONE_CONFIG_TIMEOUT_SECONDS = 15.0
 # rclone conf 加密文件头标记（v1.17 规范先行）：供后续纯文件读判定加密态，不含口令（S3）
 RCLONE_CONF_ENCRYPTED_MARKERS = ("# Encrypted rclone configuration File", "RCLONE_ENCRYPT_V0:")
+# rclone 口令不可达的固定错误文案（小写形态，匹配时 output.lower()）：区分"加密
+# conf + 口令问题"（真锁死）与"加密 conf + 其它故障"（不该误判 locked）。
+# 取证 docs/archive/rclone配置落盘加密实施方案.md:115/124：
+#   "Enter configuration password:" / "Couldn't decrypt configuration, most likely wrong password"
+# 均为 rclone 固定输出、不含口令值（S3）。
+RCLONE_PASSWORD_FAILURE_MARKERS = (
+    "couldn't decrypt configuration",
+    "most likely wrong password",
+    "enter configuration password",
+)
 # Windows 子进程可用性提示（2026-10-19 实证）：uvicorn 的 --reload / --workers>1 会经
 # use_subprocess 分支把 Windows 事件循环强制选成 SelectorEventLoop——它不支持
 # create_subprocess_exec（NotImplementedError，asyncio/base_events.py:539），restic/
