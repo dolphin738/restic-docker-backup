@@ -353,6 +353,97 @@ async def test_rotate_key_success_rewrites_passfile(app_client):
     assert len(rows) == 1
 
 
+async def test_rotate_key_cleans_temp_file_when_write_fails(app_client, monkeypatch):
+    """审查报告 §4 P2⑤：os.write 抛异常时，mkstemp 临时文件仍须被清理。
+
+    旧实现把 os.write/close 放在 try 之前，写入失败（模拟磁盘满）时绕过 finally，
+    已落盘的明文口令临时文件残留；修复后 write/close 在 try 内、finally 兜底清理。
+    """
+    import os as _os
+
+    import app.routers.ops as ops_mod
+
+    ns = app_client
+    await finish_bootstrap(ns)
+    await ns.app.state.repos_repo.update("default", url="local:/main")
+    ns.app.state.settings.passfile_path("default").write_text("old-pw", encoding="utf-8")
+
+    created = {}
+    real_mkstemp = ops_mod.tempfile.mkstemp
+    real_write = _os.write
+
+    def fake_mkstemp(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        fd, path = real_mkstemp(*args, **kwargs)
+        created["fd"], created["path"] = fd, path
+        return fd, path
+
+    def fake_write(fd, data):  # noqa: ANN001, ANN202
+        if fd == created.get("fd"):
+            raise OSError("simulated disk full")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(ops_mod.tempfile, "mkstemp", fake_mkstemp)
+    monkeypatch.setattr(ops_mod.os, "write", fake_write)
+
+    with pytest.raises(OSError, match="simulated disk full"):
+        await ns.client.post(
+            "/api/repos/rotate-key",
+            json={"repo_id": "default", "new_password": "brand-new-pw"},
+            headers=ORIGIN,
+        )
+
+    assert created.get("path"), "mkstemp 未被调用"
+    assert not Path(created["path"]).exists(), "写入失败后临时口令文件仍残留在磁盘"
+
+
+async def test_rotate_key_cleans_temp_file_when_close_fails(app_client, monkeypatch):
+    """审查报告 §4 P2⑤ 边界：os.close 首次抛异常时 fd 未置 -1，finally 须兜底清理。
+
+    固化 fd 哨兵第二条路径：write 成功、close 抛错 → finally 再次 close（suppress）
+    → unlink。fake_close 首次真实关闭 fd（保证 unlink 可成功）后再抛错，模拟
+    “close 报告失败但句柄已释放”；第二次（finally 内）抛错被 suppress 吞掉。
+    """
+    import os as _os
+
+    import app.routers.ops as ops_mod
+
+    ns = app_client
+    await finish_bootstrap(ns)
+    await ns.app.state.repos_repo.update("default", url="local:/main")
+    ns.app.state.settings.passfile_path("default").write_text("old-pw", encoding="utf-8")
+
+    created = {}
+    real_mkstemp = ops_mod.tempfile.mkstemp
+    real_close = _os.close
+    close_calls = []
+
+    def fake_mkstemp(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        fd, path = real_mkstemp(*args, **kwargs)
+        created["fd"], created["path"] = fd, path
+        return fd, path
+
+    def fake_close(fd):  # noqa: ANN001, ANN202
+        close_calls.append(fd)
+        if len(close_calls) == 1:
+            real_close(fd)  # 真关，保证 finally 的 unlink 能成功
+            raise OSError("simulated close failure")
+        raise OSError("bad fd")  # finally 内的重试，被 suppress 吞掉
+
+    monkeypatch.setattr(ops_mod.tempfile, "mkstemp", fake_mkstemp)
+    monkeypatch.setattr(ops_mod.os, "close", fake_close)
+
+    with pytest.raises(OSError, match="simulated close failure"):
+        await ns.client.post(
+            "/api/repos/rotate-key",
+            json={"repo_id": "default", "new_password": "brand-new-pw"},
+            headers=ORIGIN,
+        )
+
+    assert created.get("path"), "mkstemp 未被调用"
+    assert len(close_calls) >= 2, "fd 哨兵未在 finally 里触发兜底 close"
+    assert not Path(created["path"]).exists(), "close 失败后临时口令文件仍残留在磁盘"
+
+
 async def test_rotate_default_reencrypts_credentials(app_client):
     """审计 2026-10-18 S-1：rotate default 仓库后，存量凭据必须用**新密钥**重加密。
 

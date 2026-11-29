@@ -610,13 +610,16 @@ async def rotate_repo_key(
         raise ValidationError("目标仓库未设置密码（请先设置仓库密码）", data={"repo_id": payload.repo_id})
 
     # 新密码只落临时文件，绝不进 argv / 日志 / 审计（S3）
+    # mkstemp 创建即落盘空文件；写入/关闭必须在 try 内，否则其自身抛异常时
+    # 空壳/半写文件会绕过 finally 的 unlink 残留（审查报告 §4 P2⑤）。
     fd, pw_path = tempfile.mkstemp(prefix="restic-keypass-", suffix=".tmp")
-    os.write(fd, payload.new_password.encode("utf-8"))
-    os.close(fd)
     exit_code = -1
     last_line = ""
     timed_out = False
     try:
+        os.write(fd, payload.new_password.encode("utf-8"))
+        os.close(fd)
+        fd = -1
         env = await restic.env_for(repo_url=repo.url, repo_id=payload.repo_id)
         args = WhitelistArgs(json_output=False, key_target="passwd", new_password_file=pw_path)
         argv = restic.build("key", args=args, env_extras={})
@@ -637,6 +640,9 @@ async def rotate_repo_key(
         last_line = captured[-1] if captured else ""
         timed_out = result.timed_out
     finally:
+        if fd != -1:
+            with contextlib.suppress(OSError):
+                os.close(fd)
         with contextlib.suppress(OSError):
             os.unlink(pw_path)
 
