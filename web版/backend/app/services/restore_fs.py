@@ -126,9 +126,12 @@ def _ensure_dir(path: Path) -> None:
 
 
 def atomic_write_bytes(path: Path, data: bytes, *, mode: int = _FILE_MODE) -> None:
-    """同目录 mkstemp → 写 → chmod → os.replace：不会出现半截文件，跨文件系统不炸。
+    """同目录 mkstemp → 写 → fsync → chmod → os.replace：不会出现半截文件，跨文件系统不炸。
 
-    与 services/rclone_crypto.py 的口令落盘同款范式；文件权限默认 0600。
+    原子写骨架同 services/rclone_crypto.py 的口令落盘；文件权限默认 0600。
+    fsync 与 site_restore_key.py:69-72 的密钥落盘同构：原子写只保证「要么是旧文件要么是新文件」，
+    但不保证新内容已落盘——断电时数据可能仍在页缓存。fsync 临时文件后再 replace，
+    确保写入内容本身已落盘（不含父目录项的持久性；Windows 不支持目录 fsync）（P3 / 审查报告 §4）。
     """
     _ensure_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
@@ -136,6 +139,8 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int = _FILE_MODE) -> No
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
