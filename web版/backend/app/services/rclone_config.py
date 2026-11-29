@@ -32,6 +32,7 @@ from typing import Any, ClassVar
 from app.constants import RCLONE_CONFIG_TIMEOUT_SECONDS, SUBPROCESS_LOOP_HINT
 from app.services.rclone import (
     RCLONE_CONF_LOCKED_HINT,
+    _is_password_failure,
     conf_encrypted,
     exec_rclone,
     resolve_conf_path,
@@ -414,8 +415,11 @@ class RcloneConfigService:
         try:
             sections = await self._dump_sections()
         except RcloneConfigUnavailable as exc:
-            # conf 已加密但解不开时，rclone 原文指不到口令通道；换成同一句可操作文案
-            locked = encrypted
+            # conf 已加密 + 失败输出命中口令文案才判锁死（复用 rclone.py:87 的
+            # _is_password_failure，marker 真源在 constants，与 rclone.py:214 同口径；
+            # 审查报告 §4 P2④ 同型）：权限/超时/缺二进制/conf 损坏等非口令故障保留真实原因，
+            # 不再一刀切误导用户去恢复口令。
+            locked = encrypted and _is_password_failure(str(exc))
             return RcloneConfigList(
                 conf_path,
                 conf_present,
