@@ -88,9 +88,9 @@ const cacheTruncated = computed(() => cacheQuery.data.value?.truncated ?? false)
             <n-text strong>{{ t('repo.unlockBtn') }}</n-text>
             <n-text depth="3" class="repo__note">{{ t('repo.unlockHint') }}</n-text>
           </div>
-          <!-- 注意：后端 E30 用 `cat config` 探活，该命令**不取仓库锁**，
-               stale lock 时仍回 connected=true / locked=false。若继续用 locked 当
-               唯一门槛，真机上唯一能清锁的按钮反而点不了（2026-11-20 真机取证）。
+          <!-- 启用条件保留 `|| connected`：`cat config` 不取仓库锁（历史成因），
+               且锁探测本身可能因超时/截断而保守回落 locked=false（fail-safe）。
+               只认 locked 会让真机上唯一能清锁的按钮偶尔点不了（2026-11-20 真机取证）。
                unlock 本身幂等（无锁时 no-op），三重确认门负责防误触。 -->
           <n-button
             size="small"

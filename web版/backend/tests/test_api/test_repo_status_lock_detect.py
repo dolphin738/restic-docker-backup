@@ -1,0 +1,113 @@
+"""E30 仓库状态卡用 probe_lock 可靠检测遗留锁（含 cat config 不取锁的场景）。
+
+旧实现 locked 只来自 cat config 失败输出关键词，而 cat config 不申请锁：
+遗留锁时它仍成功 → locked=False（前端显示「无锁」），与真机取证一致。
+修复：cat config 成功后追加 probe_lock()（snapshots 申请读锁），
+failure_kind==locked 时置 locked=True。
+"""
+
+from __future__ import annotations
+
+from conftest import ORIGIN, finish_bootstrap
+
+from app.services.restic import ProbeResult
+
+_LOCK_LINE = "Fatal: repository is already locked by PID 8495 on localhost by root (UID 0, GID 0)"
+
+
+async def test_legacy_lock_shown_with_cat_config_success(make_app, monkeypatch):
+    """遗留锁：cat config 成功（不取锁）+ probe_lock 报锁 → locked=True（旧实现 False，红）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    # 配置一个 repo url，让探测进入真实分支
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    calls: list[str] = []
+
+    async def fake_probe(verb, **kwargs):
+        calls.append(verb)
+        if verb in ("cat", "stats"):
+            return ProbeResult(exit_code=0, lines=[])  # cat 不取锁 → 成功；stats 容量空
+        raise AssertionError(f"Unexpected probe verb: {verb}")
+
+    async def fake_probe_lock(**kwargs):
+        calls.append("probe_lock")
+        return ProbeResult(exit_code=11, lines=[_LOCK_LINE])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is True, "遗留锁必须显示 locked=True（旧实现显示 False）"
+    assert "probe_lock" in calls
+
+
+async def test_no_lock_shown_unlocked(make_app, monkeypatch):
+    """无锁：cat config 成功 + probe_lock 成功 → locked=False（守卫不误报）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is False
+
+
+async def test_lock_probe_timeout_failsafe_unlocked(make_app, monkeypatch):
+    """锁探测超时/截断 → 保守 locked=False（fail-safe，不误报）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        return ProbeResult(exit_code=-1, lines=[], truncated=True)
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is False
+
+
+async def test_lock_probe_assembly_error_failsafe_unlocked(make_app, monkeypatch):
+    """锁探测抛装配错误（凭据适配器未注入）→ 保守 locked=False 且仍返 200（该 try 的唯一理由）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def boom(repo_id):
+        raise RuntimeError("ResticCmd 未注入凭据来源适配器，无法读取凭据")
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    # probe_lock 的 env_extras=await credential_extras(...) 是实参求值，异常在进入
+    # probe_lock 之前就抛出（故无需 patch probe_lock 本身）
+    monkeypatch.setattr(ns.app.state.restic, "credential_extras", boom)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200, "锁探测失败不得让状态卡 5xx"
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is False

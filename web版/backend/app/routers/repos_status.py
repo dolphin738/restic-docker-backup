@@ -25,6 +25,7 @@ from fastapi import APIRouter, Request
 
 from app.constants import (
     AUDIT_REPO_PASSWORD_SET,
+    FAILURE_KIND_LOCKED,
     KEY_OPERATION_TIMEOUT_SECONDS,
     REPO_PROBE_TIMEOUT_SECONDS,
     REPO_STATS_TIMEOUT_SECONDS,
@@ -301,9 +302,27 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
             failure_kind=probe.kind(),
         )
 
+    # cat config 不申请锁（restic.py:533 实证），锁残留时它仍成功——不能据此判
+    # locked=False。追加 probe_lock（snapshots 申请读锁，被锁时 exit 11）可靠识别
+    # 遗留锁（含 CLI 强杀残留）。超时/截断保守置 False（fail-safe，不误报）；
+    # 锁探测失败不影响 connected（连通性只由 cat config 决定）。
+    # 凭据注入与 job_runner.ensure_no_stale_lock 同口径（probe_lock 不像 probe 自动取凭据）。
+    locked = False
+    try:
+        lock_probe = await restic.probe_lock(
+            repo_url=repo.url,
+            repo_id=repo_id,
+            env_extras=await restic.credential_extras(repo_id),
+        )
+        if not lock_probe.truncated:
+            locked = lock_probe.kind() == FAILURE_KIND_LOCKED
+    except (OSError, RuntimeError):
+        # 探测本身失败（缺二进制 / 装配错误）→ 保守无锁，不让状态卡 500
+        locked = False
+
     return RepoStatusResponse(
         connected=True,
-        locked=False,
+        locked=locked,
         capacity=await _read_capacity(restic, parser, repo_url=repo.url, repo_id=repo_id),
     )
 
