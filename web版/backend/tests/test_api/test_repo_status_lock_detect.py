@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from conftest import ORIGIN, finish_bootstrap
 
-from app.constants import REPO_LOCK_PROBE_TIMEOUT_SECONDS
+from app.constants import REPO_LOCK_PROBE_TIMEOUT_SECONDS, REPO_PROBE_TIMEOUT_SECONDS
 from app.services.restic import ProbeResult
 
 _LOCK_LINE = "Fatal: repository is already locked by PID 8495 on localhost by root (UID 0, GID 0)"
@@ -111,6 +111,64 @@ async def test_lock_probe_uses_short_polling_timeout(make_app, monkeypatch):
     resp = await ns.client.get("/api/repos/default/status")
     assert resp.status_code == 200
     assert seen.get("timeout_seconds") == REPO_LOCK_PROBE_TIMEOUT_SECONDS
+
+
+async def test_rclone_repo_uses_connectivity_timeout_and_detects_lock(make_app, monkeypatch):
+    """rclone 仓库（唯一支持的远端）：锁探测保留且用 15s 连通性档；遗留锁仍显示 locked=True（#12）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "rclone:mywebdav:bucket"}, headers=ORIGIN)
+
+    seen: dict[str, object] = {}
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        seen.update(kwargs)
+        return ProbeResult(exit_code=11, lines=[_LOCK_LINE])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is True, "rclone 仓库的遗留锁必须显示"
+    assert seen.get("timeout_seconds") == REPO_PROBE_TIMEOUT_SECONDS, (
+        "rclone 锁探测必须走 15s 连通性档（5s 对慢远端太紧，易自造锁）"
+    )
+
+
+async def test_unsupported_remote_skips_lock_probe(make_app, monkeypatch):
+    """s3:/b2:/sftp:/azure:/gs:/rest: 未支持远端：跳过锁探测（#12——不为它们自造锁）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "s3:s3.example.com/bucket"}, headers=ORIGIN)
+
+    calls: list[str] = []
+
+    async def fake_probe(verb, **kwargs):
+        calls.append(verb)
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        calls.append("probe_lock")
+        return ProbeResult(exit_code=0, lines=[])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is False
+    assert calls.count("cat") == 1
+    assert "probe_lock" not in calls, "未支持远端不得做锁探测"
+    # stats（容量）仍照常执行
+    assert "stats" in calls
 
 
 async def test_lock_probe_assembly_error_failsafe_unlocked(make_app, monkeypatch):

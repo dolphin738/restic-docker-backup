@@ -53,11 +53,24 @@ from app.services.repo_status_cache import (
 )
 from app.services.restic import ResticCmd, WhitelistArgs
 from app.utils.passfile import generate_repo_password, write_passfile
+from app.utils.repo_type import derive_repo_type
 
 logger = logging.getLogger(__name__)
 
 # 锁残留关键词（从 cat config 的失败输出里识别，零额外 restic 调用）
 _LOCK_KEYWORDS: tuple[str, ...] = ("already locked", "unable to create lock", "remove stale locks")
+
+# 会做锁探测的仓库类型（#12 裁决：local + rclone；其余远端跳过，见 _probe_repo_status 注释块）
+_REPO_TYPE_LOCAL = derive_repo_type(None)
+_REPO_TYPE_RCLONE = derive_repo_type("rclone:remote:bucket")
+_LOCK_PROBE_REPO_TYPES = {_REPO_TYPE_LOCAL, _REPO_TYPE_RCLONE}
+
+
+def _lock_probe_timeout(repo_type: str) -> float:
+    """锁探测超时档：本地 5s 短档（轮询尾延迟），rclone 15s 连通性档（慢远端杀锁窗口）。"""
+    if repo_type == _REPO_TYPE_RCLONE:
+        return REPO_PROBE_TIMEOUT_SECONDS
+    return REPO_LOCK_PROBE_TIMEOUT_SECONDS
 
 _PROTECTED = PROTECTED
 _validate_repo_id = validate_repo_id
@@ -308,21 +321,32 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
     # 遗留锁（含 CLI 强杀残留）。超时/截断保守置 False（fail-safe，不误报）；
     # 锁探测失败不影响 connected（连通性只由 cat config 决定）。
     # 凭据注入与 job_runner.ensure_no_stale_lock 同口径（probe_lock 不像 probe 自动取凭据）。
-    # 超时用 REPO_LOCK_PROBE_TIMEOUT_SECONDS（5s）：E30 是轮询端点且与 cat config
-    # 串行，别再按连通性探测的 15s 拖尾延迟。
+    #
+    # 锁探测按仓库类型分三档（#12 裁决，2026-12-01）——探测动作本身会往仓库写读锁，
+    # 超时强杀（SIGKILL，restic 来不及释放）可能自造它要检测的遗留锁：
+    # - local：5s 短超时（REPO_LOCK_PROBE_TIMEOUT_SECONDS）。本地 snapshots 几乎瞬时，
+    #   杀锁窗口极小；E30 是轮询端点，别按连通性探测的 15s 拖尾延迟。
+    # - rclone:（唯一真正支持的远端）：15s 连通性档。慢远端 5s 很容易在锁文件落盘后
+    #   被强杀；放宽到 15s 把自造锁压到「真挂死网络」才有。偶发自造锁的 hostname/PID/
+    #   时间戳恰命中 decide_auto_unlock 的陈旧判据，会被任务前检
+    #   （ensure_no_stale_lock）与启动期自动解锁兜底清掉——显示代价只是临时误报。
+    # - 其余远端前缀（s3:/b2:/sftp:/azure:/gs:/rest:）：跳过探测。未真正支持/未实测
+    #   的远端，不为它们引入自造锁风险面（远端陈旧锁仍由 ensure_no_stale_lock 兜底）。
+    repo_type = derive_repo_type(repo.url)
     locked = False
-    try:
-        lock_probe = await restic.probe_lock(
-            repo_url=repo.url,
-            repo_id=repo_id,
-            env_extras=await restic.credential_extras(repo_id),
-            timeout_seconds=REPO_LOCK_PROBE_TIMEOUT_SECONDS,
-        )
-        if not lock_probe.truncated:
-            locked = lock_probe.kind() == FAILURE_KIND_LOCKED
-    except (OSError, RuntimeError):
-        # 探测本身失败（缺二进制 / 装配错误）→ 保守无锁，不让状态卡 500
-        locked = False
+    if repo_type in _LOCK_PROBE_REPO_TYPES:
+        try:
+            lock_probe = await restic.probe_lock(
+                repo_url=repo.url,
+                repo_id=repo_id,
+                env_extras=await restic.credential_extras(repo_id),
+                timeout_seconds=_lock_probe_timeout(repo_type),
+            )
+            if not lock_probe.truncated:
+                locked = lock_probe.kind() == FAILURE_KIND_LOCKED
+        except (OSError, RuntimeError):
+            # 探测本身失败（缺二进制 / 装配错误）→ 保守无锁，不让状态卡 500
+            locked = False
 
     return RepoStatusResponse(
         connected=True,
