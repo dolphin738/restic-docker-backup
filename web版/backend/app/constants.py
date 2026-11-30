@@ -407,6 +407,10 @@ MEOW_PLAN_LIMITS: dict[str, tuple[float, tuple[tuple[int, int], ...]]] = {
 REPO_PROBE_TIMEOUT_SECONDS = 15         # cat config 连通性探测
 REPO_STATS_TIMEOUT_SECONDS = 30         # stats --mode raw-data 容量探测
 REPO_INIT_TIMEOUT_SECONDS = 120         # restic init（重建仓库）超时
+# 锁探测（snapshots 取读锁）：只判「被锁 → exit 11」，不需要长超时；E30 是前端轮询
+# 端点且与 cat config 串行执行，故低于连通性探测（15s）。超时按 truncated 保守回落
+# locked=False（fail-safe）。启动期自动解锁与任务前检仍用上面 15s（慢远端更要等）。
+REPO_LOCK_PROBE_TIMEOUT_SECONDS = 5.0
 # rclone listremotes 只读探测（A1）：纯本地操作（读 conf），5s 足够；超时即视为不可用
 RCLONE_PROBE_TIMEOUT_SECONDS = 5.0
 # rclone conf 写操作（config create/update/delete）与 dump 查询的超时。

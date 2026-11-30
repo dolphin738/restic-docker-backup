@@ -470,7 +470,9 @@ class FakeResticWithProbe(FakeRestic):
 
         return SimpleNamespace(exit_code=self.probe_exit, lines=list(self.probe_lines), truncated=False)
 
-    async def probe_lock(self, *, repo_url, repo_id="default", env_extras=None):  # noqa: ANN001, ANN202
+    async def probe_lock(  # noqa: ANN001, ANN202
+        self, *, repo_url, repo_id="default", env_extras=None, timeout_seconds=None
+    ):
         self.lock_probes += 1
         from types import SimpleNamespace
 

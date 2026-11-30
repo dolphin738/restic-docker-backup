@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from conftest import ORIGIN, finish_bootstrap
 
+from app.constants import REPO_LOCK_PROBE_TIMEOUT_SECONDS
 from app.services.restic import ProbeResult
 
 _LOCK_LINE = "Fatal: repository is already locked by PID 8495 on localhost by root (UID 0, GID 0)"
@@ -87,6 +88,29 @@ async def test_lock_probe_timeout_failsafe_unlocked(make_app, monkeypatch):
     body = resp.json()
     assert body["connected"] is True
     assert body["locked"] is False
+
+
+async def test_lock_probe_uses_short_polling_timeout(make_app, monkeypatch):
+    """E30 是轮询端点：锁探测必须走 REPO_LOCK_PROBE_TIMEOUT_SECONDS（5s），不是 15s 档。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    seen: dict[str, object] = {}
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        seen.update(kwargs)
+        return ProbeResult(exit_code=0, lines=[])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    assert seen.get("timeout_seconds") == REPO_LOCK_PROBE_TIMEOUT_SECONDS
 
 
 async def test_lock_probe_assembly_error_failsafe_unlocked(make_app, monkeypatch):

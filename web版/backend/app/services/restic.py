@@ -525,6 +525,7 @@ class ResticCmd:
         repo_url: str,
         repo_id: str = "default",
         env_extras: dict[str, str] | None = None,
+        timeout_seconds: float = REPO_PROBE_TIMEOUT_SECONDS,
     ) -> ProbeResult:
         """用 ``snapshots`` 申请读锁来探测锁残留（启动期自动解锁专用）。
 
@@ -540,6 +541,9 @@ class ResticCmd:
             repo_url: 仓库地址（``repos.url``）。
             repo_id: 仓库标识（凭据命名空间与密码文件路径都用它）。
             env_extras: 已解析的后端凭据环境变量（不含未知前缀）。
+            timeout_seconds: 超时秒数。缺省沿用连通性探测档（15s，给慢远端留余量）；
+                轮询端点（E30 状态卡）传 :data:`REPO_LOCK_PROBE_TIMEOUT_SECONDS`
+                （5s）——锁探测只需拿到 exit 11，短超时能把轮询尾延迟压住。
 
         Returns:
             :class:`ProbeResult`；调用方用 ``failure_kind`` / ``parse_lock_info`` 解释。
@@ -547,7 +551,7 @@ class ResticCmd:
         argv = self.build("snapshots", args=WhitelistArgs(), env_extras=env_extras)
         env = self.build_env(repo_url=repo_url, repo_id=repo_id, env_extras=env_extras)
         return await self.run_json(
-            argv, env=env, timeout_seconds=REPO_PROBE_TIMEOUT_SECONDS
+            argv, env=env, timeout_seconds=timeout_seconds
         )
 
     async def run_json(

@@ -27,6 +27,7 @@ from app.constants import (
     AUDIT_REPO_PASSWORD_SET,
     FAILURE_KIND_LOCKED,
     KEY_OPERATION_TIMEOUT_SECONDS,
+    REPO_LOCK_PROBE_TIMEOUT_SECONDS,
     REPO_PROBE_TIMEOUT_SECONDS,
     REPO_STATS_TIMEOUT_SECONDS,
 )
@@ -307,12 +308,15 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
     # 遗留锁（含 CLI 强杀残留）。超时/截断保守置 False（fail-safe，不误报）；
     # 锁探测失败不影响 connected（连通性只由 cat config 决定）。
     # 凭据注入与 job_runner.ensure_no_stale_lock 同口径（probe_lock 不像 probe 自动取凭据）。
+    # 超时用 REPO_LOCK_PROBE_TIMEOUT_SECONDS（5s）：E30 是轮询端点且与 cat config
+    # 串行，别再按连通性探测的 15s 拖尾延迟。
     locked = False
     try:
         lock_probe = await restic.probe_lock(
             repo_url=repo.url,
             repo_id=repo_id,
             env_extras=await restic.credential_extras(repo_id),
+            timeout_seconds=REPO_LOCK_PROBE_TIMEOUT_SECONDS,
         )
         if not lock_probe.truncated:
             locked = lock_probe.kind() == FAILURE_KIND_LOCKED

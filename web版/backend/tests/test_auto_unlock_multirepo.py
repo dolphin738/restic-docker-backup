@@ -67,7 +67,9 @@ class LockProbeRestic(FakeRestic):
             )
         return SimpleNamespace(exit_code=0, lines=[], truncated=False)
 
-    async def probe_lock(self, *, repo_url, repo_id="default", env_extras=None):  # noqa: ANN001, ANN202
+    async def probe_lock(  # noqa: ANN001, ANN202
+        self, *, repo_url, repo_id="default", env_extras=None, timeout_seconds=None
+    ):
         self.probe_calls.append(repo_id)
         if repo_id in self.probe_errors:
             raise RuntimeError("probe boom")
@@ -115,6 +117,23 @@ async def test_probe_lock_uses_snapshots_read_lock(tmp_path) -> None:
     assert seen["env"]["RESTIC_REPOSITORY"] == "/repo/default"
     assert seen["timeout"] == REPO_PROBE_TIMEOUT_SECONDS
     assert result.exit_code == 11
+
+
+async def test_probe_lock_honours_explicit_timeout(tmp_path) -> None:
+    """显式 timeout_seconds 覆写缺省（E30 轮询用短档，慢远端分支仍留 15s 缺省）。"""
+    cmd = ResticCmd(settings=Settings(data_dir=str(tmp_path)))
+    seen: dict[str, object] = {}
+
+    async def capture(argv, *, env, timeout_seconds, max_lines=200_000):  # noqa: ANN001, ANN202
+        seen.update(timeout=timeout_seconds)
+        return SimpleNamespace(exit_code=0, lines=[], truncated=False)
+
+    cmd.run_json = capture  # type: ignore[method-assign]
+    await cmd.probe_lock(
+        repo_url="/repo/default", repo_id="default", env_extras={}, timeout_seconds=5.0
+    )
+
+    assert seen["timeout"] == 5.0
 
 
 def force_unlock_conditions(monkeypatch: pytest.MonkeyPatch) -> None:

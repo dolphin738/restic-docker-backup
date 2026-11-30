@@ -50,7 +50,9 @@ class SelfHealRestic(FakeRestic):
     def build_env(self, *, repo_url, repo_id="default", env_extras=None):  # noqa: ANN001, ANN202
         return {}
 
-    async def probe_lock(self, *, repo_url, repo_id="default", env_extras=None):  # noqa: ANN001, ANN202
+    async def probe_lock(  # noqa: ANN001, ANN202
+        self, *, repo_url, repo_id="default", env_extras=None, timeout_seconds=None
+    ):
         if self.lock_present:
             return SimpleNamespace(exit_code=11, lines=list(LOCK_LINES), truncated=False)
         return SimpleNamespace(exit_code=0, lines=[], truncated=False)
