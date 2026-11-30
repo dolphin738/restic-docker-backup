@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from app.constants import (
     FAILURE_KIND_CREDENTIALS,
+    FAILURE_KIND_LOCK_DENIED,
     FAILURE_KIND_LOCKED,
     FAILURE_KIND_NETWORK,
     FAILURE_KIND_NOT_INITIALIZED,
@@ -991,11 +992,22 @@ class ResticCmd:
 
 
 # 失败原因关键词 → 可操作提示（§5.1 E29「原因明示，禁止静默」；按特异性从高到低排列）
+# #13 分类拆分：真锁关键词（already locked / remove stale locks）必须排在建锁失败之前——
+# 真机黄金样本（restic 0.19.1）真锁时输出「unable to create lock in backend: repository is
+# already locked by PID ...」，同一行含两短语，先命中 LOCKED 才不会被新分类截走。
+# 「unable to create lock」单独出现（无 already locked）= 建锁失败，归 LOCK_DENIED：
+# restic 0.19.1 实测写权限不足时降级为警告并**无锁继续运行**（exit 0，stderr 提示），
+# 旧实现把它判成 LOCKED，会让只读仓库在状态卡假阳「锁残留」（#13）。
 _FAILURE_HINTS: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (
-        ("already locked", "unable to create lock", "remove stale locks"),
+        ("already locked", "remove stale locks"),
         FAILURE_KIND_LOCKED,
         "仓库锁残留（确认无任务运行后可走解锁操作清理）",
+    ),
+    (
+        ("unable to create lock",),
+        FAILURE_KIND_LOCK_DENIED,
+        "仓库存储只读或凭据无写权限（建锁失败，非锁残留）",
     ),
     (
         ("wrong password", "invalid password", "incorrect password", "no key found"),

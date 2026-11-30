@@ -25,6 +25,7 @@ from fastapi import APIRouter, Request
 
 from app.constants import (
     AUDIT_REPO_PASSWORD_SET,
+    FAILURE_KIND_LOCK_DENIED,
     FAILURE_KIND_LOCKED,
     KEY_OPERATION_TIMEOUT_SECONDS,
     REPO_LOCK_PROBE_TIMEOUT_SECONDS,
@@ -57,8 +58,10 @@ from app.utils.repo_type import derive_repo_type
 
 logger = logging.getLogger(__name__)
 
-# 锁残留关键词（从 cat config 的失败输出里识别，零额外 restic 调用）
-_LOCK_KEYWORDS: tuple[str, ...] = ("already locked", "unable to create lock", "remove stale locks")
+# 锁残留关键词（从 cat config 的失败输出里识别，零额外 restic 调用）。
+# 与 _FAILURE_HINTS 的 LOCKED 组同口径（#13）：建锁失败（unable to create lock）不在此列——
+# cat config 不取锁，报它只可能是写权限问题，判 locked 会误导用户去解锁。
+_LOCK_KEYWORDS: tuple[str, ...] = ("already locked", "remove stale locks")
 
 # 会做锁探测的仓库类型（#12 裁决：local + rclone；其余远端跳过，见 _probe_repo_status 注释块）
 _REPO_TYPE_LOCAL = derive_repo_type(None)
@@ -334,6 +337,7 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
     #   的远端，不为它们引入自造锁风险面（远端陈旧锁仍由 ensure_no_stale_lock 兜底）。
     repo_type = derive_repo_type(repo.url)
     locked = False
+    write_denied_hint: str | None = None
     if repo_type in _LOCK_PROBE_REPO_TYPES:
         try:
             lock_probe = await restic.probe_lock(
@@ -343,7 +347,13 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
                 timeout_seconds=_lock_probe_timeout(repo_type),
             )
             if not lock_probe.truncated:
-                locked = lock_probe.kind() == FAILURE_KIND_LOCKED
+                kind = lock_probe.kind()
+                locked = kind == FAILURE_KIND_LOCKED
+                if kind == FAILURE_KIND_LOCK_DENIED:
+                    # #13：建锁失败（存储只读/凭据无写权限）不是锁残留——仓库其实
+                    # 可读可用（cat config 已成功），locked=False 并给 last_error
+                    # 指引权限方向，避免用户误走解锁（解锁解不掉权限问题）。
+                    write_denied_hint = "仓库存储只读或凭据无写权限（建锁失败，非锁残留）"
         except (OSError, RuntimeError):
             # 探测本身失败（缺二进制 / 装配错误）→ 保守无锁，不让状态卡 500
             locked = False
@@ -351,6 +361,7 @@ async def _probe_repo_status(request: Request, repo_id: str) -> RepoStatusRespon
     return RepoStatusResponse(
         connected=True,
         locked=locked,
+        last_error=write_denied_hint,
         capacity=await _read_capacity(restic, parser, repo_url=repo.url, repo_id=repo_id),
     )
 

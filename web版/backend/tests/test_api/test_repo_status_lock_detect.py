@@ -193,3 +193,60 @@ async def test_lock_probe_assembly_error_failsafe_unlocked(make_app, monkeypatch
     body = resp.json()
     assert body["connected"] is True
     assert body["locked"] is False
+
+
+# ---- #13：建锁失败（写权限不足）不是锁残留 ----
+
+_WRITE_DENIED_LINE = (
+    "unable to create lock in backend: open /repo/locks/abc-tmp-1: permission denied"
+)
+
+
+async def test_write_denied_repo_not_locked_with_hint(make_app, monkeypatch):
+    """只读仓库（cat config 成功 + 建锁失败）→ locked=False 且 last_error 指权限（#13）。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        # 真机取证：restic 0.19.1 写权限不足时降级为警告并 exit 0 继续无锁运行
+        return ProbeResult(exit_code=0, lines=[_WRITE_DENIED_LINE])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["locked"] is False, "建锁失败不是锁残留，不得假阳（#13 核心）"
+    assert body["last_error"] and "只读" in body["last_error"], (
+        "写权限问题必须给权限方向的 last_error 指引，避免用户误走解锁"
+    )
+
+
+async def test_true_lock_golden_combined_line_still_locked(make_app, monkeypatch):
+    """真锁黄金行（unable to create lock + already locked 同行，exit 11）必须仍 locked=True。"""
+    ns = await make_app()
+    await finish_bootstrap(ns)
+    await ns.client.put("/api/repos/default", json={"url": "/repo"}, headers=ORIGIN)
+
+    async def fake_probe(verb, **kwargs):
+        return ProbeResult(exit_code=0, lines=[])
+
+    async def fake_probe_lock(**kwargs):
+        return ProbeResult(exit_code=11, lines=[
+            "unable to create lock in backend: repository is already locked by PID 2229 "
+            "on localhost by root (UID 0, GID 0)",
+        ])
+
+    monkeypatch.setattr(ns.app.state.restic, "probe", fake_probe)
+    monkeypatch.setattr(ns.app.state.restic, "probe_lock", fake_probe_lock)
+
+    resp = await ns.client.get("/api/repos/default/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["locked"] is True, "拆分分类不得劫持真锁判定（#13 回归守卫）"

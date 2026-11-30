@@ -444,6 +444,9 @@ REPO_STATUS_CACHE_SECONDS = 30.0
 # 探测失败的结构化分类（E30 status / E29 test 共用；前端按它判定「初始化」按钮该不该出现，
 # 不必再匹配中文原因文案——文案可改、分类稳定，按钮判定不会随文案漂移）
 FAILURE_KIND_LOCKED = "locked"
+# 建锁失败≠锁残留（#13）：写权限不足/存储只读时 restic 打「unable to create lock」——
+# 与真锁（already locked / remove stale locks）分开归类，避免只读仓库被误报 locked=true。
+FAILURE_KIND_LOCK_DENIED = "lock_denied"
 # 票 3：锁冲突分类只扫描 restic 输出的前若干行（错误总在前段）。
 # 单一真源，避免业务代码裸写数值（可调阈值纪律）。
 LOCK_CLASSIFY_LINES = 500

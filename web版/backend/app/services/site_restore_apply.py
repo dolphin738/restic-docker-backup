@@ -47,6 +47,7 @@ from typing import Any
 
 from app.constants import (
     FAILURE_KIND_CREDENTIALS,
+    FAILURE_KIND_LOCK_DENIED,
     FAILURE_KIND_LOCKED,
     FAILURE_KIND_NETWORK,
     FAILURE_KIND_NOT_INITIALIZED,
@@ -197,6 +198,7 @@ _FAILURE_REASON: dict[str, str] = {
     FAILURE_KIND_NETWORK: "存储不可达（网络或端点地址错误）",
     FAILURE_KIND_TIMEOUT: "存储不可达（探测超时）",
     FAILURE_KIND_LOCKED: "仓库锁残留，需先解锁",
+    FAILURE_KIND_LOCK_DENIED: "仓库存储只读或凭据无写权限（建锁失败）",
     FAILURE_KIND_UNKNOWN: "仓库连通性校验失败",
 }
 

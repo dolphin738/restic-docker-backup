@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 from app.constants import (
+    FAILURE_KIND_LOCK_DENIED,
+    FAILURE_KIND_LOCKED,
     FAILURE_KIND_NETWORK,
     FAILURE_KIND_PASSWORD,
     FAILURE_KIND_TIMEOUT,
@@ -76,3 +78,39 @@ def test_reason_without_network_error_is_plain_timeout() -> None:
     """无网络信号时文案维持原样（避免文案漂移）。"""
     assert failure_reason(-1, [], timeout_seconds=15) == "restic 探测超时（超过 15s）"
     assert failure_reason(-1, []) == "restic 探测超时"
+
+
+# ---- #13：建锁失败与真锁拆分（真机取证 2026-12-01，restic 0.19.1 / WSL ext4）----
+
+# 真机黄金样本（test_lock_info.py 同源）：真锁时同一行含两个短语，LOCKED 优先级在前，
+# 必须仍归 LOCKED——拆分不得劫持真锁判定。
+GOLDEN_LOCKED_LINE = (
+    "unable to create lock in backend: repository is already locked by PID 2229 "
+    "on localhost by root (UID 0, GID 0)"
+)
+
+# 真机取证（#13 场景 B）：只读存储上 restic 打建锁失败警告并**无锁继续**（exit 0）。
+WRITE_DENIED_LINES = [
+    "Save(<lock/db3d5b6e80>) failed: open /repo/locks/db3d-tmp-1184510701: permission denied",
+    "unable to create lock in backend: open /repo/locks/db3d-tmp-1184510701: permission denied",
+]
+
+
+def test_true_lock_with_combined_line_stays_locked() -> None:
+    """真锁黄金行（unable to create lock + already locked 同行）必须归 LOCKED。"""
+    assert failure_kind(11, [GOLDEN_LOCKED_LINE]) == FAILURE_KIND_LOCKED
+    assert ProbeResult(exit_code=11, lines=[GOLDEN_LOCKED_LINE]).kind() == FAILURE_KIND_LOCKED
+
+
+def test_write_denied_lock_create_failure_is_lock_denied() -> None:
+    """建锁失败（无 already locked 字样）归 lock_denied，不再假阳 locked（#13 核心）。"""
+    assert failure_kind(0, WRITE_DENIED_LINES) == FAILURE_KIND_LOCK_DENIED
+    assert failure_kind(1, WRITE_DENIED_LINES) == FAILURE_KIND_LOCK_DENIED
+    assert ProbeResult(exit_code=0, lines=WRITE_DENIED_LINES).kind() == FAILURE_KIND_LOCK_DENIED
+
+
+def test_write_denied_reason_points_at_permissions() -> None:
+    """文案指明权限方向，而不是误导用户去解锁。"""
+    text = failure_reason(0, WRITE_DENIED_LINES)
+    assert "只读" in text
+    assert "建锁失败" in text
