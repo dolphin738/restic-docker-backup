@@ -134,3 +134,9 @@ web版/frontend/icon-preview.html
 
 # ---------- MemSearch plugin runtime memory (host-local, never committed) ----------
 web版/.memsearch/
+
+# ---------- Agent 会话产物（host-local，不入库）----------
+# .scratch/ 放 agent 的临时工作物（如 /handoff 生成的交接文档），与本文件前几段的
+# tmp/、.workbuddy/、.memsearch/ 同口径：本机保留、不入库。用 web版/ 前缀锚定，
+# 避免误吞其它层级同名目录。
+web版/.scratch/
