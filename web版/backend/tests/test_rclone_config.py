@@ -137,6 +137,19 @@ def _kv(args: list[str]) -> dict[str, str]:
     return dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("--"))
 
 
+# _service 创建的临时 data_dir 登记在此，由 autouse 夹具在每个用例结束后统一销毁
+# （先前直接 mkdtemp 无 cleanup，每跑一次就在 cwd/系统 temp 留一个 rclone-meta-test-* 目录）
+_SERVICE_DATA_DIRS: list[tempfile.TemporaryDirectory] = []
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_service_data_dirs():
+    yield
+    for td in _SERVICE_DATA_DIRS:
+        td.cleanup()
+    _SERVICE_DATA_DIRS.clear()
+
+
 def _service(
     state: dict[str, dict[str, Any]] | None = None,
     failures: dict[str, tuple[int, str] | BaseException] | None = None,
@@ -144,8 +157,9 @@ def _service(
 ):
     exec_ = FakeExec(state, failures, **kwargs)
     # 每个服务实例独立 data_dir：sidecar 形态记录（rclone_meta.json）互不串扰
-    data_dir = tempfile.mkdtemp(prefix="rclone-meta-test-")
-    return RcloneConfigService(Settings(data_dir=data_dir, rclone_config=CONF), executor=exec_), exec_
+    data_dir = tempfile.TemporaryDirectory(prefix="rclone-meta-test-")
+    _SERVICE_DATA_DIRS.append(data_dir)
+    return RcloneConfigService(Settings(data_dir=data_dir.name, rclone_config=CONF), executor=exec_), exec_
 
 
 CRYPT_FULL: dict[str, Any] = {
