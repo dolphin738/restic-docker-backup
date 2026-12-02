@@ -9,7 +9,8 @@
 # 注意：.dockerignore 不支持按"未被 COPY"自动裁剪，必须显式排除。
 
 # ---- 依赖与构建产物（体积最大且绝不应进镜像）----
-**/.venv/
+# .venv* 覆盖 .venv / .venv-linux 等所有本地虚拟环境变体
+**/.venv*/
 **/venv/
 **/node_modules/
 **/dist/
