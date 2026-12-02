@@ -24,21 +24,17 @@ RUN npm install -g pnpm@12.21.0 \
 COPY frontend/ ./
 RUN pnpm run build
 
-FROM python:3.13-alpine3.24
+# ---- 共用基座：运行期依赖 + restic 二进制，deps 与最终阶段都从这里派生 ----
+# 多阶段构建（ADR 0007）：编译器只在独立的 deps 阶段出现，该阶段整体不进最终镜像。
+# deps 与最终阶段同为 FROM base（同一 Alpine / Python 版本），保证 deps 阶段编译出的 .so
+# 与最终阶段 ABI 兼容；venv 内 python 指向 /usr/local/bin/python，两阶段路径一致。
+FROM python:3.13-alpine3.24 AS base
 
 # restic 版本与（可选）校验位数：RESTIC_SHA256 非空时执行 sha256sum -c 校验
-ARG RESTIC_VERSION=0.19.1
-ARG APP_VERSION=1.1.0
 ARG RESTIC_SHA256=""
 # rclone 版本钉死：apk 默认不锁版本，同一份 Dockerfile 会在不同时间构建出不同 rclone 行为。
 # 实测 alpine3.24 community 源现为 1.75.2-r0（此前 compose 注释记的 v1.60.1 已失真）。
 ARG RCLONE_VERSION=1.75.2-r0
-
-LABEL org.opencontainers.image.title="restic-web" \
-      org.opencontainers.image.description="restic-docker-backup Web 管理端（FastAPI + restic 静态二进制）" \
-      org.opencontainers.image.version="${APP_VERSION}-restic${RESTIC_VERSION}" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
-      org.opencontainers.image.source="https://cnb.cool/dolphin738/restic-docker-backup"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -57,26 +53,43 @@ COPY --from=restic-src /usr/bin/restic /usr/local/bin/restic
 #   （2026-11-04 起；此前跟随 Alpine stable 源，升级登记见 docs/依赖升级指南.md）
 # openssh-client（A1 sftp 后端）：restic 的 sftp 仓库经系统 ssh 子进程免密登录
 #   （location.NoPassword——无密码 env；私钥/known_hosts 由宿主机挂载，见部署指南）
-RUN apk add --no-cache tzdata wget postgresql-client mysql-client "rclone=${RCLONE_VERSION}" openssh-client \
-    && apk add --no-cache --virtual .build-deps build-base libffi-dev \
+# libffi：cffi 等编译产物的运行期依赖（ADR 0007，从 deps 阶段移入的运行库清单）
+RUN apk add --no-cache tzdata wget postgresql-client mysql-client "rclone=${RCLONE_VERSION}" openssh-client libffi \
     && if [ -n "${RESTIC_SHA256}" ]; then \
          echo "${RESTIC_SHA256}  /usr/local/bin/restic" | sha256sum -c - ; \
        else \
          restic version ; \
-       fi \
-    && true
+       fi
 
 WORKDIR /app
 
-# 依赖与源码：pyproject.toml + uv.lock 为依赖唯一事实来源（锁定安装，构建可重复）
-# 用完即删：uv 二进制与 uv 缓存都在同一 RUN 层内移除，不进最终镜像（否则 +25MB）
+# ---- 依赖阶段（会被丢弃，不进最终镜像）----
+# 编译器只在这里出现：uv 默认策略是有 wheel 用 wheel、否则从 sdist 现场编译；
+# build-base/libffi-dev 供可能的源码编译使用，编好的 /app/.venv 拷进最终阶段。
+FROM base AS deps
+RUN apk add --no-cache --virtual .build-deps build-base libffi-dev
 COPY backend/pyproject.toml backend/uv.lock /app/
+# 依赖与源码：pyproject.toml + uv.lock 为依赖唯一事实来源（锁定安装，构建可重复）
+# 用完即删：uv 二进制与 uv 缓存都在同一 RUN 层内移除，不进产物（否则 +25MB）
 RUN pip install --no-cache-dir uv \
  && uv sync --frozen --no-dev --no-install-project --no-cache \
  && pip uninstall --yes uv \
  && apk del .build-deps
 
-# uv sync 建在 /app/.venv，应用依赖全部来自锁文件
+# ---- 最终运行阶段 ----
+FROM base
+
+# LABEL 用版本参数；ARG 不跨阶段继承，此处重新声明（构建时由 ci-docker.sh 透传）
+ARG APP_VERSION=1.1.0
+ARG RESTIC_VERSION=0.19.1
+LABEL org.opencontainers.image.title="restic-web" \
+      org.opencontainers.image.description="restic-docker-backup Web 管理端（FastAPI + restic 静态二进制）" \
+      org.opencontainers.image.version="${APP_VERSION}-restic${RESTIC_VERSION}" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.source="https://cnb.cool/dolphin738/restic-docker-backup"
+
+# uv sync 建在 /app/.venv，应用依赖全部来自锁文件（在 deps 阶段编好）
+COPY --from=deps /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:${PATH}"
 COPY backend/app /app/app
 
