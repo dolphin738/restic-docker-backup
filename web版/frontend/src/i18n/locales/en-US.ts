@@ -376,7 +376,7 @@ export default {
     percent: 'Progress',
     files: 'Files {done}/{total}',
     filesOnly: 'Files {done}',
-    rate: '{n} KiB/s',
+    rate: '{n}',
     skippedTitle: '{n} files skipped',
     skippedHint: 'See the job log drawer on the Jobs page for skipped file details.',
     viewLog: 'View log',

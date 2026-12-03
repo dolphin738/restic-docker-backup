@@ -368,7 +368,7 @@ export default {
     percent: '进度',
     files: '文件 {done}/{total}',
     filesOnly: '文件 {done}',
-    rate: '{n} KiB/s',
+    rate: '{n}',
     skippedTitle: '跳过 {n} 个文件',
     skippedHint: '跳过文件的明细请到任务历史页的日志抽屉查看。',
     viewLog: '查看日志',

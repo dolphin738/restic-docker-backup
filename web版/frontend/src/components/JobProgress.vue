@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import type { JobDonePayload, JobProgressPayload } from '@/api/types'
 import { useJobStream, type JobStreamState } from '@/composables/useJobStream'
 import StatusTag from '@/components/StatusTag.vue'
+import { formatRate } from '@/utils/format'
 
 const props = defineProps<{
   jobId: string
@@ -37,7 +38,7 @@ const totalBytes = ref(0)
 const filesDone = ref(0)
 const totalFiles = ref(0)
 const skippedCount = ref(0)
-const rateKib = ref(0)
+const rateBytes = ref(0)
 const drawerOpen = ref(false)
 /** 终态信息（E14/终态帧）：零日志行失败时这是唯一的失败原因来源。 */
 const terminal = ref<{ exitCode: number | null; summary: string | null } | null>(null)
@@ -61,7 +62,7 @@ function applyProgress(payload: JobProgressPayload): void {
   const now = Date.now()
   if (lastAt > 0 && now > lastAt && nextBytes > lastBytes) {
     const seconds = (now - lastAt) / 1000
-    rateKib.value = Math.round((nextBytes - lastBytes) / 1024 / seconds)
+    rateBytes.value = Math.round((nextBytes - lastBytes) / seconds)
   }
   lastBytes = nextBytes
   lastAt = now
@@ -166,7 +167,7 @@ defineExpose({
     <n-space v-if="!hideProgressBar" align="center" :size="12">
       <n-text depth="3">{{ percent }}%</n-text>
       <n-text depth="3">{{ filesText }}</n-text>
-      <n-text depth="3">{{ t('job.rate', { n: rateKib }) }}</n-text>
+      <n-text depth="3">{{ t('job.rate', { n: formatRate(rateBytes) }) }}</n-text>
       <n-text depth="3">{{ t('job.cursor', { n: stream.lastEventId.value }) }}</n-text>
     </n-space>
 

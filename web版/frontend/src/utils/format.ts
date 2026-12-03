@@ -20,6 +20,12 @@ export function formatBytes(value: number): string {
   return `${size.toFixed(index === 0 ? 0 : 1)} ${SIZE_UNITS[index]}`
 }
 
+/** 速率（bytes/s）→ 与 formatBytes 同口径的自适应单位串（如 512 B/s、1.5 KiB/s）。
+ *  单位换算纪律同 formatBytes：调用方不得再自行拼单位。 */
+export function formatRate(bytesPerSecond: number): string {
+  return `${formatBytes(bytesPerSecond)}/s`
+}
+
 /** 空值安全版：null / undefined / 非有限值 → fallback。
  *  命名与 `utils/datetime.ts` 的 `formatDateTimeOr` 对齐；fallback 由调用方注入
  *  i18n 文案，本文件不依赖 i18n 实例。 */

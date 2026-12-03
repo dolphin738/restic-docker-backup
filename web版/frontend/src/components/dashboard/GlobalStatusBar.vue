@@ -24,6 +24,7 @@ import { useI18n } from 'vue-i18n'
 import { useJobStream } from '@/composables/useJobStream'
 import type { JobProgressPayload } from '@/api/types'
 import { IconStop } from '@/components/icons/icons'
+import { formatRate } from '@/utils/format'
 
 const props = defineProps<{
   /** 当前作业 id；null/空 = 无进行中作业（整条不渲染）。 */
@@ -63,7 +64,7 @@ watch(
     percent.value = 0
     filesDone.value = 0
     totalFiles.value = 0
-    rateKib.value = 0
+    rateBytes.value = 0
     lastBytes = 0
     lastAt = 0
   },
@@ -72,7 +73,7 @@ watch(
 const percent = ref(0)
 const filesDone = ref(0)
 const totalFiles = ref(0)
-const rateKib = ref(0)
+const rateBytes = ref(0)
 let lastBytes = 0
 let lastAt = 0
 
@@ -86,7 +87,7 @@ useJobStream(
       const nextBytes = payload.bytes_done ?? 0
       const now = Date.now()
       if (lastAt > 0 && now > lastAt && nextBytes > lastBytes) {
-        rateKib.value = Math.round((nextBytes - lastBytes) / 1024 / ((now - lastAt) / 1000))
+        rateBytes.value = Math.round((nextBytes - lastBytes) / ((now - lastAt) / 1000))
       }
       lastBytes = nextBytes
       lastAt = now
@@ -120,7 +121,7 @@ const barTitle = computed(() => props.title || props.jobId || '')
     <n-space :size="12" :wrap="false" class="rw-status-bar__metrics">
       <n-text depth="3" class="tabular-nums">{{ percent }}%</n-text>
       <n-text depth="3" class="tabular-nums">{{ filesText }}</n-text>
-      <n-text depth="3" class="tabular-nums">{{ t('job.rate', { n: rateKib }) }}</n-text>
+      <n-text depth="3" class="tabular-nums">{{ t('job.rate', { n: formatRate(rateBytes) }) }}</n-text>
     </n-space>
     <n-space :size="6" :wrap="false" align="center" class="rw-status-bar__actions">
       <n-text v-if="limitText" depth="3" class="rw-status-bar__limit">{{ limitText }}</n-text>
