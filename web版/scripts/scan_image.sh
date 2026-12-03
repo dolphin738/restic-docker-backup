@@ -2,8 +2,8 @@
 # 镜像漏洞扫描（G8：trivy 扫描，高危 CVE = Blocker）
 #
 # 为什么需要：规范 §3.1 只约束"源码写得好不好"，而镜像里装的
-# python:3.13-alpine3.24 / postgresql-client / mysql-client 的
-# 系统层漏洞不在源码审查范围内，必须靠镜像扫描兜住。
+# python:3.13-alpine3.24 / rclone / openssh-client 等系统层漏洞
+# 不在源码审查范围内，必须靠镜像扫描兜住。
 #
 # 前置：需本机具备 docker（构建镜像）与 trivy（扫描镜像）。
 #   docker build -t restic-web:scan web版/

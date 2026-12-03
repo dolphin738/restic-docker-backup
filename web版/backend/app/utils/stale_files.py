@@ -16,7 +16,6 @@ S1 边界：本模块**不含任何路径字面量**——root 一律由调用�
 （``verify_redlines.sh`` 的 S1 豁免名单不含 ``utils/``，此处出现路径字面量即 Blocker。）
 
 调用方契约：
-  - dump：``pattern=None``（全条目扫描，等价 ``iterdir()``）；
   - 日志：``pattern="*.log"`` + ``protected=<活跃任务日志路径集合>``；
   - 归档：``pattern=AUDIT_ARCHIVE_FILE_GLOB``。
 """

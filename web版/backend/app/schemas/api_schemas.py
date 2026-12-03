@@ -205,7 +205,7 @@ class JobOut(_Base):
 class JobCreateRequest(_Base):
     """E12 触发任务请求。"""
 
-    type: JobType = Field(description="任务类型白名单：backup/restore/forget/check/unlock/init/dump")
+    type: JobType = Field(description="任务类型白名单：backup/restore/forget/check/unlock/init/repair/recover/prune")
     task_id: int | None = Field(default=None, description="关联备份任务 id")
     snapshot_id: str | None = Field(default=None, description="restore/forget 关联快照")
     params: dict[str, Any] = Field(default_factory=dict, description="补充参数（sources/excludes/target…）")
@@ -1725,7 +1725,7 @@ class RestorePointsSummary(_Base):
 
 
 class MaintenanceItemsResponse(_Base):
-    """E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。"""
+    """E83 总览响应：8 项清单 + 恢复点汇总 + 上次维护时间。"""
 
     items: list[MaintenanceItemOut]
     last_run_at: str | None = None

@@ -48,12 +48,10 @@
 │  ├─ Job Runner（asyncio 互斥 + subprocess 调 restic）           │
 │  ├─ 输出解析（restic --json 逐行 → 结构化进度）                 │
 │  ├─ 路径映射层（/host 前缀 ↔ 原路径语义）                       │
-│  ├─ DB Dump（pg_dump/mysqldump 走 TCP → /data/dump）           │
 │  └─ 通知（healthchecks / webhook / MeoW，渠道级脱敏）          │
 │                                                                │
 │  restic 0.19.x（静态二进制，版本随镜像固定）                    │
-│  postgresql-client（始终最新稳定 GA 大版本）/ mysql-client        │
-│  /data（SQLite + 任务日志 + dump）  /cache/restic（缓存）       │
+│  /data（SQLite + 任务日志） /cache/restic（缓存）               │
 └─────┬──────────────────┬───────────────────┬────────────────────┘
       │ /:/host (ro，可选rw)│ /restore 卷 (rw)   │ TCP
       ▼                  ▼                   ▼
@@ -190,9 +188,10 @@ restic 自带语义只有覆盖（0.17+ 提供 `--overwrite=if-changed|always`�
 ## 4. 镜像与部署
 
 ```dockerfile
-FROM python:3.13-alpine3.24    # 锁定 Alpine 小版本：postgresql-client 随 stable 源收录的最新 GA 大版本
+FROM python:3.13-alpine3.24    # 锁定 Alpine 小版本
 COPY --from=restic/restic:0.19.1 /usr/bin/restic /usr/local/bin/restic
-RUN apk add --no-cache postgresql-client mysql-client tzdata
+# R-019 DB dump 已整体下架（2026-11-17），不再安装 postgresql-client / mysql-client
+RUN apk add --no-cache tzdata wget rclone openssh-client libffi
 WORKDIR /app
 COPY app/ /app/
 RUN pip install --no-cache-dir .        # 或 uv sync --frozen（按锁文件确定性安装依赖）
@@ -232,7 +231,7 @@ services:
    restic 发布频率低，属低频主动升级动作，旧版本可一直稳定使用。不建议"宿主机挂载二进制替换"或  
    `COPY --from=latest`——前者破坏镜像自包含、后者构建不可复现。
 
-- dump 客户端只装 client，通过 `PGHOST/PGPORT/PGUSER/PGPASSWORD` TCP 连接；
+- ~~dump 客户端只装 client，通过 `PGHOST/PGPORT/PGUSER/PGPASSWORD` TCP 连接~~（**R-019 已作废·整体下架 2026-11-17**，以下 dump 相关 bullet 仅供历史追溯，不构成实现依据）；
 - **pg_dump 版本策略（v2.3.3）**：pg_dump 要求 **client 主版本 ≥ server**，新 client 可 dump 任意
   旧版本 server（官方支持至 9.2）——故镜像内**始终安装最新稳定 GA 大版本的 postgresql-client**，
   对全部旧版本 server 天然可用；唯一缺口是"新 PG 大版本 GA 后、Alpine 稳定源收录前"的窗口期，
@@ -314,7 +313,7 @@ UI 联动表单按后端类型逐个交付，避免 P1 范围失控）：
 | Job Runner | 执行 restic 命令                                     | subprocess + `--json` 逐行解析；前置 `restic cat config` 探测 + 可选 AUTO_INIT；按仓库维度 asyncio.Lock 互斥；失败自动 unlock（可配）                   |
 | 调度器        | cron 触发 + 到期判定                                   | APScheduler：cron 触发器 + jitter + 重试；启动补跑（扫 last_run，当天已过点未成功立即跑）；prune 独立判到期                                                 |
 | 路径映射       | `/host` 前缀 ↔ 原路径                                 | 备份源选择、快照浏览、恢复目标三处统一映射；UI 永远展示原路径                                                                                            |
-| Dump 模块    | pg_dump/mysqldump                                | 走 TCP 落 `/data/dump`；`/data/dump` 作为默认备份源之一；空文件校验 + 按保留天数清理                                                                 |
+| ~~Dump 模块~~（**R-019 已作废·整体下架 2026-11-17**） | ~~pg_dump/mysqldump~~ | ~~走 TCP 落 `/data/dump`；空文件校验 + 按保留天数清理~~——功能已删除，镜像不再装 DB 客户端 |
 | 保留策略       | forget + prune                                   | 每策略 `forget --tag --group-by --keep-* --json`；**UI 强制 dry-run 预览 → 确认 → --prune**                                           |
 | 校验         | 抽样 + 月度全量                                        | 备份成功后按 subset 抽样；每月第 N 天全量 --read-data（APScheduler 任务）                                                                      |
 | 通知         | healthchecks / webhook / **MeoW**                | /start、/fail、成功摘要 ping；飞书/钉钉 webhook 模板；**MeoW 推送渠道**（POST JSON 至 `api.chuckfang.com/{昵称}`，成功以响应 JSON `status` 判定、HTTP 恒 200，429 时记日志不重试推送）；**渠道级脱敏开关**——勾选后敏感变量（路径/错误详情/仓库/主机名/数据库名）渲染时**直接剔除、不显示占位符**，仅保留非敏感摘要（任务号/类型/状态/时长/字节数）并附任务详情深链；第三方渠道默认勾选、自建 webhook 默认不勾；UI 配置 + 测试按钮                                                    |
@@ -507,7 +506,7 @@ SSE 鉴权与普通 API 走同一 cookie session 体系。
   解析器改动必须先补 fixture 再改代码；任务状态机转换与 SQLite 迁移器幂等性次之；
 - **CI/CD 与镜像发布**：构建流水线 = lint + fixture 测试 + 镜像构建；发布 tag 双版本标注  
   （`restic-web:<应用版本>-restic<restic版本>`，如 `1.2.0-restic0.19.1`）；main 分支保护，发布由 tag 触发；  
-  新 PG 大版本 GA 后例行跟进升级 postgresql-client（Alpine 稳定源收录通常滞后数周）；
+  （原「新 PG 大版本 GA 后跟进升级 postgresql-client」条目随 R-019 DB dump 下架已删除）；
 - **日志轮转与任务历史 retention**：`/data/jobs` 任务日志**无限增长**问题——单任务日志按大小上限截断  
   （保留尾部），DB 任务元数据按保留天数（可配，默认 90 天）定期清理（清理动作入调度器）；  
   容器应用日志交由 Docker json-file 轮转（部署文档写明 `max-size`/`max-file` 建议）。

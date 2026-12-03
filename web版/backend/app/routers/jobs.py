@@ -106,7 +106,7 @@ async def create_job(
     )
     # 手动「立即运行」同样记账（与调度触发路径同口径：写入 last_run_at）——否则
     # 只跑过手动备份的任务卡片会显示「上次运行：无」，与「上次运行：[成功]」并存。
-    # 仅 backup 类型记账：restore/check/forget/unlock/init/dump 写入会把
+    # 仅 backup 类型记账：其它类型写入会把
     # 「上次备份时间」污染成「上次任何作业时间」，语义必须守住。
     if payload.task_id is not None and payload.type == JobType.BACKUP:
         await task_repo.set_last_run_at(payload.task_id, utc_iso())

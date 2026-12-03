@@ -73,7 +73,7 @@ async def test_e06_read_config_masking(app_client):
     assert "TOPSECRET" not in resp.text
     assert "dbpass" not in resp.text
 
-    # 仓库地址在 repos 端点可见（脱敏仅限 config 的 cred/dump）
+    # 仓库地址在 repos 端点可见（config 的 cred.* 只回 has_value）
     resp = await client.get("/api/repos/default")
     assert resp.status_code == 200
     assert resp.json()["url"] == "s3:s3.amazonaws.com/bk"

@@ -50,8 +50,8 @@ def argv_violation(value: str) -> str | None:
 def argv_reason_suffix(reason: str, override: Mapping[str, str] | None = None) -> str:
     """原因码 → 文案后缀（默认映射在本模块，唯一真源）。
 
-    调用方若对某个码有不同措辞（如 dump 侧把 flag 说成「命令行参数」），
-    可传 override 只覆盖那一条；未覆盖的码仍走本模块默认表，因此将来新增
+    调用方若对某个码有不同措辞，可传 override 只覆盖那一条；
+    未覆盖的码仍走本模块默认表，因此将来新增
     原因码不会因调用方漏键而 KeyError → 500。
 
     Args:

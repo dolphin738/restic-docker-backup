@@ -330,7 +330,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # retention 构造更早（挂调度器需要它），故此处回填而非构造参数。
     retention._lifecycle = repo_lifecycle
 
-    # M0 统一清理框架（设计 §4）：9 项清单一处组装，生产每日维护 / dump 独立触发器 /
+    # M0 统一清理框架（设计 §4）：8 项清单一处组装，生产每日维护 /
     # 每小时会话清理都经同一个 MaintenanceService 入口（异常隔离 + 一条汇总审计）。
     maintenance = MaintenanceService(
         audit=audit,
@@ -568,7 +568,7 @@ def create_app() -> FastAPI:
     # E37/E38（R-024）：不挂全局 protected——E37 指标端点自有鉴权（Bearer 令牌或
     # session 任一通过，owner 裁决 1C）；E38 报表端点路由内显式挂 _PROTECTED
     app.include_router(metrics_router.router)
-    # 后续批次（dump/notify/cache/audit…）在此按同样方式挂载：
+    # 后续批次如有新路由，在此按同样方式挂载：
     #   app.include_router(x_router.router, dependencies=protected)
 
     _register_exception_handlers(app)

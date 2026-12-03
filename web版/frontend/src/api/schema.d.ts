@@ -2799,7 +2799,7 @@ export interface components {
              * @description 关联备份任务 id
              */
             task_id?: number | null;
-            /** @description 任务类型白名单：backup/restore/forget/check/unlock/init/dump */
+            /** @description 任务类型白名单：backup/restore/forget/check/unlock/init/repair/recover/prune */
             type: components["schemas"]["JobType"];
         };
         /**
@@ -3036,7 +3036,7 @@ export interface components {
         };
         /**
          * MaintenanceItemsResponse
-         * @description E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。
+         * @description E83 总览响应：8 项清单 + 恢复点汇总 + 上次维护时间。
          */
         MaintenanceItemsResponse: {
             /** Items */

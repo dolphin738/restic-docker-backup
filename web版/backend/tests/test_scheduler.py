@@ -1068,7 +1068,7 @@ async def test_start_mounts_maintenance_retention_and_reload_preserves_it(tmp_pa
 async def test_mount_maintenance_jobs_is_idempotent(tmp_path):
     """重复挂载（start + 显式再调）→ replace_existing 去重，不堆积。
 
-    批次 B 面：retention（R-020）与 dump-cleanup（R-019）恒挂载；check 域
+    retention（R-020）与 sessions 清理恒挂载；check 域
     （behavior.check_enabled 缺省 off）不挂载——挂载/摘除的开关矩阵见本节后续用例。
     """
     db, scheduler, _, _, _, _ = await make_scheduler(tmp_path)

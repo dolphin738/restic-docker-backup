@@ -1,11 +1,11 @@
 """M0 统一清理框架（核查报告 §9 批次 7 / 设计 v1.3 §4、§6.5）单测。
 
 守护口径：
-1. 9 项清单唯一、``dump`` 不进每日默认集合（否则一天被清两次）；
+1. 8 项清单唯一；
 2. **逐项异常隔离**——单项抛错不影响其余项，汇总审计仍只记一条；
 3. ``run_item()`` 单项、``names=`` 过滤、重名拒绝；
 4. ``RetentionService.cleanup_once`` 与注册表共用同一批 ``*_scope`` 方法（无第二份清理逻辑）；
-5. ``<=0`` fail-safe、sessions 清过期、dump 单项清过期产物；
+5. ``<=0`` fail-safe、sessions 清过期；
 6. **生产接线**：``make_app`` 跑真实 lifespan 后断言 ``app.state.maintenance`` 与
    ``scheduler._maintenance`` 是同一个对象——针对「单测走注入路径、生产断线抓不到」
    的既有教训（v2 核查 §8）。

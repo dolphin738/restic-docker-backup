@@ -46,15 +46,15 @@ ENV PYTHONUNBUFFERED=1 \
 # restic 官方静态二进制（版本由 ARG 固定，随镜像原子发布）
 COPY --from=restic-src /usr/bin/restic /usr/local/bin/restic
 
-# postgresql-client：始终跟随 Alpine stable 源收录的最新稳定 GA 大版本（方案 v2.3.3）
-# mysql-client（MariaDB 系）、tzdata（zoneinfo 依赖）、wget（HEALTHCHECK）
+# tzdata（zoneinfo 依赖）、wget（HEALTHCHECK）
+# （R-019 整体下架后不再装 postgresql-client / mysql-client；DB dump 功能已删除）
 # rclone（A1 万能后端）：restic 的 rclone: 仓库按需拉起 `rclone serve restic --stdio` 子进程
 #   （R-022 §3 生命周期结论：不常驻、命令结束即退出）；版本由 RCLONE_VERSION 钉死
 #   （2026-11-04 起；此前跟随 Alpine stable 源，升级登记见 docs/依赖升级指南.md）
 # openssh-client（A1 sftp 后端）：restic 的 sftp 仓库经系统 ssh 子进程免密登录
 #   （location.NoPassword——无密码 env；私钥/known_hosts 由宿主机挂载，见部署指南）
 # libffi：cffi 等编译产物的运行期依赖（ADR 0007，从 deps 阶段移入的运行库清单）
-RUN apk add --no-cache tzdata wget postgresql-client mysql-client "rclone=${RCLONE_VERSION}" openssh-client libffi \
+RUN apk add --no-cache tzdata wget "rclone=${RCLONE_VERSION}" openssh-client libffi \
     && if [ -n "${RESTIC_SHA256}" ]; then \
          echo "${RESTIC_SHA256}  /usr/local/bin/restic" | sha256sum -c - ; \
        else \

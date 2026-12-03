@@ -1356,7 +1356,7 @@
           },
           "type": {
             "$ref": "#/components/schemas/JobType",
-            "description": "任务类型白名单：backup/restore/forget/check/unlock/init/dump"
+            "description": "任务类型白名单：backup/restore/forget/check/unlock/init/repair/recover/prune"
           }
         },
         "required": [
@@ -1849,7 +1849,7 @@
       },
       "MaintenanceItemsResponse": {
         "additionalProperties": false,
-        "description": "E83 总览响应：9 项清单 + 恢复点汇总 + 上次维护时间。",
+        "description": "E83 总览响应：8 项清单 + 恢复点汇总 + 上次维护时间。",
         "properties": {
           "items": {
             "items": {

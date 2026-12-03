@@ -450,7 +450,7 @@ async def test_e12_manual_backup_books_last_run_at(app_client):
 async def test_e12_manual_restore_does_not_book_last_run_at(app_client):
     """手动 restore **不**记账：``last_run_at`` 语义是「上次备份时间」，不得被污染。
 
-    若 restore/check/forget/unlock/init/dump 也写，该字段会退化成「上次任何作业时间」，
+    若 restore/check/forget/unlock/init 等也写，该字段会退化成「上次任何作业时间」，
     E34 卡片的「上次运行」与 prune 到期判定口径随之失真。
     """
     ns = app_client

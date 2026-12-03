@@ -36,7 +36,7 @@ export interface ConfigPatchRuntime {
   /**
    * 执行一次保存。
    *
-   * @param patch 键值补丁（``null`` = 清除该键，``''`` = 写入空串——两者语义不同，见 dump 密码）。
+   * @param patch 键值补丁（``null`` = 清除该键，``''`` = 写入空串——两者语义不同）。
    * @returns 是否真的提交并成功（被 guard 拦下或抛错均为 false）。
    */
   save: (patch: Record<string, string | null>) => Promise<boolean>

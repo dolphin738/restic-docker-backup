@@ -706,7 +706,7 @@ class Notifier:
     async def _repo_display_name(self, job: Any) -> str | None:
         """解析 job 归属仓库的显示名（通知正文用）；任何失败都回落 None。
 
-        手动操作（init/unlock/check/dump/repair/recover）没有 ``task_id`` 关联，
+        手动操作（init/unlock/check/repair/recover）没有 ``task_id`` 关联，
         任务名解析必然为 None——此类通知显示仓库名才有排障价值（否则用户只看到
         「（未关联任务）」加一串 job UUID，既不知道是哪个仓库也不知道去哪看详情）。
         """
