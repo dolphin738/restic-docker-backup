@@ -41,6 +41,7 @@ import {
   type SimpleFrequency,
   type SimpleSchedule,
 } from '@/utils/cronConverter'
+import { countTierUpperBound } from '@/utils/retention'
 
 export interface ScheduleRetentionValue {
   /** 空串 = 仅手动（不下传 cron）。 */
@@ -264,6 +265,12 @@ const withinFields = computed<Array<{ key: keyof ScheduleRetentionValue; label: 
   { key: 'keep_within_monthly', label: t('wizard.keep_within_monthly') },
   { key: 'keep_within_yearly', label: t('wizard.keep_within_yearly') },
 ])
+
+/** 仅四档 count 档可预测去重上界；出现不可预测档（last/hourly/within 系列/tag）→ null 隐藏。 */
+const retentionHint = computed(() => {
+  const upper = countTierUpperBound(props.modelValue)
+  return upper === null ? '' : t('wizard.retentionUpperHint', { n: upper })
+})
 </script>
 
 <template>
@@ -431,6 +438,7 @@ const withinFields = computed<Array<{ key: keyof ScheduleRetentionValue; label: 
           />
         </n-space>
       </n-space>
+      <n-text v-if="retentionHint" depth="3" class="schedule-form__note">{{ retentionHint }}</n-text>
 
       <!-- A2 时间线保留（keep-within*）：与计数档并列，均为「至少一个保留规则」的成员 -->
       <n-text strong>{{ t('wizard.retentionWithin') }}</n-text>

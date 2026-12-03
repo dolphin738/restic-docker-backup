@@ -647,6 +647,7 @@ export default {
     keep_weekly: '每周保留',
     keep_monthly: '每月保留',
     keep_yearly: '每年保留',
+    retentionUpperHint: '按当前档位，每组最多约 {n} 个快照（已去重；按备份分组分别计算），实际取决于快照时间，可能更少。',
     retentionWithin: '时间线保留（keep-within）',
     keep_within: '总时长内',
     keep_within_hourly: '每小时时长',

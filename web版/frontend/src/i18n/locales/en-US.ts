@@ -656,6 +656,7 @@ export default {
     keep_weekly: 'keep-weekly',
     keep_monthly: 'keep-monthly',
     keep_yearly: 'keep-yearly',
+    retentionUpperHint: 'At most ~{n} snapshots per group with the current tiers (deduplicated; counted per backup group); the actual count depends on snapshot times and may be lower.',
     retentionWithin: 'Timeline retention (keep-within)',
     keep_within: 'keep-within',
     keep_within_hourly: 'keep-within-hourly',
